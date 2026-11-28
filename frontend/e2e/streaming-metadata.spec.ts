@@ -25,14 +25,11 @@ test('streaming-only native candidates start and switch without enabling financi
   expect(frame.selection.metadata_status).toBe('streaming_only');
   await expect(page.locator('.status')).toContainText('Connected');
   await expect(page.getByTestId('metadata-capability-notice')).toBeVisible();
-  await page.getByRole('tab', { name: 'Costs & proposed risk', exact: true }).click();
-  await expect(page.getByTestId('estimate')).toBeDisabled();
-  await expect(page.getByTestId('proposal-risk-calculate')).toBeDisabled();
   const paperQuery = page.waitForResponse(item => item.url().endsWith('/api/v1/paper/query')
     && item.request().method() === 'POST'
     && item.request().postDataJSON().session_id === frame.session_id
     && item.request().postDataJSON().generation === frame.generation);
-  await page.getByRole('tab', { name: 'Paper', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'Simulation', exact: true }).click();
   const paperResponse = await paperQuery;
   expect(paperResponse.ok()).toBe(true);
   const paper = await paperResponse.json() as PaperResponse;
@@ -44,9 +41,13 @@ test('streaming-only native candidates start and switch without enabling financi
   await expect(page.getByRole('button', { name: 'Refresh native state', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Submit simulated order', exact: true })).toBeDisabled();
   await expect(page.getByLabel(/^(Base|Native) quantity — exact$/)).toBeDisabled();
+  await page.getByRole('tab', { name: 'Costs & proposed risk', exact: true }).click();
+  await expect(page.getByTestId('estimate')).toBeDisabled();
+  await expect(page.getByTestId('proposal-risk-calculate')).toBeDisabled();
 
   const other = candidates.find(instrument => instrument.venue !== initial.venue) ?? candidates.find(instrument => instrument.instrument_id !== initial.instrument_id);
   if (other) {
+    await page.getByRole('tab', { name: 'Paper', exact: true }).click();
     await page.locator('.native-controls summary').filter({ hasText: /^Watchlist$/ }).click();
     await page.getByLabel('Search instruments', { exact: true }).fill(other.instrument_id);
     const choice = page.getByTitle(other.instrument_id, { exact: true });

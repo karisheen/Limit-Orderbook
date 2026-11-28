@@ -14,6 +14,12 @@ async function demoCatalog(page: Page) {
   return { catalog, demo: demo! };
 }
 
+async function openIncident(page: Page) {
+  const disclosure = page.locator('details.session-incident');
+  if (await disclosure.getAttribute('open') === null) await disclosure.locator(':scope > summary').click();
+  await expect(page.getByTestId('terminal-incident')).toBeVisible();
+}
+
 test('startup loads only the source directory and selected metadata; status refresh retains conditional metadata', async ({ page }) => {
   const { demo } = await demoCatalog(page);
   const instrumentUrls: string[] = [];
@@ -53,6 +59,8 @@ test('startup loads only the source directory and selected metadata; status refr
     expect(new URL(url).searchParams.get('source_id')).toBe(demo.id);
     expect(new URL(url).searchParams.get('include_sources')).toBe('false');
   }
+  await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
+  await expect(page.locator('.diagnostics')).toBeVisible();
   await expect(page.locator('.diagnostics')).toContainText('fault_injected_directory_only_change');
   const retained = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`)).json() as Frame;
   expect(retained.selection).toEqual(frame.selection);
@@ -69,9 +77,11 @@ test('diagnostics recovery inspection separates provider scope without resetting
   await page.goto(`/?source=${encodeURIComponent(demo.id)}`);
   const initial = await (await created).json() as Frame;
   await expect(page.locator('.status')).toContainText('Connected');
+  await openIncident(page);
   await page.getByTestId('terminal-incident').getByRole('button', { name: /^Diagnostics/ }).click();
   const diagnostics = page.locator('.diagnostics');
-  await expect(diagnostics).toHaveAttribute('open', '');
+  await expect(page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(diagnostics).toBeVisible();
   await expect(diagnostics).toContainText('Selected-market evidence reasons');
   await expect(diagnostics).toContainText('Analytical queue overflow is loss of analytical history');
   await expect(diagnostics).toContainText('reconnecting cannot recover missing observations or fix capacity');
@@ -126,7 +136,9 @@ test('paused fixture supports scale recovery and independent replay controls', a
   expect((await secondaryReady).ok()).toBe(true);
   expect(frame.status).toBe('paused');
   await expect(page.getByTestId('terminal-incident')).toHaveAttribute('data-incident', 'synthetic');
+  await openIncident(page);
   await expect(page.getByTestId('terminal-incident').getByRole('button', { name: 'Play synthetic demo', exact: true })).toBeEnabled();
+  await page.locator('details.session-incident > summary').click();
   expect(plays).toBe(0);
   const aggregation = primary.getByLabel('Price aggregation');
   await expect(aggregation.locator('option').nth(1)).toBeAttached();
@@ -162,6 +174,7 @@ test('paused fixture supports scale recovery and independent replay controls', a
   const other = await (await secondCreated).json() as Frame;
   expect(other.session_id).not.toBe(frame.session_id);
   const play = page.waitForResponse(response => response.url().endsWith('/api/v1/replay') && response.request().postDataJSON().action === 'play');
+  await openIncident(page);
   await page.getByRole('button', { name: 'Play synthetic demo', exact: true }).click();
   expect((await (await play).json() as Frame).status).toBe('playing');
   expect((await (await page.request.get(`/api/v1/sessions/${other.session_id}`)).json() as Frame).status).toBe('paused');
@@ -178,10 +191,14 @@ test('missing URL source never opens demo and explicit recovery persists the sou
   const incident = page.getByTestId('terminal-incident');
   await expect(incident).toHaveCount(1);
   await expect(incident).toHaveAttribute('data-incident', 'terminal');
+  await openIncident(page);
   await expect(incident.getByRole('button', { name: 'Reconnect', exact: true })).toBeEnabled();
   await incident.getByRole('button', { name: /^Diagnostics/ }).click();
+  await expect(page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('.diagnostics')).toBeVisible();
   await page.locator('.diagnostics').getByText('All terminal incidents and exact causes', { exact: true }).click();
   await expect(page.locator('.diagnostics').getByText('All terminal incidents and exact causes', { exact: true }).locator('..').locator('pre')).toContainText('missing-source-regression');
+  await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'Market', exact: true }).click();
   await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Native book & tape', exact: true }).click();
   await expect(page.getByTestId('grouped-ladder')).toHaveCount(0);
   expect(sessions).toBe(0);
@@ -314,8 +331,10 @@ test('research tabs support roving keyboard focus without chart shortcuts', asyn
   await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Liquidity & flow', exact: true }).click();
   await expect(page.getByTestId('chart-pane-heatmap').getByTestId('market-charts')).toHaveAttribute('data-painted-view-id', /.+/);
   const tabs = page.getByRole('tablist', { name: 'Research pane', exact: true });
+  if (!await tabs.isVisible()) await page.getByRole('button', { name: 'Workflow inspector', exact: true }).click();
+  await expect(tabs).toBeVisible();
   const names = await tabs.getByRole('tab').allTextContents();
-  expect(names.length).toBeGreaterThan(2);
+  expect(names).toEqual(['Costs & proposed risk', 'Core analytics', 'Alerts', 'Context', 'Paper', 'Journal', 'Research']);
   const first = tabs.getByRole('tab').first();
   const last = tabs.getByRole('tab').last();
   await first.click();

@@ -1,0 +1,189 @@
+.native-tools.workflow-surface {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 0;
+}
+
+.native-tools.workflow-surface[hidden],
+.native-tools.workflow-surface [hidden] {
+  display: none !important;
+}
+
+.native-tools.workflow-surface[data-mode="page"] {
+  flex: 1 1 0;
+  overflow: hidden;
+  width: 100%;
+  max-width: 1120px;
+  align-self: flex-start;
+  box-sizing: border-box;
+}
+
+.workflow-surface .workflow-page-heading {
+  flex: none;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.workflow-page-heading h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.workflow-page-heading p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  max-width: 80ch;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.native-tools.workflow-surface .workflow-dock {
+  flex: none;
+  flex-wrap: nowrap;
+  padding: 4px 8px;
+  gap: 8px;
+}
+
+.native-tools.workflow-surface .native-tools-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.workflow-surface .native-tools-tabs > button,
+.workflow-surface .drawer-toggle {
+  flex: none;
+  white-space: nowrap;
+}
+
+.workflow-surface .native-tools-tabs > button[aria-selected="true"],
+.workflow-inspector-trigger[aria-expanded="true"] {
+  background: var(--bg-active);
+  border-color: var(--control-edge);
+  color: var(--text-primary);
+}
+
+.native-tools.workflow-surface .bottom-resizer {
+  position: static;
+  flex: 0 0 8px;
+  height: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.native-tools.workflow-surface[data-mode="drawer"] .native-tools-content {
+  flex: none;
+  height: var(--bottom-height, 260px);
+  min-height: 0;
+  max-height: 60vh;
+}
+
+.native-tools.workflow-surface[data-mode="page"] .native-tools-content {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.native-tools.workflow-surface .research-scroll {
+  min-width: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.workflow-surface .research-scroll > [role="tabpanel"] {
+  min-width: 0;
+  outline-offset: -2px;
+}
+
+.native-tools.workflow-surface .research-scroll .panel {
+  border-radius: 0;
+}
+
+.native-tools.workflow-surface .research-scroll .panel + .panel {
+  border-top: 1px solid var(--border);
+}
+/* Keep complete financial columns in a local, keyboard-focusable scroll region.
+   The parent workflow document must not inherit the table's minimum width. */
+.native-tools.workflow-surface .research-scroll .analytics-scroll {
+  min-width: 0;
+  max-width: 100%;
+  overflow: auto;
+  overscroll-behavior-x: contain;
+}
+
+.workflow-surface .analytics-scroll > table {
+  min-width: 680px;
+}
+
+.native-tools.workflow-surface .metrics-table th:first-child {
+  width: 26%;
+  min-width: 160px;
+}
+
+.native-tools.workflow-surface .metrics-table td:nth-child(2),
+.native-tools.workflow-surface .metrics-table td:nth-child(3) {
+  max-width: none;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.native-tools.workflow-surface .metrics-table td:last-child {
+  min-width: 240px;
+}
+
+/* Full workflows are documents, not a stretched inspector. Preserve native form
+   layouts and scrolling while giving prose and existing sections a readable measure. */
+.workflow-surface[data-mode="page"] :is(.caption, .empty, .paper-provenance, .paper-notice) {
+  max-width: 80ch;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.workflow-surface[data-mode="page"] .paper-workflow :is(.paper-field, .paper-check, button) {
+  font-size: 12px;
+}
+
+.workflow-surface[data-mode="page"] .paper-workflow :is(h3, .paper-section > summary) {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.workflow-surface[data-mode="page"] .paper-workflow :is(.paper-section, .paper-order-form, .paper-journal-form, .paper-accounting) {
+  padding-block: 12px;
+}
+
+.workflow-surface[data-mode="page"] .panel-heading {
+  padding-block: 8px;
+}
+
+/* Capture/System retain session.css ownership of layout, controls and overflow. */
+.native-task-page.native-surface > * {
+  max-width: 1120px;
+  box-sizing: border-box;
+}
+
+.native-task-page.native-surface p {
+  max-width: 80ch;
+  line-height: 1.6;
+}
+
+
+@media (max-width: 650px) {
+  .workflow-surface .workflow-page-heading {
+    padding: 8px 10px;
+  }
+
+  .native-tools.workflow-surface .workflow-dock {
+    padding-inline: 4px;
+    gap: 4px;
+  }
+}

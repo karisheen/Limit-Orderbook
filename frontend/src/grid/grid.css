@@ -1,6 +1,13 @@
 .grid-workspace { display: flex; flex: 1 1 0; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; overflow: hidden; isolation: isolate; }
 /* Layout controls overlay panels, but remain below the shell's source/watchlist controls. */
 .grid-toolbar { position: relative; z-index: 1; display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 7px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-surface); font-size: 13px; }
+.grid-toolbar[data-editing="false"] { flex-wrap: wrap; border: 0; padding: 0; background: transparent; }
+.grid-toolbar[data-editing="false"] .grid-saved-controls { left: auto; right: 0; }
+/* Announcements never change header geometry; full feedback is visible in Saved layouts.
+   Keep the live region outside the closed details so assistive technology still receives it. */
+.grid-feedback { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; pointer-events: none; }
+.grid-saved-feedback { flex-basis: 100%; min-width: 0; }
+.grid-saved-feedback .grid-notice { margin: 4px 0 0; }
 .grid-toolbar label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .grid-toolbar input, .grid-toolbar select { min-width: 0; max-width: 100%; }
 .grid-toolbar small, .grid-coordinates, .grid-inspection-note { color: var(--text-secondary); font-size: 12px; }
@@ -27,6 +34,10 @@
 .grid-coordinates { margin-inline-start: auto; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .grid-panel-tools button:focus-visible, .grid-toolbar :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .grid-drag-preview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; border: 2px dashed var(--accent); background: var(--bg-active); opacity: .55; z-index: 25; }
+.grid-column-separator { position: relative; z-index: 2; justify-self: start; align-self: stretch; width: 10px; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; cursor: col-resize; touch-action: none; }
+.grid-column-separator::after { content: ""; position: absolute; inset: 0 4px; background: var(--border); }
+.grid-column-separator:hover::after, .grid-column-separator:focus-visible::after { background: var(--focus); }
+.grid-column-separator:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .grid-empty { grid-column: 1 / -1; padding: 16px; color: var(--text-secondary); }
 /* Reserve two notice lines while editing without limiting longer errors. */
 @media (width > 965px) {
@@ -35,6 +46,9 @@
 @media (max-width: 965px) {
   .grid-workspace { flex: none; overflow: visible; }
   .grid-surface { display: flex; flex-direction: column; overflow: visible; }
+  .grid-column-separator { display: none; }
+  .grid-toolbar[data-editing="false"] { flex-wrap: wrap; }
+  .grid-toolbar[data-editing="false"] .grid-saved-controls { left: 0; right: 0; }
   .terminal:has(> .grid-workspace) { height: auto; min-height: 100vh; overflow: visible; }
   .grid-panel { flex: none; min-height: 260px; height: 320px; }
   .grid-panel[data-grid-panel="chart"] { height: 620px; }

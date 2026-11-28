@@ -75,7 +75,7 @@ function heatColor(t: number): [number, number, number] {
   ];
 }
 
-export default function FootprintChart() {
+export default function FootprintChart({ active = true }: { active?: boolean }) {
   const candles = useSessionStore((s) => s.candles);
   const currentCandle = useSessionStore((s) => s.currentCandle);
   const tickSize = useSessionStore((s) => s.tickSize);
@@ -98,10 +98,10 @@ export default function FootprintChart() {
     () => (currentCandle ? [...candles, currentCandle] : candles),
     [candles, currentCandle]
   );
-  const liquidity = useFootprintLiquidity(ind.restingLiquidity, allCandles);
-  const prints = useMemo(() => ind.largePrints
+  const liquidity = useFootprintLiquidity(active && ind.restingLiquidity, allCandles);
+  const prints = useMemo(() => active && ind.largePrints
     ? retainedLargePrints(liquidity.trades, liquidity.instrumentIds, ind.largePrintMinimum) : [],
-  [ind.largePrints, ind.largePrintMinimum, liquidity.trades, liquidity.instrumentIds]);
+  [active, ind.largePrints, ind.largePrintMinimum, liquidity.trades, liquidity.instrumentIds]);
   const badgeRef = useRef<PrintBadge[]>([]);
 
   const viewRef = useRef<View>({ scrollX: 0, scrollY: 0, rowH: 18, colW: 112, followX: true, followY: true });
@@ -485,10 +485,23 @@ export default function FootprintChart() {
   );
 
   const { containerRef, canvasRef, redraw } = useCanvas(draw);
-  useFootprintLayerHost(containerRef, liquidity.observeHost);
+  const { observeHost } = liquidity;
+  // Task hides retain viewport refs, but detach overlay observation and native requests.
+  const observeLayerHost = useCallback((host: HTMLElement | null) => {
+    observeHost(active ? host : null);
+  }, [active, observeHost]);
+  useFootprintLayerHost(containerRef, observeLayerHost);
+  useEffect(() => {
+    if (active) return;
+    mouseRef.current = null;
+    dragRef.current = null;
+    hideTooltip();
+    setCrosshair(null, null);
+  }, [active, setCrosshair]);
 
   // Wheel: scroll / zoom. Attached natively so preventDefault works.
   useEffect(() => {
+    if (!active) return;
     const el = containerRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
@@ -509,7 +522,7 @@ export default function FootprintChart() {
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [containerRef, redraw]);
+  }, [active, containerRef, redraw]);
 
   const resetView = useCallback(() => {
     viewRef.current = { ...viewRef.current, followX: true, followY: true, scrollX: 0 };

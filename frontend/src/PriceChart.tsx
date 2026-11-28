@@ -446,6 +446,15 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
       <button type="button" onClick={onMaximize} aria-label={maximized ? 'Restore price chart' : 'Maximize price chart'}>{maximized ? 'Restore' : 'Expand'}</button>
     </div>
     {source === 'venue_ohlcv' && frame && frame.source.mode !== 'live' && <div className="price-chart__warning" role="status">Current external venue history is not replay evidence. Exchange-time ticker history is separate from replay receive-time flow.</div>}
+    <div className="price-chart__plot-frame">
+      <div className="price-chart__plot" id={plotId} ref={plot} tabIndex={0} role="group" aria-label="Price action chart" aria-describedby={helpId} onKeyDown={keyboard}
+        onPointerDownCapture={() => { if (surface.current) surface.current.navigating = true; }}
+        onPointerMoveCapture={event => { if (surface.current && event.buttons === 1) surface.current.navigating = true; }}
+        onPointerUp={() => { const autoScale = surface.current?.price.priceScale().options().autoScale; if (autoScale !== undefined && autoScale !== preferences.autoScale) onPreferencesChange({ autoScale }); }}
+        onWheelCapture={() => { if (surface.current) surface.current.navigating = true; }} />
+      {(!candles.length || prepared.error) && <div className="price-chart__empty" role="status"><h3>{stateTitle}</h3><p>{prepared.error ?? query.blockedReason ?? query.error ?? (reasons || 'No synthetic candles or substituted venue history.')}</p>{prepared.error ? <p>Exact values remain available in the table below.{preferences.scale === 'log' && <button type="button" onClick={() => onPreferencesChange({ scale: 'linear' })}>Use Linear</button>}</p> : !query.loading && query.usable && <button type="button" onClick={query.retry}>Retry candles</button>}</div>}
+      {query.olderLoading && <span className="price-chart__loading" role="status">Loading older history…</span>}
+    </div>
     <div className="price-chart__legend" role="group" tabIndex={0} aria-label="Exact candle readout; scroll horizontally for all values" aria-live={currentCursor?.keyboard ? 'polite' : 'off'} aria-atomic="true">
       {inspected ? <><span className="price-chart__bar-time">{candleDate(inspected.start_ns, true)}</span><dl>{(['open', 'high', 'low', 'close'] as const).map(field => <div key={field}><dt>{field[0]!.toUpperCase()}</dt><dd title={inspected[field]}>{inspected[field]}</dd></div>)}<div><dt>Vol</dt><dd title={`${inspected.volume} ${volumeUnit}`}>{inspected.volume} <small>{volumeUnit}</small></dd></div></dl><span className={`price-chart__bar-state${inspected.closed ? '' : ' is-active'}`} title="Closed means the bucket ended, not guaranteed complete coverage">{inspected.closed ? 'Closed bar' : 'Active bar'}</span></> : <span>{currentCursor ? 'No candle at this timestamp · gaps stay empty' : 'Exact OHLC and volume from the selected source'}</span>}
     </div>
@@ -456,15 +465,6 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
       {(!context.value?.interest.length || !context.value.funding.length) && <div><dd>{!context.value?.interest.length && 'OI not observed. '}{!context.value?.funding.length && 'Funding not observed. '}No empty panes reserved.</dd></div>}
       {context.error && <div><dd>{context.error}</dd></div>}
     </dl>}
-    <div className="price-chart__plot-frame">
-      <div className="price-chart__plot" id={plotId} ref={plot} tabIndex={0} role="group" aria-label="Price action chart" aria-describedby={helpId} onKeyDown={keyboard}
-        onPointerDownCapture={() => { if (surface.current) surface.current.navigating = true; }}
-        onPointerMoveCapture={event => { if (surface.current && event.buttons === 1) surface.current.navigating = true; }}
-        onPointerUp={() => { const autoScale = surface.current?.price.priceScale().options().autoScale; if (autoScale !== undefined && autoScale !== preferences.autoScale) onPreferencesChange({ autoScale }); }}
-        onWheelCapture={() => { if (surface.current) surface.current.navigating = true; }} />
-      {(!candles.length || prepared.error) && <div className="price-chart__empty" role="status"><h3>{stateTitle}</h3><p>{prepared.error ?? query.blockedReason ?? query.error ?? (reasons || 'No synthetic candles or substituted venue history.')}</p>{prepared.error ? <p>Exact values remain available in the table below.{preferences.scale === 'log' && <button type="button" onClick={() => onPreferencesChange({ scale: 'linear' })}>Use Linear</button>}</p> : !query.loading && query.usable && <button type="button" onClick={query.retry}>Retry candles</button>}</div>}
-      {query.olderLoading && <span className="price-chart__loading" role="status">Loading older history…</span>}
-    </div>
     {query.stale && <div className="price-chart__warning" role="status"><span>{query.error ? `Refresh failed · retained candles are stale. ${query.error}` : !connected ? 'Market connection interrupted · retained candles are stale.' : !query.usable ? 'Session evidence unavailable · retained candles are stale.' : `No successful refresh for ${query.ageSeconds}s · retained candles are stale.`}</span><button type="button" onClick={query.retry}>Retry candles</button></div>}
     {query.olderError && <div className="price-chart__warning" role="status"><span>Older history request failed · {query.olderError}</span><button type="button" onClick={query.loadOlder}>Retry older history</button></div>}
     <footer className="price-chart__footer">

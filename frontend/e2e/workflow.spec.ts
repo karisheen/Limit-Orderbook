@@ -44,7 +44,14 @@ async function body<T>(pending: Promise<Response>): Promise<T> {
   return await response.json() as T;
 }
 
+async function openInspector(page: Page) {
+  const tabs = page.getByRole('tablist', { name: 'Research pane', exact: true });
+  if (!await tabs.isVisible()) await page.getByRole('button', { name: 'Workflow inspector', exact: true }).click();
+  await expect(tabs).toBeVisible();
+}
+
 async function panel(page: Page, name: 'Alerts' | 'Context' | 'Paper' | 'Journal' | 'Research') {
+  await openInspector(page);
   await page.getByRole('tablist', { name: 'Research pane', exact: true }).getByRole('tab', { name, exact: true }).click();
   const pane = page.getByRole('tabpanel', { name, exact: true });
   await expect(pane).toBeVisible();
@@ -65,7 +72,8 @@ async function openDemo(page: Page) {
   expect(frame.source.synthetic).toBe(true);
   await expect(page.locator('.status')).toContainText('Connected');
   await expect(page.locator('.source-banner')).toContainText('SYNTHETIC DEMO');
-  for (const name of ['Alerts', 'Context', 'Paper', 'Journal', 'Research']) {
+  await openInspector(page);
+  for (const name of ['Costs & proposed risk', 'Core analytics', 'Alerts', 'Context', 'Paper', 'Journal', 'Research']) {
     await expect(page.getByRole('tablist', { name: 'Research pane', exact: true }).getByRole('tab', { name, exact: true })).toBeVisible();
   }
   const instrument = catalog.instruments.find(item => item.venue === 'binance-global' && item.market_type === 'spot' && item.base.ticker === 'ETH');
@@ -209,6 +217,15 @@ test('native alert support, explicit spot IOC and linked journal survive rewind 
   const rationale = `Explicit synthetic IOC workflow for ${run.run_id}; inspect native fill evidence, not a market recommendation.`;
   await journal.getByLabel('Rationale (required)', { exact: true }).fill(rationale);
   await journal.getByLabel('Authored context', { exact: true }).fill(`Synthetic source ${executed.source_identity}; native order ${order.order_id}`);
+  await page.getByRole('button', { name: 'Collapse workflow drawer', exact: true }).click();
+  await expect(journal).toBeHidden();
+  await expect(page.getByRole('tablist', { name: 'Research pane', exact: true })).toBeHidden();
+  const inspector = page.getByRole('button', { name: 'Workflow inspector', exact: true });
+  await expect(inspector).toBeFocused();
+  await inspector.press('Enter');
+  await expect(journal).toBeVisible();
+  await expect(journal.getByRole('textbox', { name: 'Rationale (required)', exact: true })).toHaveValue(rationale);
+  await expect(journal.getByRole('textbox', { name: 'Authored context', exact: true })).toHaveValue(`Synthetic source ${executed.source_identity}; native order ${order.order_id}`);
   await journal.getByRole('checkbox', { name: /^Optionally link visible active run / }).check();
   await journal.getByRole('combobox', { name: 'Optional visible order for selected instrument', exact: true }).selectOption(order.order_id);
   const noteResponse = nextResponse(page, 'journal/put');

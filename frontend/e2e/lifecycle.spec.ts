@@ -24,16 +24,25 @@ test('a silent open socket loses current status and recovers with a new session'
   const chart = page.getByTestId('chart-pane-heatmap').getByTestId('market-charts');
   await expect(chart).toHaveAttribute('data-painted-view-id', /.+/);
   const initialViewId = await chart.getAttribute('data-painted-view-id');
+  if (!await page.getByRole('tablist', { name: 'Research pane', exact: true }).isVisible()) {
+    await page.getByRole('button', { name: 'Workflow inspector', exact: true }).click();
+  }
   await page.getByRole('tablist', { name: 'Research pane', exact: true }).getByRole('tab', { name: 'Costs & proposed risk', exact: true }).click();
   const estimate = page.getByTestId('estimate');
   await expect(estimate).toBeEnabled();
   const incident = page.getByTestId('terminal-incident');
+  const incidentDisclosure = page.locator('details.session-incident');
+  if (await incidentDisclosure.getAttribute('open') === null) await incidentDisclosure.locator(':scope > summary').click();
+  await expect(incident).toBeVisible();
   await incident.getByRole('button', { name: /^Diagnostics/ }).click();
   const diagnostics = page.locator('.diagnostics');
+  await expect(page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(diagnostics).toBeVisible();
   await diagnostics.getByText('All terminal incidents and exact causes', { exact: true }).click();
-  // Expanded diagnostics consume the workspace height at this viewport. Restore
-  // a paint-eligible plot before recovery; an offscreen canvas must not paint.
-  await diagnostics.locator(':scope > summary').click();
+  // Return to the analytical destination before recovery: hidden canvases must
+  // not paint, and the inspector must retain its selected costs panel.
+  await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'Market', exact: true }).click();
+  await expect(estimate).toBeVisible();
   const plot = chart.locator('.m4-chart-plot');
   await plot.scrollIntoViewIfNeeded();
   await expect(plot).toBeInViewport();
@@ -52,7 +61,10 @@ test('a silent open socket loses current status and recovers with a new session'
   await expect(chart).toHaveAttribute('data-painted-view-id', '');
   await expect(incident).toHaveCount(1);
   await expect(incident).toHaveAttribute('data-incident', /^(terminal|transport)$/);
+  if (await incidentDisclosure.getAttribute('open') === null) await incidentDisclosure.locator(':scope > summary').click();
+  await expect(incident).toBeVisible();
   await expect(incident.getByRole('button', { name: 'Reconnect', exact: true })).toBeEnabled();
+  await incidentDisclosure.locator(':scope > summary').click();
   suppress = false;
   // Resume only transport delivery; the existing retry loop must create the
   // replacement session without a manual reconnect.
@@ -72,8 +84,11 @@ test('a silent open socket loses current status and recovers with a new session'
   await expect(plot).toBeInViewport();
   await expect(chart).toHaveAttribute('data-painted-view-id', recovered.view_id);
   await expect(page.getByTestId('chart-pane-heatmap').getByTestId('chart-freshness')).toHaveAttribute('data-view-id', recovered.view_id);
+  await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
+  await expect(diagnostics.locator('.telemetry')).toBeVisible();
   await expect(diagnostics.locator('.telemetry')).toContainText(replacement.session_id.slice(0, 8));
   await expect(incident).not.toHaveAttribute('data-incident', /^(terminal|transport)$/);
+  await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'Market', exact: true }).click();
   await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Native book & tape', exact: true }).click();
   await expect(page.locator('.ladder tbody tr').first()).toBeVisible();
 });
@@ -118,7 +133,8 @@ test('a replaced session does not inherit an obsolete mutation lock', async ({ p
   await page.getByTestId('replay-step').click();
   await expect(page.locator('.cursor')).not.toHaveText(before ?? '');
   release();
-  await page.locator('.diagnostics > summary').click();
+  await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
+  await expect(page.locator('.telemetry')).toBeVisible();
   await expect(page.locator('.telemetry')).toContainText(replacement.session_id.slice(0, 8));
   await expect(page.getByTestId('replay-step')).toBeEnabled();
 });
@@ -144,7 +160,8 @@ test('catalog readiness refreshes without replacing the active session', async (
   await expect(source).toHaveJSProperty('disabled', true);
   loading = false;
   await expect(source).toHaveJSProperty('disabled', false, { timeout: 10_000 });
-  await page.locator('.diagnostics > summary').click();
+  await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
+  await expect(page.locator('.telemetry')).toBeVisible();
   await expect(page.locator('.telemetry')).toContainText(frame.session_id.slice(0, 8));
 });
 
@@ -390,6 +407,8 @@ test('equivalent metadata and source status refresh do not restart a held native
     await drainCaptured;
     await expect.poll(() => catalogRefreshes).toBeGreaterThan(0);
     await expect.poll(() => sourceRefreshes).toBeGreaterThan(0);
+    await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
+    await expect(page.locator('.diagnostics')).toBeVisible();
     await expect(page.locator('.diagnostics')).toContainText('fault_injected_status_only_refresh');
     expect(heldRequests).toBe(1);
     expect(aborted).toBe(0);
@@ -399,6 +418,7 @@ test('equivalent metadata and source status refresh do not restart a held native
     await expect.poll(() => aborted).toBe(1);
     release();
     await expect.poll(() => heldRequests).toBeGreaterThan(1);
+    await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'Market', exact: true }).click();
     await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Native book & tape', exact: true }).click();
     await expect(page.getByTestId('data-freshness').first()).toHaveAttribute('data-generation', frame.generation);
   } finally { release(); }
@@ -454,6 +474,9 @@ test('a held generic workflow mutation releases pending with an ambiguous outcom
   try {
     await page.goto('/');
     await expect(page.locator('.status')).toContainText('Connected');
+    if (!await page.getByRole('tablist', { name: 'Research pane', exact: true }).isVisible()) {
+      await page.getByRole('button', { name: 'Workflow inspector', exact: true }).click();
+    }
     await page.getByRole('tablist', { name: 'Research pane', exact: true }).getByRole('tab', { name: 'Journal', exact: true }).click();
     const journal = page.getByRole('tabpanel', { name: 'Journal', exact: true });
     // A controlled textarea's text node becomes part of its wrapping label's

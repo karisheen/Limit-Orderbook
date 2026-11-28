@@ -44,7 +44,7 @@ for (const scenario of ['none', 'periodic', 'events', 'freeze', 'liquidation'] a
       expect(frame.selection.metadata_status).toBe('verified');
       expect(frame.book?.instrument_id).toBe(instrument.instrument_id);
       const paperRead = responseFor(page, 'paper/query');
-      await page.getByRole('tablist', { name: 'Research pane', exact: true }).getByRole('tab', { name: 'Paper', exact: true }).click();
+      await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'Simulation', exact: true }).click();
       const pane = page.getByRole('tabpanel', { name: 'Paper', exact: true });
       const before = await result<PaperResponse>(paperRead);
       expect(before.capability).toMatchObject({ instrument_id: instrument.instrument_id, metadata_version: frame.selection.metadata_version, supported: true, settlement_asset_id: instrument.settlement.asset_id });
