@@ -54,7 +54,7 @@ await writeFile(manifestPath, '{}\n', { flag: 'wx' });
 const SOURCE = 'synthetic-demo-v3-180s';
 const INSTRUMENT = 'coinbase:advanced-trade:spot:BTC-USD';
 const DELIVERY = '3485';
-const viewports = [[1280, 800], [1440, 900], [1920, 1080], [2560, 1440], [3840, 2160], [390, 844]];
+const viewports = [[1280, 800], [1440, 900], [1536, 900], [1920, 1080], [2560, 1440], [3840, 2160], [390, 844]];
 const contexts = [...viewports.map(([width, height]) => ({ width, height, dpr: 1 })), { width: 1440, height: 900, dpr: 2 }];
 const themes = ['dark', 'light', 'forest', 'futuristic', 'dark-dull', 'light-dull'];
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -533,7 +533,7 @@ try {
       await persist();
     }
   }
-  assert.equal(report.captures.length, phase === 'before' ? 13 : 19);
+  assert.equal(report.captures.length, 2 * viewports.length + 1 + (phase === 'after' ? 6 : 0));
   report.status = report.failures.length ? 'failed' : 'passed';
 } catch (error) {
   report.status = 'failed';
