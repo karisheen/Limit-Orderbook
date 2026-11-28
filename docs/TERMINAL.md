@@ -11,8 +11,8 @@ the current change set.
 
 ## One session, one source
 
-The `/` page is a single crypto terminal. Its footprint, studies, market panes,
-native charts and workflow drawers share one Python-backed session. Python owns
+The `/` page is a single crypto terminal. Its six task destinations, footprint,
+studies, native charts and workflow panels share one Python-backed session. Python owns
 exchange connections, exact values, quality, replay and local accounting. The
 browser consumes native events and projects display-only studies; it does not
 open independent exchange feeds. Each browser document owns its own selection
@@ -58,11 +58,41 @@ For development, keep the Python API running on port 8000 and run
 See [development](DEVELOPMENT.md), [API](API.md), [demo/CLI](DEMO.md) and
 [replay](REPLAY.md).
 
+## Task navigation and shared controls
+
+Use the **Task navigation** rail or the visible **Function directory** in the
+command header:
+
+| Destination | Working surface |
+| --- | --- |
+| **Market** | Your existing chart/grid workspace; no workflow dock chrome by default. Open **Workflow inspector** for chart-adjacent workflows. |
+| **Microstructure** | The same grid and chart view, initially with **Core analytics** open in the inspector gutter. Collapsing this inspector does not change Market's saved open/closed preference. |
+| **Capture & Replay** | Inline recording scope, ownership, capture listing and explicit recording/replay-source actions. |
+| **Simulation** | Full-page **Paper** by default, with **Costs & proposed risk** and **Journal** tabs. |
+| **Research** | Full-page read-only **Research** reports by default, with **Core analytics**, **Alerts** and **Context** tabs. Alert edits remain explicit; this is not browser research execution. |
+| **System** | Inline **Diagnostics**, selected-market reasons and provider/transport telemetry. |
+
+The directory opens destinations, existing chart views and control surfaces.
+Its preset and saved-layout results only expose their controls; apply or load
+a layout explicitly there. Searching does not select a native instrument,
+start/stop a capture, move replay, submit paper orders or reconnect.
+Task navigation retains the document's session, selection, cursor and working
+drafts; it does not apply a preset. Existing saved chart/layout preferences win.
+
+The instrument/context strip remains below the header. The shared **session
+band** above the status footer keeps **Source / workspace**, **Watchlist**,
+transport status, **Reconnect terminal**, **Source & instrument details** and
+replay controls available across tasks. Open the incident disclosure for its
+exact reason and explicit recovery actions; **Diagnostics** opens System.
+These access paths do not replace the real operational controls.
+See the [B.2 navigation and control migration packet](terminal-b2-pr2/README.md).
+
 ## Market and display controls
 
-The compact top bar exposes **Instrument**, **Venue**, **Market** (**Perp /
-Spot**), the global **Candle interval**, **Layers** and **Theme**. Instrument
-search groups native choices by quote/market and matches case/separator-normalized
+The compact instrument/context strip exposes **Instrument**, **Venue**, **Market**
+(**Perp / Spot**) and the global **Candle interval**. **Theme** and **Chart layers**
+are in the command header's display controls. Instrument search groups native
+choices by quote/market and matches case/separator-normalized
 symbols and venue keywords; normalization never changes the selected native
 identity. Choices come from the active source catalog, including streaming-only
 crypto candidates while official metadata loads. Friendly venue labels retain
@@ -111,9 +141,11 @@ instrument, then reconnect/reselect; existing shared streams keep their old vers
 Bybit uses the [official equivalent mainnet REST host](https://bybit-exchange.github.io/docs/v5/guide)
 `api.bytick.com`, which remains subject to regional restrictions.
 
-The workspace's **Preset** selector offers **Order flow**, **Price focus**,
-**Liquidity**, **Volatility** and **Execution**. **Edit layout** exposes panel
-add/remove, move and resize controls; **Finish editing** leaves edit mode.
+In Market/Microstructure, the command header's **Layout preset** selector offers
+**Order flow**, **Price focus**, **Liquidity**, **Volatility** and **Execution**,
+alongside **Saved layouts** and **Edit layout**. **Edit layout** moves the toolbar
+into the workspace and exposes panel add/remove, move and resize controls;
+**Finish editing** leaves edit mode and returns the toolbar to the header.
 Drag the handles, or focus **Move / Resize** and use arrow keys for one-cell
 changes; Escape cancels dragging. Minimum sizes, grid bounds and collisions
 prevent overlapping panels. Desktop rows fit a fixed **12-logical-row** page to
@@ -124,6 +156,11 @@ At widths ≤965px, panels stack in reading order and pointer dragging is disabl
 Choose **Move / Resize**, then direction buttons or arrow keys to edit the saved
 desktop geometry; visible guidance explains the stacked view. These browser-local
 controls and six themes do not create another session.
+Where the desktop grid has a compatible chart/side-panel boundary, the **Chart
+and side panels** seam resizes both sides: drag it, or focus it and use Left/Right.
+Escape cancels a drag. The seam edits the same saved grid geometry; it is not a
+second layout or a change of market scope. It is absent in stacked layouts and
+Native book & tape inspection.
 
 ### Footprint and studies
 
@@ -213,8 +250,9 @@ exact before conversion to display milliseconds.
 
 ## Source, workspace and recordings
 
-Open **Source / workspace** for **Data source**; layout controls are in the
-workspace toolbar. Source choices distinguish live, recorded replay and synthetic demo, with readiness and
+Open **Source / workspace** in the session band for **Data source**; layout
+controls are in the Market/Microstructure command header (workspace toolbar while
+editing). Source choices distinguish live, recorded replay and synthetic demo, with readiness and
 reasons. URL `?source=<catalog ID>` takes precedence over an explicitly saved
 choice, then the server preference. A requested unavailable source stays
 unavailable rather than being substituted. Source changes fence foreign
@@ -222,9 +260,11 @@ instrument, clock and workflow evidence; connection status alone is not data
 quality.
 
 **Watchlist** retains its search and filters. Selecting an instrument closes the
-popover and returns focus to its summary. Floating source/workspace, recording,
+popover and returns focus to its summary. Floating source/workspace, watchlist,
 DOM settings and tape settings disclosures close on outside interaction or
-**Escape**; inline **Diagnostics** stays open across reconnects.
+**Escape**. Capture & Replay is an inline workspace, not a floating disclosure;
+opening Watchlist does not close its capture controls. **System → Diagnostics**
+opens inline and stays open across reconnects.
 
 **Saved layouts** contains **Saved layout**, **Layout name**, **Save layout**,
 **Load layout**, **Rename layout** and **Delete layout**. Save up to **12** unique
@@ -246,7 +286,7 @@ preferences and native workspace preferences remain browser-origin-local.
 ### Managed recording
 
 1. Select a ready live source and the native instrument to capture.
-2. Open **Recordings** and choose **Capture scope**: **Selected instrument**
+2. Open **Capture & Replay** and choose the inline **Capture scope**: **Selected instrument**
    (`instrument`, default) records all primary-instrument owned channels,
    including book/trades and any reference/context channels. **Session cohort**
    (`cohort`) records all native session-owned keys, including context/reference
@@ -285,8 +325,9 @@ them. See [managed recording API](API.md#managed-recordings) and operator
 
 ### Replay
 
-**Play**, **Pause**, **Step**, **Reset**, **Speed** and **Delivery → Seek** operate
-the actual native replay engine. Seek uses an exact delivery index, not browser
+The shared session band's **Play**, **Pause**, **Step**, **Reset**, **Speed** and
+**Delivery → Seek** operate the actual native replay engine in every task.
+Seek uses an exact delivery index, not browser
 wall time. Seeking disables obsolete action surfaces; reset/rewind/source or
 generation changes invalidate old evidence. Two tabs do not share a mutable
 cursor. Replay controls are unavailable in live mode.
@@ -479,11 +520,19 @@ exchange references, subscription-history and side provenance. **Freeze tape /
 Resume tape** is independent of DOM/charts/replay. Native pane **Cursor** and
 **Max / Restore** controls preserve independent view settings.
 
-## Workflow drawer
+## Workflow inspector and task panels
 
-The workflow tabs are **Costs & proposed risk**, **Core analytics**, **Alerts**,
-**Context**, **Paper**, **Journal** and **Research**. **Collapse workflow drawer**
-closes the drawer without creating another session. Inputs are exact decimal
+In Market or Microstructure, **Workflow inspector** opens the chart-adjacent
+inspector with seven tabs: **Costs & proposed risk**, **Core analytics**,
+**Alerts**, **Context**, **Paper**, **Journal** and **Research**.
+**Collapse workflow drawer** closes it without discarding drafts or creating
+another session. Market starts without this dock unless its saved preference
+opens it; Microstructure initially opens Core analytics independently.
+
+For more room, use **Simulation** for Paper, costs/proposed risk and Journal,
+or **Research** for reports, Core analytics, Alerts and Context. These are the
+same workflow panels, not separate accounts or data engines. Their **Research
+pane** tablist supports Left/Right and Home/End. Inputs are exact decimal
 strings; inspect native eligibility/reasons before interpreting a value.
 
 ### Costs, risk and exact analytics
@@ -540,6 +589,10 @@ reference amount, not perpetual funding P&L. Basis excludes trading fees,
 funding P&L, inventory and account access; it is not executable arbitrage.
 
 ### Paper workflow: spot and isolated perpetuals
+
+Open **Simulation**, whose initial tab is **Paper**, or choose **Paper** in the
+chart-adjacent **Workflow inspector**. Merely opening either surface does not
+create a run or submit an order.
 
 1. Select an exact native instrument with verified session-pinned financial
    metadata. The backend capability/reasons determine supported economics and
@@ -633,14 +686,15 @@ without pagination/omitted counts; known older IDs remain addressable by API.
 
 ### Journal and read-only research
 
-**Journal** creates/edits manual rationale, optional entry/stop and context.
+In **Simulation → Journal**, create/edit manual rationale, optional entry/stop and context.
 New links require an active run and visible selected-instrument order. Edits
 retain original source/session/delivery/clock and links. Notes survive rewind;
 later authorship is not evidence known at an earlier cursor. Read-only archives
 do not populate active link choices.
 
-**Research** lists persisted attempts and exact configuration, source/hash
-provenance, exclusions, support counts, limitations and paged trials. The browser
+The **Research** destination initially opens its read-only **Research** tab,
+listing persisted attempts and exact configuration, source/hash provenance,
+exclusions, support counts, limitations and paged trials. The browser
 cannot launch experiments or tune parameters. Use `research run`, `research list`
 and `research show` with the server's `--state-dir`; see [DEMO](DEMO.md).
 
@@ -651,6 +705,11 @@ unfunded markouts are not realized portfolio returns; turnover/drawdown require
 a sequential funded model. Synthetic results cannot establish an edge.
 
 ## Quality, lifecycle and safety
+
+Open **System** to inspect the already-open inline **Diagnostics**. The session
+band's **Diagnostics** action reaches the same surface; **Reconnect terminal**
+remains an explicit operation. Entering System does not reconnect or repair
+missing history.
 
 Transport connection, source readiness and market evidence quality are distinct.
 Exact source/instrument details retain quote, settlement, feed scope and native

@@ -43,15 +43,27 @@ and use port **5173**; Vite proxies port 8000. See [DEVELOPMENT](DEVELOPMENT.md)
 
 ## 2. Choose the source and exact market
 
-One browser document owns one native session. Its views and workflow drawer
-share source, selected instrument and replay cursor. Another tab is another
-session; backend feed subscriptions may be shared, but accounting/cursors are not.
+One browser document owns one native session. Its task destinations, chart views
+and workflow panels share source, selected instrument and replay cursor. Another
+tab is another session; backend feed subscriptions may be shared, but accounting/cursors are not.
+
+Use the **Task navigation** rail: **Market**, **Microstructure**, **Capture &
+Replay**, **Simulation**, **Research** and **System**. The visible **Function
+directory** in the command header finds these destinations, chart views and
+existing controls. It opens controls rather than executing recording, replay,
+paper or recovery actions. Navigation does not create a session or apply a layout.
+See the [B.2 navigation and control migration packet](terminal-b2-pr2/README.md).
+
+The shared session band above the status footer keeps **Source / workspace**,
+**Watchlist**, transport/reconnect, **Source & instrument details** and replay
+controls available in every task. Open an incident disclosure for its reason
+and explicit recovery controls; use **System** for inline **Diagnostics**.
 
 | Task | Action and meaning |
 | --- | --- |
 | Observe live | Start with `--network`; select live in **Source / workspace → Data source**. Provider access/readiness still applies. |
 | Practice offline | Omit `--network`. The synthetic demo starts paused; **Play** advances invented fixture data. |
-| Replay a managed capture | **Recordings → Replay recording** on a completed usable row. |
+| Replay a managed capture | **Capture & Replay → Replay recording** on a completed usable row. |
 | Register an existing capture | Start with `serve --capture /absolute/path/to/capture --state-dir data/workstation-state`, then select its catalog source. |
 
 `/?source=live` or `/?source=<catalog ID>` overrides saved source preference.
@@ -77,20 +89,29 @@ See [market controls](TERMINAL.md#market-and-display-controls) and [COSTS](COSTS
 
 ## 3. Arrange the workspace
 
-Choose a **Preset**: **Order flow**, **Price focus**, **Liquidity**, **Volatility**
-or **Execution**. **Theme** offers six choices. A fresh profile starts in neutral
+In **Market** or **Microstructure**, use the command header's **Layout preset**:
+**Order flow**, **Price focus**, **Liquidity**, **Volatility** or **Execution**.
+**Theme** in the header's display controls offers six choices. A fresh profile starts in neutral
 Graphite; your saved theme still wins. Paper is its light counterpart. Changing
 theme changes the shell and plots, not the session, chart view or layout.
-**Edit layout** adds/removes panels and exposes Move/Resize; desktop handles drag, or focused controls accept arrow
+**Edit layout** moves its toolbar into the workspace, adds/removes panels and
+exposes Move/Resize; desktop handles drag, or focused controls accept arrow
 keys. Escape cancels a drag; **Finish editing** exits. Narrow screens stack
 panels: dragging is disabled; choose Move/Resize and use direction buttons or
 arrow keys to edit saved desktop geometry.
 
-For an uncluttered price chart, choose **Price focus** and **Collapse workflow
-drawer**. Minimum chart heights can require workspace/panel scrolling in short
-windows; reopening the drawer does not discard its inputs.
+For an uncluttered price chart, choose **Price focus**. Market has no workflow
+dock chrome by default; if the inspector is open, use **Collapse workflow drawer**.
+**Workflow inspector** reopens the seven chart-adjacent workflow tabs without
+discarding inputs. Microstructure uses the same grid/view, initially with **Core
+analytics** open in the inspector gutter; collapsing it does not reset Market's
+saved inspector preference. Minimum chart heights can require scrolling in short windows.
 
-**Saved layouts** stores named geometry/display preferences, not source,
+Where available on desktop, drag the **Chart and side panels** seam, or focus it
+and use Left/Right, to resize both sides of the same saved grid. Escape cancels
+the drag. Stacked layouts and Native book & tape inspection do not show this seam.
+
+**Saved layouts** in the command header stores named geometry/display preferences, not source,
 instrument, cohort, active paper state or market history. Loading a layout does
 not rewind a session. Closing drawers and hiding panels changes presentation,
 not required collection. Chart/DOM/tape **Freeze** is independent of replay Pause.
@@ -151,14 +172,16 @@ presentation may pause while collection continues. [TERMINAL](TERMINAL.md) and
 
 ## 5. Costs, risk and alerts
 
-Open the workflow drawer. In **Costs & proposed risk**, enter side and exact
-quantity/native quote budget, sourced dated fees, adverse-latency and rebalance
+Open **Simulation → Costs & proposed risk**, or use **Workflow inspector** beside
+the chart and select that tab. Enter side and exact quantity/native quote budget, sourced dated fees, adverse-latency and rebalance
 assumptions; **Estimate & compare** produces a labeled snapshot. Recalculate after
 input changes. Unknown fees/depth/conversion are unavailable, not zero. Proposed
 entry/stop risk is hypothetical lot-constrained sizing, not a guaranteed stop loss.
 
-**Core analytics** offers Metrics/Profile/Evidence and native depth bands.
-**Alerts** uses exact instrument, kind/direction, declared-unit threshold/rearm
+**Microstructure** initially exposes **Core analytics** with Metrics/Profile/Evidence
+and native depth bands. **Research** also offers Core analytics, **Alerts** and
+**Context** tabs beside its default read-only reports. Alerts uses exact instrument,
+kind/direction, declared-unit threshold/rearm
 and cooldown; OFI/persistent-liquidity rules also need a positive rolling window.
 Inspect qualification, latch and fires; fetch evidence again for a newer snapshot.
 These are local conditions, not external notification delivery or profitable
@@ -167,7 +190,8 @@ conversion evidence, never replacement executable depth.
 
 ## 6. Record, stop, verify, replay
 
-1. On live, open **Recordings**. **Capture scope → Selected instrument** records
+1. On live, open **Capture & Replay**. Its controls are inline; entering the task
+   does not start recording. **Capture scope → Selected instrument** records
    its owned channels; **Session cohort** records the full session-owned scope,
    including reference/context. Press **Record selected instrument** or **Record
    session cohort**. Scope is fixed at start even if display selection changes.
@@ -181,8 +205,9 @@ conversion evidence, never replacement executable depth.
    visible; a missing row alone is not proof of success.
 3. **Replay recording** requires a completed usable capture and ready replay
    source. Incomplete/error is not complete history, even after a successful stop.
-4. Use **Play / Pause / Step / Speed / Reset / Delivery → Seek**. Seek is an exact
-   native delivery index. Paused source time stops fills/funding; freezing a chart
+4. Use **Play / Pause / Step / Speed / Reset / Delivery → Seek** in the shared
+   session band from any task. Seek is an exact native delivery index.
+   Paused source time stops fills/funding; freezing a chart
    does not. Failed replay reconstruction requires explicit seek/reset, not
    continuing a partially applied observer state.
 
@@ -194,7 +219,7 @@ there is no browser deletion API. Preserve the state directory. See
 ## 7. Run paper safely, then journal/research
 
 1. Select an exact supported native instrument with **verified pinned metadata**.
-   Open **Paper → Explicit new run / fork — starting funds, sourced fees and latency**.
+   Open **Simulation** (initially **Paper**), then **Explicit new run / fork — starting funds, sourced fees and latency**.
 2. Enter venue/asset balances with provenance, dated instrument fees and fee asset,
    and explicit feed/decision/order latency (including deliberate zero). Spot needs
    prefunded cash/inventory; perpetuals need native settlement collateral.
@@ -224,9 +249,10 @@ new accounting boundary. Do not repeatedly submit orders to test recovery.
 limited to reconstructible matching demo/replay prefixes; a new live session
 cannot adopt a previous live account. See [paper controls](TERMINAL.md#paper-workflow-spot-and-isolated-perpetuals).
 
-**Journal** records manual rationale/entry/stop/context and eligible active
-run/order links; authorship remains later-authored even when viewed after rewind.
-**Research** reads persisted experiments; the browser cannot launch/tune them.
+**Simulation → Journal** records manual rationale/entry/stop/context and eligible
+active run/order links; authorship remains later-authored even when viewed after rewind.
+The full-page **Research** destination initially shows persisted experiments;
+the browser cannot launch/tune them.
 For example, deliberately generate a synthetic experiment in the same state dir:
 
 ```sh
@@ -239,6 +265,11 @@ Use [DEMO](DEMO.md#offline-causal-research) for capture/configuration commands a
 markouts and synthetic results are not portfolio returns or evidence of an edge.
 
 ## 8. Recover without hiding evidence loss
+
+Open **System** for inline **Diagnostics** (already expanded on entry), or use
+the session band's **Diagnostics** action. Inspect the exact incident and native
+reasons before using explicit reconnect/recovery controls. Opening System is not
+a reconnect, source change or repair.
 
 | Symptom | Safe response |
 | --- | --- |

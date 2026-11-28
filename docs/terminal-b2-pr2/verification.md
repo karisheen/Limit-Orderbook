@@ -1,0 +1,65 @@
+# Qualification record
+
+## Final local gate — passed
+
+Application, collector and browser-regression commit: `9834278dd17e7a7654419128104c71c32e6b43f7`. The later owner-packet commit changes documentation and retained evidence only. Final runs used the locked dependencies, built frontend and actual offline Python backend.
+
+| Command | Observed result |
+|---|---|
+| `./tools/check.sh --fast` | Ruff clean; 99 files already formatted; 1 native offline smoke and 3 frontend numeric/clock tests passed. |
+| `./tools/check.sh --durations=20` | **2,221 Python / 287 frontend passed**, no test failures. Mypy clean on 45 source files; tool syntax, ESLint `--max-warnings 0`, TypeScript and Vite production build passed. |
+| `PLAYWRIGHT_BASE_URL=http://127.0.0.1:8047 npm --prefix frontend run test:e2e -- --output="$RUN_ROOT/chromium-final"` | **125 collected in 18 files; 122 passed, 0 failed, 3 existing live-only skips**. 18.2 min, one worker, zero automatic retries. Empty isolated backend state at suite start, zero active native sessions both before and after; no backend resets between tests. |
+
+The three skips require actual public live conditions: generation-fenced recording ownership, automatic legacy demo migration on a network-enabled launch, and streaming-only live candidates. They were not converted to passes with fake traffic. Both named-grid wrapping cases, 390px keyboard/tap parity, all five added task scenarios, the unchanged compact-chart quality scenario and the held-response/ambiguous-outcome cases passed in the complete run. The Starlette TestClient deprecation warning and Vite chunk-size advisory remain; neither was a failure. No TypeScript language server was configured on this workstation; the project's actual TypeScript compiler gate passed.
+
+## The starting tree, not just the previous PR
+
+Fetched `origin/main`: `8e88e5f9374fb44cf5520473e3682ef0babf9823`, same tree as accepted `128f520648616433c7ac60dc8a387d1b14f4c206`. GitHub's main ruleset requires `offline`; its [post-merge push job](https://github.com/karisheen/Limit-Orderbook/actions/runs/46056979878/job/140701763128) completed successfully. The job log reports 2,221 Python / 279 frontend / Chromium 117 passed, 0 failed, 3 live-only skips. No later main revision was returned by the fetch. The [accepted head qualification](https://github.com/karisheen/Limit-Orderbook/pull/27#issuecomment-7226331182) is separate from that main run.
+
+Reused the existing clean production worktree. Preserved the linked design checkout and its untracked archive, the historical private PR 1 and design commits, the public feature branch, and all historical registrations (including prunable registrations). Did not merge any private history. `.githooks/pre-push` remains the fast offline gate; no hook/protection bypass, push or remote rerun.
+
+## Matched baseline
+
+Darwin x64. Locked CPython 3.13.5/uv environment and Node 22.22.0/npm 10.9.4; `uv sync --locked --offline --python 3.13.5 --group dev`, `npm --prefix frontend ci --offline --no-audit --no-fund`, `npm --prefix frontend run build`. Python served `frontend/dist` from loopback with a new private `--state-dir` and **without** `--network`. `tools/capture_shell_frame.mjs before` used Chromium 145.0.7632.6 / Playwright 1.58.1, public controls and read-only observation, not injected application state or interception. Same pin on both sides: `synthetic-demo-v3-180s`, exact Coinbase BTC-USD spot primary, USD price, BTC quantity, 1m Session trades, balanced six-cell geometry, D3485/6970 at paused generation 2. Two native flat OHLC buckets at 60000, volume 0.41/0.48 BTC. No dense design data or exchange-history substitution.
+
+15 before captures: Graphite and Paper at 1280×800, 1440×900, 1536×900, 1920×1080, 2560×1440, 3840×2160 and 390×844; Graphite 1440×900/DPR2. Eight isolated documents, exactly one successful native create in each. Final baseline: zero page/HTTP errors, non-loopback attempts or document horizontal overflow; 20 request-failure records, two response body read races. Successful matching native frames, DTOs and meaningful paints were separately required. Initial collector run retained all 15 images but failed its **old count assertion (15 ≠ 13)** after adding the 1536 comparison. The bound now derives from the viewport list. The complete fresh baseline rerun passed before production edits; original failed manifest remains private.
+
+## Integration attempts
+
+- Initial production build/types succeeded; the new registry/grid's two unit files passed **43/43**. `./tools/check.sh --fast` passed. Initial frontend lint was **red**: one grid request-focus hook dependency, three unnecessary regex escapes, one footprint host observation dependency. No rule was disabled.
+- First actual-backend focused Chromium run: **9/9** with one worker and no retries: both unchanged named-grid placement/feedback cases, 390px theme repaint, laptop native touches/print/study fields, and all five new task/directory scenarios. The new tests use native state and distinguish read-only POSTs and paint acknowledgements from mutations.
+- First candidate matrix: **21 matched/theme/view + 23 operator-interaction frames**, eight owners. Matching included all six theme IDs at 1440, Price/Footprint/native Liquidity, eight viewport/DPR combinations. This was **not** final product approval. At 1920 the candle field began at y=174 and was 366px high. The long-lived success toast could cover the cursor or narrow analytical content. The narrow command header took three rows and clipped the expansion label. The privacy selector could treat content of a closed exact-values disclosure as visible. These failures and the original capture/video/manifest are retained privately; no economics or renderer change was required to address them.
+
+The PR 1 390px seek with a committed-but-unacknowledged operation remains historical evidence, **not a fixed backend defect**. This milestone does not change its 15-second deadline, retry policy or session teardown.
+
+### Feedback, visibility and product-review corrections
+
+The second collection stopped at its first viewport with **zero captures**, waiting for the existing **Session trades** button. The native seek had succeeded; there were no HTTP or page errors. A read-only, capture-phase event probe showed a real pointer-down on **Price action** at y=199.37. Dismissing in-flow layout feedback moved the tab to y=104 before pointer-up. The click landed on the enclosing chart surface and Footprint remained selected. Waiting longer for the Price toolbar would not repair the lost click.
+
+Normal-mode feedback now uses the existing **Saved layouts** disclosure and a continuously available polite announcement. It neither opens itself nor changes header geometry. Editing retains the two-line visible error. The regression measures the header and tab before/after a preset acknowledgement and uses one real pointer down/up. Separate pointer tests exercise coupled column resizing, persisted spans and Escape cancellation.
+
+The original [product challenge](review-visual.md) flagged laptop symbol/venue wrapping, a clipped narrow rail and inspector, weak price hierarchy, narrow chrome and overwide workflow pages. The correction preserves the established Last projection and distinguishes it from native **Primary Bid/Ask**: only eligible, identity/clock-matched Python metric strings are shown. The exact Price inspection row now follows the plot; it was not hidden to improve the measurement. Full session statistics and units have explicit disclosures. The narrow expanded rail exposes all six task names and Collapse, the metrics table scrolls locally, and task documents have a bounded reading measure. Zero *document* overflow alone proves neither reachability nor the absence of a local scroll owner.
+
+The [technical challenge](review-technical.md) identified ordinary `GET /recordings` polling while Capture was hidden. One persistent owner now stops ordinary reads on departure, refreshes ownership on reentry and keeps exceptional ambiguous-Stop settlement separate from operator writes. A fresh confirmed owner may **explicitly** stop; navigation never repeats the stop. The offline test observes native Research query completions across the hidden polling cadence, then holds a real reentry listing to check that unknown ownership is not presented as an empty catalog. Live-only capture is not exercised by this test.
+
+A separate managed-browser check selected Price action from the directory, explicitly changed to Footprint, removed and re-added the chart in edit mode and observed Footprint, six mounted cells, focus on **Add panel**, and the unchanged paused `169 / 6970 · 1×` cursor. The shell acknowledges a chart command once; remounting a grid cell cannot replay an obsolete presentation command.
+
+### First complete Chromium gate — not green
+
+**125 collected, 116 passed, six failed, three existing live-only skips.** One standard worker, zero retries, one backend with zero sessions before and after, no between-test resets. Preserve all six failures:
+
+- Four existing lifecycle/source/laptop cases matched **two regular Reconnect controls** (global and a newly duplicated hidden System action). Two lifecycle cases also emitted teardown errors after their held-response journeys were interrupted. Removed the duplicate everyday operation, not the conditional explicit incident action. The previous normal selector now addresses the sole global control.
+- The new pointer regression still expected an automatically opened `details` after the production repair had deliberately removed it. Aligned it with the actual persistent announcement and explicit Saved layouts disclosure; retained exact header, tab and target rectangles, real mouse down/up, successful Price activation, Escape/focus restoration and no-write assertions.
+- The unchanged paired-chart quality test exposed a product defect. In a 1280×800 balanced tile, two fixed 192px rows plus an 8px splitter needed **392px**, but only **365px** remained. The Footprint quality strip had **zero viewport intersection**. Desktop, unmaximized Liquidity & flow now fits its two fractional tracks to their intrinsic content minimum; toolbar, existing plot minimum, quality and splitter remain. The 1280px frame's secondary strip is now y=482–507 and was hit-tested with the primary strip visible. [Original failed frame](evidence/paired-quality-failure.png) and [corrected frame](evidence/paired-quality-corrected.png) use the same separate generation-1 D169 Coinbase pin. The original paired-chart/assertion thresholds were not changed.
+
+Focused repaired browser checks: **6/6** (the four reconnect cases, recording-list ownership/visibility, and pointer/seam case) plus **1/1** (the unchanged compact-chart quality, overlay geometry and exact footprint inspection journey). These targeted results are not a substitute for the complete subsequent run.
+
+### Matched rendering evidence
+
+The final production matrix passed: **21 matched/theme/view renders and 23 interaction renders, eight documents, one native create per document**. All 15 before/after pairs had identical source, selected instrument, generation, paused cursor, first and last native candle records, and logical grid cells. All six themes rendered; no horizontal document overflow in the matrix. The 1920 and 390 task/palette journeys each recorded **zero operational mutations and zero additional session creates**. Positive native evidence, an explicit empty Research first read and ineligible synthetic capture were retained instead of filling empty states.
+
+Final collector: zero page errors, zero HTTP errors, zero non-loopback requests. It recorded **86 aborted requests** (41 source directory, 41 instrument catalog, two market-data and two visualization) and **one response-body read error** for market data (`Network.getResponseBody: No data found for resource with given identifier`). Those are not counted as successful responses. The required matched native payloads and successful paints were separately observed. In a separate document, native `best_bid=59999`, `best_ask=60001` matched the header at D169; one explicit seek to D0 retained the owner and showed **— / —, Touch unavailable**, not inferred zero or carried-forward prices.
+
+The private final walkthrough is **54.32 s, 1920×1080 VP8/WebM**. Three nonadjacent frames were decoded with Chromium. The cached browser encoder can read the metadata but does not include a `null` output muxer; no full decoder-throughput claim. Unredacted video, full-size raw originals and trace/log archives stay out of the public packet.
+
+**Platform boundary:** all PR 2 runs here used Darwin x64/Chromium. No local Docker/Podman/Colima/Lima, QEMU, Multipass or Docker Desktop runtime was available. The required Ubuntu run for merged PR 1 passed; **PR 2 has not been qualified on Linux**. After separate owner permission, protected Ubuntu `offline` CI must qualify the exact publication candidate. No larger timeout, mutation retry, browser retry, exclusion or reset was added to obtain a pass.
