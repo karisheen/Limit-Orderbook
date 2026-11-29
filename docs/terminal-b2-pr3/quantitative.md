@@ -2,7 +2,7 @@
 
 ## Disposition and evidence boundary
 
-**Native DTO comparison passed after bounded oracle corrections; candidate visual comparison pending.** This is deterministic, synthetic, offline test evidence—not exchange history, live readiness, execution validation, a deployment validator or a general-purpose economics oracle.
+**Native DTO comparison passed after bounded oracle corrections. The subsequent candidate display comparison also passed at the declared cut (addendum below).** This is deterministic, synthetic, offline test evidence—not exchange history, live readiness, execution validation, a deployment validator or a general-purpose economics oracle.
 
 This report independently inspected the retained `quantitative-1.json`, `quantitative-2.json`, `dense-baseline-native.json`, `baseline-dense-display-stats.txt`, both `qualified-replay-{normalized,raw}.json` receipts and the original/reproduced `population.json`. It also inspected wire inputs, native tape values, storage-verification evidence and the relevant source contracts. Private receipts, runtime identifiers, paths and raw logs are intentionally not published here.
 
@@ -114,3 +114,11 @@ CAPTURE="$POPULATION_DIRECTORY/pr3-native-population-v1"
 ```
 
 The oracle selects the unique ready synthetic recording by catalog label (or an explicit catalog-provided `--source-id` if needed), checks its verified identity and owns only its disposable sessions. A new capture has its own manifest identity. Generation alone is not verification; native comparison alone is not visible POC/VA parity. Remaining acceptance: compare the **candidate** production display at the same cut/identity/interval/grouping and preserve any differences, then obtain the separate visual/technical dispositions described in the [checklist](checklist.md).
+
+## Integration addendum: candidate visible values
+
+The earlier baseline-only disposition above is preserved as the original independent report. On the repaired, populated production application, the lead compared the same Coinbase D1672/1744 cut, single-primary display cohort, 1m interval, 10 USD display grouping and 70% value-area setting. The operator-opened Session stats showed **POC `59,990.0`, VAL `59,970.0`, VAH `60,020.0`, VWAP `59,994.8`, volume `2.70 BTC`, notional `162.0K USD`, delta `0` and 540 trades**. These match the independent expectations at display precision, not an assertion that floating display accumulators are exact native decimals.
+
+The separate 30s native footprint at 5s buckets/5 USD price step returned **SELL `0.004`, BUY `0.002`, UNKNOWN `0.006` BTC** in the row with lower bound `60005` at source monotonic `1355000000000 ns`. A separate final-bundle document widened the inspector to 640 CSS pixels with the keyboard, selected that same native time and row and exposed all four table cells simultaneously. Its source and generation were matched to the actual successfully painted native response; one unavailable response body was retained, not used as a match. The [occupied table and selected/current comparison](gallery.md#native-occupied-exact-table-and-historicalcurrent-separation) are unscaled application pixels. Neither the selected row boundary nor its display-formatted label is an observed order price.
+
+The unchanged dense input did not cross a receive/exchange one-minute boundary. Separate new synthetic unit cases in `tests/test_workstation_candles.py` and `frontend/src/native-market-data.test.ts` put the exchange time on the opposite side of the minute from receive admission, with differing price/size and a rewind. Both passed through their respective native candle/display bridge owners. This strengthens the clock negative without advertising it as a historical observation or a property exercised by the dense screenshot.
