@@ -59,6 +59,9 @@ async function openPane(page: Page, name: 'Watchlist' | 'Costs & proposed risk')
     await openDisclosure(page.locator('.native-controls details').filter({ has: page.locator(':scope > summary', { hasText: /^Watchlist$/ }) }));
     return;
   }
+  const tabs = page.getByRole('tablist', { name: 'Research pane', exact: true });
+  if (!await tabs.isVisible()) await page.getByRole('button', { name: 'Workflow inspector', exact: true }).click();
+  await expect(tabs).toBeVisible();
   const tab = page.getByRole('tablist', { name: 'Research pane', exact: true }).getByRole('tab', { name, exact: true });
   if (await tab.getAttribute('aria-selected') !== 'true') await tab.click();
 }
@@ -68,6 +71,8 @@ async function openDisclosure(details: Locator) {
 }
 
 async function openMarketView(page: Page, name: 'Liquidity & flow' | 'Native book & tape') {
+  const market = page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'Market', exact: true });
+  if (await market.getAttribute('aria-current') !== 'page') await market.click();
   const tab = page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name, exact: true });
   if (await tab.getAttribute('aria-selected') !== 'true') await tab.click();
   await expect(name === 'Liquidity & flow' ? primary(page) : page.locator('[data-pane="dom"]')).toBeVisible();
@@ -1080,10 +1085,17 @@ for (const width of [320, 390]) {
     await analyticsTab.press('Home');
     await expect(page.getByTestId('proposal-risk-calculate')).toBeVisible();
     await page.getByRole('button', { name: 'Collapse workflow drawer', exact: true }).press('Enter');
-    await expect(page.locator('.native-tools-content')).toHaveCount(0);
+    await expect(page.locator('.native-tools-content')).toBeHidden();
+    await expect(page.getByRole('tablist', { name: 'Research pane', exact: true })).toBeHidden();
+    const workflowInspector = page.getByRole('button', { name: 'Workflow inspector', exact: true });
+    await expect(workflowInspector).toBeFocused();
+    await workflowInspector.press('Enter');
+    await expect(page.getByRole('tablist', { name: 'Research pane', exact: true })).toBeVisible();
     await analyticsTab.press('Enter');
     await expect(page.locator('.analytics-panel .metrics-table tbody tr').first()).toBeVisible();
     await page.getByRole('button', { name: 'Collapse workflow drawer', exact: true }).click();
+    await expect(page.locator('.native-tools-content')).toBeHidden();
+    await expect(workflowInspector).toBeFocused();
     await selectEther(page, catalog);
     await expect(page.locator('.native-watchlist [aria-pressed="true"]')).toContainText('ETH');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

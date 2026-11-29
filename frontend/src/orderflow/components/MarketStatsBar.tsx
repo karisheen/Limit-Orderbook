@@ -4,10 +4,11 @@ import { useMemo } from "react";
 import { useSessionStore } from "@/lib/session/SessionContext";
 import { resampleBars, rollingRealizedVolatility, rollingVolumeZScores, secondsPerYear } from "@/lib/engine/analytics";
 import { formatCompact, formatPercent, formatPriceValue, formatSigned, priceDecimals } from "@/lib/format";
-import { venueLabel } from "../../format";
 import { Stat } from "@/components/ui/Primitives";
-import { assetFor } from "@/lib/config/instruments";
 import { zTone } from "./VolumeZScorePanel";
+import { useNativeTerminal } from "../../integration/NativeContext";
+import { displayMarketType, displaySymbol, displayVenue } from "@/lib/config/instruments";
+import { venueLabel } from "../../format";
 
 // ─── Market context strip ────────────────────────────────────────
 // Session-level read-outs derived from the same normalized stream
@@ -20,9 +21,37 @@ export default function MarketStatsBar() {
   const flowBars = useSessionStore((s) => s.flowBars);
   const liveBar = useSessionStore((s) => s.liveBar);
   const profile = useSessionStore((s) => s.volumeProfile);
-  const marketType = useSessionStore((s) => s.marketType);
   const symbol = useSessionStore((s) => s.symbol);
   const venue = useSessionStore((s) => s.venue);
+  const marketType = useSessionStore((s) => s.marketType);
+  const displayStatus = useSessionStore((s) => s.displayStatus);
+  const { terminal, instrument, usable } = useNativeTerminal();
+  const frame = terminal.frame;
+  const aggregate = venue === "all-perps" || venue === "all-spot";
+  // Only current, admitted native metrics own the touch. Display/cohort numbers
+  // must never substitute for missing or ineligible primary evidence.
+  const primaryMatches = !!instrument && frame?.selection.instrument_id === instrument.instrument_id
+    && displayStatus.primaryInstrumentId === instrument.instrument_id
+    && displayStatus.instrumentIds.includes(instrument.instrument_id)
+    && displaySymbol(instrument) === symbol && displayMarketType(instrument) === marketType
+    && (aggregate || displayVenue(instrument) === venue);
+  const touchReady = usable && !terminal.busy && primaryMatches && frame?.health.ready
+    && frame.book?.instrument_id === instrument?.instrument_id
+    && frame.analytics?.instrument_id === instrument?.instrument_id;
+  const nativeTouch = (name: "best_bid" | "best_ask") => {
+    if (!touchReady || !frame || !instrument) return null;
+    const metric = frame.analytics?.metrics.find((item) => item.name === name);
+    return metric?.eligibility.eligible && metric.instrument_id === instrument.instrument_id
+      && metric.venue === instrument.venue && !!metric.asof && !!frame.book
+      // Evidence sessions are source sessions, not the browser frame's session.
+      && metric.asof.session_id === frame.book.asof.session_id
+      && metric.asof.clock_id === frame.book.asof.clock_id
+      && metric.asof.ingest_ordinal === frame.book.asof.ingest_ordinal
+      && metric.asof.event_index === frame.book.asof.event_index
+      ? metric.value : null;
+  };
+  const bid = nativeTouch("best_bid");
+  const ask = nativeTouch("best_ask");
 
   const studies = useMemo(() => {
     const bars = liveBar ? [...flowBars, liveBar] : flowBars;
@@ -45,23 +74,26 @@ export default function MarketStatsBar() {
   const vwapSigma = session && session.vwapStd > 0 ? (last - session.vwap) / session.vwapStd : 0;
   const delta = session ? session.buyVolume - session.sellVolume : 0;
   const buyShare = session && session.volume ? (session.buyVolume / session.volume) * 100 : 50;
-  const assetName = assetFor(symbol)?.name;
   const quote = symbol.split("/")[1] ?? "";
 
   return (
     <section className="hero" aria-label="Session statistics" tabIndex={0}>
-      <div className="hero-main" title={hasSessionChange ? `${formatSigned(change, 2)} since session open` : undefined}>
-        <div className="hero-id">
-          <div>
-            <strong>{symbol}</strong>
-            <small>{assetName ?? venueLabel(venue)} · {marketType === "perpetual" ? "Perp" : "Spot"}</small>
-          </div>
-        </div>
-        <span className="hero-price-value">{px(last || undefined)}</span>
+      <div className="hero-touch" tabIndex={0} role="group" aria-label={`Native primary touch${instrument ? `: ${venueLabel(instrument.venue)} ${instrument.native_symbol}` : ""}`}>
+        <span className="hero-touch-label">Primary</span>
+        <span className="hero-touch-side" data-side="bid"><span>Bid</span><strong>{bid ?? "—"}</strong></span>
+        <span className="hero-touch-side" data-side="ask"><span>Ask</span><strong>{ask ?? "—"}</strong></span>
+        <small>{instrument?.quote.ticker ?? "Unknown unit"} price</small>
+        {(bid === null || ask === null) && <span className="hero-touch-unavailable">Touch unavailable</span>}
+      </div>
+      <div className="hero-main" tabIndex={0} role="group" aria-label={`${aggregate ? "Indicative cohort" : "Display"} last price and session change`} title={hasSessionChange ? `${formatSigned(change, 2)} since session open` : undefined}>
+        <span className="hero-last-label">{aggregate ? "Indicative cohort Last" : "Display Last"}</span>
+        <span className="hero-price-value">{px(last || undefined)} <small>{quote}</small></span>
         <span className={`change-pill ${!hasSessionChange || change === 0 ? "" : change > 0 ? "up" : "down"}`}>
           {hasSessionChange ? `${change > 0 ? "▲ " : change < 0 ? "▼ " : ""}${formatPercent(Math.abs(changePct), 2, false)}` : "—"}
         </span>
       </div>
+      <details className="hero-session-details">
+        <summary>Session stats</summary>
       <div className="hero-stats" tabIndex={0} role="group" aria-label="Session metrics">
         <Stat label="Session H / L" value={session ? `${px(session.high)} / ${px(session.low)}` : "—"} sub={session ? `${rangeBp.toFixed(0)} bp range` : undefined} />
         <Stat
@@ -97,6 +129,7 @@ export default function MarketStatsBar() {
           title="Volume in the current 5-second bar versus the previous 20 bars"
         />
       </div>
+      </details>
     </section>
   );
 }

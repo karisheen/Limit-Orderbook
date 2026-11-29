@@ -30,7 +30,10 @@ export function useFootprintLiquidity(enabled: boolean, candles: readonly Footpr
   const [visible, setVisible] = useState(false);
   const [host, setHost] = useState<HTMLElement | null>(null);
   useEffect(() => {
-    if (!host) return;
+    if (!host) {
+      setVisible(false);
+      return;
+    }
     let intersects = false;
     const update = () => setVisible(intersects && document.visibilityState === 'visible' && host.getClientRects().length > 0);
     const observer = new IntersectionObserver(entries => { intersects = entries.some(entry => entry.isIntersecting); update(); });

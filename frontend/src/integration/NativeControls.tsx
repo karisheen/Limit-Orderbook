@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { ControlRequest, Destination } from '../navigation/commands';
+import '../navigation/session.css';
 import { label, milliseconds, venueLabel } from '../format';
 import { searchPickerGroups } from '../picker-search';
 import { terminalDiagnosticReasons, terminalIncidents } from '../terminal-incident';
@@ -11,7 +14,12 @@ import { metadataNotice, nativeReadinessEvidence, selectableInstrument } from '.
 const instrumentPageSize = 100;
 const abbreviateCaptureLabel = (value: string) => value.replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, id => `${id.slice(0, 8)}…`);
 
-export function NativeControls() {
+export function NativeControls({ destination, navigate, pageHost, request }: {
+  destination: Destination;
+  navigate: (destination: Destination) => void;
+  pageHost: HTMLElement | null;
+  request: ControlRequest | null;
+}) {
   const { terminal, preferences: p, updatePreferences: update, instrument: selected, instruments, connected, usable,
     selectInstrument: selectContextInstrument, selectSource: changeSource, workspace } = useNativeTerminal();
   const { catalog, frame } = terminal;
@@ -28,6 +36,8 @@ export function NativeControls() {
   const watchlist = useRef<HTMLDetailsElement | null>(null);
   const diagnostics = useRef<HTMLDetailsElement | null>(null);
   const sourceInspector = useRef<HTMLDetailsElement | null>(null);
+  const focusDiagnostics = useRef(false);
+  const handledRequest = useRef<ControlRequest | null>(null);
   const sourceId = frame?.source.id;
   const choices = useMemo(() => ({
     venues: [...new Set(instruments.map(item => item.venue))].sort(),
@@ -54,7 +64,7 @@ export function NativeControls() {
     if (!root) return;
     // Only floating disclosures dismiss on departure. Inline diagnostics and
     // nested workspace/metadata disclosures retain their state.
-    const popovers = '.native-controls-toolbar > details[open], .source-inspector[open]';
+    const popovers = '.native-controls-toolbar > details[open], .source-inspector[open], .session-incident[open]';
     const dismissOutside = (event: PointerEvent | FocusEvent) => {
       if (!(event.target instanceof Node)) return;
       for (const details of root.querySelectorAll<HTMLDetailsElement>(popovers)) {
@@ -79,14 +89,14 @@ export function NativeControls() {
   }, [closeDetails]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
       const target = event.target;
       if (event.key === 'Escape') {
         const disclosure = target instanceof Element ? target.closest<HTMLDetailsElement>('details[open]') : null;
-        if (disclosure) { event.preventDefault(); closeDetails(disclosure, true); }
+        if (disclosure && controls.current?.contains(disclosure)) { event.preventDefault(); closeDetails(disclosure, true); }
         return;
       }
-      if (target instanceof Element && target.closest('input,select,textarea,button,[contenteditable]:not([contenteditable="false"]),[role="textbox"]')) return;
+      if (target instanceof Element && target.closest('input,select,textarea,button,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="dialog"],[role="menu"]')) return;
       if (event.key === '/') {
         event.preventDefault(); update({ leftOpen: true });
         if (watchlist.current) watchlist.current.open = true;
@@ -96,6 +106,30 @@ export function NativeControls() {
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
   }, [update, closeDetails]);
+  useEffect(() => {
+    if (request?.control !== 'instrument' || handledRequest.current === request) return;
+    handledRequest.current = request;
+    update({ leftOpen: true });
+    if (watchlist.current) watchlist.current.open = true;
+    search.current?.focus({ preventScroll: true });
+  }, [request, update]);
+  useEffect(() => {
+    if (destination !== 'system' || !diagnostics.current) return;
+    diagnostics.current.open = true;
+    if (focusDiagnostics.current) {
+      diagnostics.current.querySelector<HTMLElement>(':scope > summary')?.focus({ preventScroll: true });
+      focusDiagnostics.current = false;
+    }
+  }, [destination, pageHost]);
+  const showDiagnostics = () => {
+    focusDiagnostics.current = true;
+    navigate('system');
+    if (destination === 'system' && diagnostics.current) {
+      diagnostics.current.open = true;
+      diagnostics.current.querySelector<HTMLElement>(':scope > summary')?.focus({ preventScroll: true });
+      focusDiagnostics.current = false;
+    }
+  };
   const liveSource = catalog?.sources.find(source => source.mode === 'live' && source.status === 'ready');
   const { selectedReasons: qualityReasons, providerReasons } = terminalDiagnosticReasons(frame);
   const incidents = terminalIncidents({ terminalError: terminal.error, frameError: frame?.error ?? null,
@@ -116,13 +150,13 @@ export function NativeControls() {
     <Details title="Raw all-provider reasons · current live source" value={providerReasons} />
     <Details title="Available source descriptors & raw provider reasons" value={catalog?.sources ?? []} />
   </details>;
-  return <section ref={controls} className="native-controls native-surface" aria-label="Native session controls">
+  return <><section ref={controls} className="native-controls native-surface" aria-label="Native session controls">
     <div className="native-controls-toolbar">
       <details className="workspace-configuration"><summary>Source / workspace</summary><div className="workspace-configuration-body">
       <label className="source-control">Source<select aria-label="Data source" title={frame?.source.label} value={frame?.source.id ?? p.source?.id ?? ''} disabled={!catalog} onChange={event => { const source = catalog?.sources.find(item => item.id === event.target.value); if (source?.status === 'ready') changeSource(source); }}>{!frame && <option value="">Choose source…</option>}{catalog?.sources.map(source => <option key={source.id} value={source.id} disabled={source.status !== 'ready'} title={[source.label, ...source.reasons].join('; ')}>{abbreviateCaptureLabel(source.label)} · {source.mode} · {source.status}{source.synthetic ? ' · SYNTHETIC' : ''}{source.reasons.length ? ` · ${source.reasons.join('; ')}` : ''}</option>)}</select></label>
       </div></details>
       <span className="status muted" title="Transport connection only; source readiness and pane freshness are separate.">Transport: {terminal.connection}</span><button onClick={terminal.reconnect} aria-label="Reconnect terminal">Reconnect</button>
-      <NativeRecording />
+      <button aria-label="Open System diagnostics" onClick={showDiagnostics}>Diagnostics</button>
       <details ref={watchlist} open={p.leftOpen} onToggle={event => { if (event.currentTarget.open !== p.leftOpen) update({ leftOpen: event.currentTarget.open }); }}><summary>Watchlist</summary><div className="native-control-body">
         <label>Search instruments<input ref={search} aria-label="Search instruments" aria-controls="instrument-results" placeholder="Symbol, venue, quote…" type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
       <div id="instrument-results" className="native-watchlist"><Panel title="Instruments" extra={<span className="muted">{filtered.length}</span>}>
@@ -137,9 +171,9 @@ export function NativeControls() {
       </Panel></div>
       </div></details>
     </div>
-    <div className="source-banner"><strong>{frame?.source.synthetic ? 'SYNTHETIC DEMO' : frame?.source.recording ? 'RECORDED' : frame?.source.mode.toUpperCase() ?? 'CONNECTING'}</strong><span className={`source-readiness ${evidence.bookObserved && frame?.health.ready && usable ? 'positive' : 'warning'}`} title={`Selected native book only; not trade-stream readiness or execution support. ${qualityReasons.join('; ')}`}>{!usable ? 'Book unavailable' : !evidence.bookObserved ? 'Book unobserved' : !frame?.health.ready ? 'Book observed · degraded' : frame.book?.quality.coverage.full_depth ? 'Book observed' : 'Book observed · bounded'}</span><span className="source-state" title="Selected instrument, retained non-history native prints only. Observation does not establish freshness or continuity.">{evidence.tradesObserved ? 'Trades observed' : 'Trades unobserved'}</span><span className={`source-state ${evidence.metadataVerified ? '' : 'warning'}`} title="Session-pinned metadata only. Verification is not execution support; costs and paper apply separate native eligibility and model gates.">{evidence.metadataVerified ? 'Metadata verified · pinned' : 'Metadata unverified · pinned'}</span><span className="source-state">{label(frame?.status ?? 'loading')}</span>
-      {incident && <div className={`terminal-incident ${incident.severity}`} role={incident.severity === 'error' ? 'alert' : 'status'} data-testid="terminal-incident" data-incident={incident.id}>
-        <span className="incident-message" title={incidentHint ? `${incident.message} · ${incidentHint}` : incident.message}><span>{incident.message}</span>{incidentHint && <span className="muted"> · {incidentHint}</span>}</span>
+    <div className="source-banner"><strong>{frame?.source.synthetic ? 'SYNTHETIC DEMO' : frame?.source.recording ? 'RECORDED' : frame?.source.mode.toUpperCase() ?? 'CONNECTING'}</strong><span className={`source-readiness ${evidence.bookObserved && frame?.health.ready && usable ? 'positive' : 'warning'}`} title={`Selected native book only; not trade-stream readiness or execution support. ${qualityReasons.join('; ')}`}>{!usable ? 'Book unavailable' : !evidence.bookObserved ? 'Book unobserved' : !frame?.health.ready ? 'Book observed · degraded' : frame.book?.quality.coverage.full_depth ? 'Book observed' : 'Book observed · bounded'}</span><span className="source-state">{label(frame?.status ?? 'loading')}</span>
+      {incident && <details className="session-incident"><summary className={incident.severity} title={incident.message}><span role={incident.severity === 'error' ? 'alert' : 'status'}>{incident.id === 'synthetic' ? 'Demo options' : `${label(incident.severity)} · ${incident.message}`}</span></summary><div className={`terminal-incident session-popover ${incident.severity}`} role={incident.severity === 'error' ? 'alert' : 'status'} data-testid="terminal-incident" data-incident={incident.id}>
+        <span className="incident-message"><span>{incident.message}</span>{incidentHint && <span className="muted"> · {incidentHint}</span>}</span>
         {incident.recovery === 'reconnect' && <button onClick={terminal.reconnect}>Reconnect</button>}
         {incident.recovery === 'source' && <button onClick={() => openDetails(sourceInspector.current)}>Inspect source</button>}
         {incident.recovery === 'synthetic' && <>
@@ -147,13 +181,15 @@ export function NativeControls() {
           {liveSource ? <button aria-label="Switch to public live data" title="Switch to public live data" disabled={terminal.busy} onClick={() => changeSource(liveSource)}>Public live data</button>
             : <button aria-label="Inspect live availability" title="Inspect live availability" onClick={() => openDetails(sourceInspector.current)}>Live availability</button>}
         </>}
-        <button onClick={() => openDetails(diagnostics.current)}>Diagnostics{incidents.length > 1 ? ` (${incidents.length})` : ''}</button>
-      </div>}
-      {!incident && <span className="source-label" title={frame?.source.label}>{abbreviateCaptureLabel(frame?.source.label ?? 'Opening independent session')}</span>}
+        <button onClick={() => { if (controls.current) for (const detail of controls.current.querySelectorAll<HTMLDetailsElement>('details[open]')) closeDetails(detail); showDiagnostics(); }}>Diagnostics{incidents.length > 1 ? ` (${incidents.length})` : ''}</button>
+      </div></details>}
       <details ref={sourceInspector} className="source-inspector"><summary>Source &amp; instrument details</summary><div className="source-inspector-body">
         <p className="caption">Limit Orderbook · exact public-market workstation</p>
         {terminal.preferenceNotice && <p role="status" className="caption" data-testid="source-preference-notice">{terminal.preferenceNotice}</p>}
-        <p>{frame?.source.recording ? 'Recorded capture · playback' : 'Not recording'}</p>
+        <p>{frame?.source.recording ? 'Recorded source · playback provenance, not active capture' : 'Source provenance is separate from active recording.'} Inspect capture ownership in <button onClick={() => { if (sourceInspector.current) closeDetails(sourceInspector.current, true); navigate('capture'); }}>Capture &amp; Replay</button>.</p>
+        <p className="caption">{frame?.source.label ?? 'Opening independent session'}</p>
+        <p className="source-state">{evidence.tradesObserved ? 'Trades observed' : 'Trades unobserved'} · {evidence.metadataVerified ? 'Metadata verified · pinned' : 'Metadata unverified · pinned'}</p>
+        {capabilityNotice && <p className="caption warning">{capabilityNotice}</p>}
         <p className="caption">Selected-market evidence reasons</p>
         <p className="caption">Catalog symbols are subscription candidates, not received data. Book and trade observations are independent, retained evidence, not freshness guarantees. Verified session-pinned metadata does not guarantee financial support. Aggregate charts and studies are indicative, never execution inputs; costs and paper target the exact native primary.</p>
         <div data-testid="selected-market-reasons">{qualityReasons.length ? <Reasons reasons={qualityReasons} /> : <p className="caption">No selected-market quality reasons reported.</p>}</div>
@@ -167,14 +203,34 @@ export function NativeControls() {
         <Details title="All terminal incidents and exact causes" value={{ incidents, selectedMarketReasons: qualityReasons }} />
       </div></details>
     </div>
-    {capabilityNotice && <p className="caption warning" role="status" data-testid="metadata-capability-notice">{capabilityNotice}</p>}
-    {frame?.replay && <ReplayControls frame={frame} busy={terminal.busy || !connected} replay={terminal.replay} />}
-    <details ref={diagnostics} className="diagnostics"><summary>Diagnostics</summary>
+    {capabilityNotice && <button className="session-warning warning" title={capabilityNotice} data-testid="metadata-capability-notice" onClick={() => openDetails(sourceInspector.current)}><span role="status">{capabilityNotice}</span></button>}
+    {storageError && incident?.id !== 'storage' && <button className="session-warning warning" title={storageError} onClick={showDiagnostics}>{storageError}</button>}
+    {terminal.error && terminal.error !== incident?.message && <span className="session-warning error" title={terminal.error} role="alert">{terminal.error}</span>}
+    {frame?.error && frame.error !== incident?.message && <span className="session-warning error" title={frame.error} role="alert">{frame.error}</span>}
+    {frame?.replay ? <ReplayControls frame={frame} busy={terminal.busy || !connected} replay={terminal.replay} /> : <span className="cursor number">{frame?.source.mode === 'live' ? 'Live mode · replay unavailable' : 'Replay state unavailable'}</span>}
+  </section>
+  {pageHost && createPortal(<>
+    <section className="native-task-page native-capture-page native-surface" hidden={destination !== 'capture'} aria-label="Capture & Replay">
+      <header className="native-task-heading"><h1>Capture &amp; Replay</h1><p>Durable native recording and explicit playback of a delivered prefix.</p></header>
+      <div className="capture-session-context">
+        <strong>{frame?.source.label ?? 'Source unavailable'}</strong>
+        <span>{frame?.source.synthetic ? 'Synthetic demo' : frame?.source.recording ? 'Recorded source' : frame?.source.mode ?? 'Connecting'} · {label(frame?.status ?? 'loading')} · Transport: {terminal.connection}</span>
+        <span className="number">{frame?.replay ? `Delivery ${frame.replay.cursor.delivery_index} / ${frame.replay.total_deliveries} · ${frame.replay.speed}×` : frame?.source.mode === 'live' ? 'Live source · replay unavailable' : 'Replay state unavailable'}</span>
+        <p className="caption">{frame?.replay ? 'Play, Pause, Step, Reset, Speed and exact Delivery seek are in the shared Replay controls below. Opening this task does not move the cursor.' : 'The shared Replay controls below are unavailable without a replay source. Select a ready recording to enable playback.'}</p>
+      </div>
+      <NativeRecording active={destination === 'capture'} />
+    </section>
+    <section className="native-task-page native-system-page native-surface" hidden={destination !== 'system'} aria-label="System">
+      <header className="native-task-heading"><h1>System</h1><p>Selected-market health, provider availability and transport diagnostics.</p></header>
+      <div className="system-session-context"><span>Transport: {terminal.connection} · {label(frame?.status ?? 'loading')}</span></div>
+      <details ref={diagnostics} className="diagnostics" open><summary>Diagnostics</summary>
       <Details title="All terminal incidents and exact causes" value={{ incidents, selectedMarketReasons: qualityReasons }} />
       <p className="caption">Selected-market evidence reasons</p>
       <Reasons reasons={qualityReasons} />
       {providerDiagnostics}
       <p className="caption">Transport connection and browser rendering timings do not establish market-data freshness. Analytical queue overflow is loss of analytical history and requires investigation of native ingestion; reconnecting cannot recover missing observations or fix capacity. Reselection starts fresh observed history, not recovery of the missing period, and resets analytical views. No automatic reset is performed; inspect paper and capture state before any deliberate reselection.</p>
       <footer className="telemetry"><span>Session {frame?.session_id.slice(0, 8) ?? '—'} · generation {frame?.generation ?? '—'}</span><span>Queue {frame?.telemetry.queue_depth ?? '—'} / high {frame?.telemetry.queue_highwater ?? '—'}</span><span>Coalesced {frame?.telemetry.coalesced ?? '—'} · overflow {frame?.telemetry.overflows ?? '—'}</span><span title="ACKs evicted from the bounded server buffer">ACK expired {frame?.telemetry.ack_expired ?? '—'}</span><span>Observer {milliseconds(frame?.telemetry.observer_duration_ms)}</span><span title="Two paint opportunities; not GPU completion">Receive→paint {milliseconds(frame?.telemetry.browser_receive_to_paint_ms)}</span><span title="Conservative round-trip upper bound">Publish→ACK ≤ {milliseconds(frame?.telemetry.publish_to_ack_upper_bound_ms)}</span></footer><Details title={`Live ingestion evidence · ${frame?.telemetry.ingestion.length ?? 0} streams`} value={frame?.telemetry.ingestion ?? []} /></details>
-  </section>;
+    </section>
+  </>, pageHost)}
+  </>;
 }

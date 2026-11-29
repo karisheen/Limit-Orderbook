@@ -89,6 +89,42 @@ export function changeGrid(layout: GridLayout, operation: GridOperation): GridRe
   if (!vacant(layout.cells, next)) return { layout, error: 'Panels cannot overlap. Move into empty space first.' };
   return { layout: { cells: gridReadingOrder({ cells: layout.cells.map(item => item.id === next.id ? next : item) }) }, error: null };
 }
+
+export interface GridColumnSeam { column: number; min: number; max: number; startRow: number; endRow: number }
+/** One shared boundary, including lower tiles that meet the same side column. */
+export function gridColumnSeam(layout: GridLayout): GridColumnSeam | null {
+  const chart = layout.cells.find(item => item.id === 'chart');
+  if (!chart || chart.x !== 0) return null;
+  const column = chart.w;
+  const right = layout.cells.filter(item => item.x >= column);
+  if (!right.some(item => (item.id === 'orderBook' || item.id === 'timeSales') && item.y < chart.y + chart.h && item.y + item.h > chart.y)) return null;
+  if (right.some(item => item.x !== column || item.x + item.w !== GRID_COLUMNS)
+    || layout.cells.some(item => item.x < column && item.x + item.w > column)) return null;
+  const left = layout.cells.filter(item => item.x + item.w === column);
+  const min = Math.max(...left.map(item => item.x + PANEL_MINIMUM[item.id].w));
+  const max = Math.min(...right.map(item => GRID_COLUMNS - PANEL_MINIMUM[item.id].w));
+  if (min >= max || column < min || column > max) return null;
+  const adjacent = [...left, ...right];
+  return { column, min, max, startRow: Math.min(...adjacent.map(item => item.y)), endRow: Math.max(...adjacent.map(item => item.y + item.h)) };
+}
+
+/** Resize both sides atomically: a rejected boundary never leaves a half-applied grid. */
+export function resizeGridColumn(layout: GridLayout, dx: number): GridResult {
+  const seam = gridColumnSeam(layout);
+  if (!seam || !Number.isInteger(dx)) return { layout, error: 'This layout has no adjustable chart and side-panel boundary.' };
+  if (seam.column + dx < seam.min || seam.column + dx > seam.max) return { layout, error: 'Panel minimum size or workspace boundary reached.' };
+  if (dx === 0) return { layout, error: null };
+  const cells = layout.cells.map(item => item.x === seam.column ? { ...item, x: item.x + dx, w: item.w - dx }
+    : item.x + item.w === seam.column ? { ...item, w: item.w + dx } : item);
+  for (const item of cells) {
+    const minimum = PANEL_MINIMUM[item.id];
+    if (item.w < minimum.w || item.h < minimum.h || item.x < 0 || item.y < 0 || item.x + item.w > GRID_COLUMNS || item.y + item.h > GRID_ROWS) {
+      return { layout, error: 'Panel minimum size or workspace boundary reached.' };
+    }
+    if (!vacant(cells, item)) return { layout, error: 'Panels cannot overlap. Move into empty space first.' };
+  }
+  return { layout: { cells: gridReadingOrder({ cells }) }, error: null };
+}
 /** Read legacy shell visibility once, before the old UI store drops shell preferences. */
 export function migrateShellGrid(panels: unknown, rightWidth = 320, bottomHeight = 236): GridLayout {
   const base = gridPreset('balanced');

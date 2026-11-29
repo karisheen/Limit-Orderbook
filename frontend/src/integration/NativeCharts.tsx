@@ -13,12 +13,14 @@ import { useNativeTerminal } from './NativeContext';
 import { paneForView, viewForPane } from './nativeWorkspace';
 import type { MarketPane } from './nativeWorkspace';
 import { useSessionStore } from '../orderflow/lib/session/SessionContext';
+import type { ChartView } from '../navigation/commands';
+import '../navigation/analytical.css';
 
 const marketPanes = [['price', 'Price'], ['heatmap', 'Liquidity'], ['flow', 'Flow'], ['dom', 'Book'], ['tape', 'Tape']] as const;
 const chartViews = [['footprint', 'Footprint'], ['price', 'Price action'], ['orderflow', 'Liquidity & flow'], ['book', 'Native book & tape']] as const;
 const noInstrumentIds: readonly string[] = [];
 
-export function NativeChartArea({ footprint }: { footprint: ReactNode }) {
+export function NativeChartArea({ footprint, active, viewRequest, onViewRequestHandled }: { footprint: ReactNode; active: boolean; viewRequest: { view: ChartView } | null; onViewRequestHandled: (request: { view: ChartView }) => void }) {
   const { terminal, preferences: p, updatePreferences: update, workspace: { setPreferences }, instrument: selected, connected, usable, fence } = useNativeTerminal();
   const { frame } = terminal;
   const displayStatus = useSessionStore(state => state.displayStatus);
@@ -35,6 +37,8 @@ export function NativeChartArea({ footprint }: { footprint: ReactNode }) {
   const [clockScopeRevision, setClockScopeRevision] = useState(0);
   const shell = useRef<HTMLDivElement | null>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
+  const paneFocus = useRef<Partial<Record<MarketPane, HTMLElement>>>({});
+  const consumedViewRequest = useRef<typeof viewRequest>(null);
   const maximizeReturn = useRef<HTMLElement | null>(null);
   const pendingFocus = useRef<HTMLElement | null>(null);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -47,13 +51,13 @@ export function NativeChartArea({ footprint }: { footprint: ReactNode }) {
   const primaryPane = paneForView(nativeView);
   const selectedPane = paneForView(nativeView, maximized ?? narrowPane);
   const paneVisible = useCallback((pane: MarketPane) => {
-    if (nativeView === 'footprint') return false;
+    if (!active || nativeView === 'footprint') return false;
     if (maximized) return maximized === pane;
     if (narrow) return selectedPane === pane;
     if (nativeView === 'book') return pane === 'dom' || pane === 'tape';
     if (pane === 'dom' || pane === 'tape') return false;
     return nativeView === 'price' ? pane === 'price' : pane !== 'price';
-  }, [nativeView, maximized, narrow, selectedPane]);
+  }, [active, nativeView, maximized, narrow, selectedPane]);
   const [cursor, setCursor] = useState<{ fence: string; value: ChartCursor | null } | null>(null);
   const [domCursor, setDomCursor] = useState<{ fence: string; price: string | null } | null>(null);
   // A pin is an explicit selection; hover and focus cursors stay transient above it.
@@ -92,19 +96,23 @@ export function NativeChartArea({ footprint }: { footprint: ReactNode }) {
   };
   const views = useMarketView({ frame, connected: usable, preferences: p, recenter: 0, visualization: terminal.visualization, ladder: terminal.ladder, chartEnabled: false, domEnabled: paneVisible('dom'), clockScopeRevision });
   useLayoutEffect(() => {
+    if (!active) return;
     const visible = (element: HTMLElement | null): element is HTMLElement => !!element?.isConnected && element.getClientRects().length > 0;
     const pane = maximized ?? (narrow ? selectedPane : paneVisible(interactionPane) ? interactionPane : primaryPane);
     if (pane !== interactionPane) setInteractionPane(pane);
     const requested = pendingFocus.current;
     pendingFocus.current = null;
     if (visible(requested)) { requested.focus(); return; }
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body && visible(active)) return;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused !== document.body && visible(focused)) return;
     if (!lastFocus.current && !requested) return;
+    const remembered = paneFocus.current[pane] ?? null;
+    if (visible(remembered)) { remembered.focus(); return; }
     const container = shell.current?.querySelector<HTMLElement>(`[data-interaction-pane="${pane}"]`);
     container?.querySelector<HTMLElement>('button, [tabindex="0"], summary')?.focus();
-  }, [fence, maximized, p.leftOpen, p.bottomOpen, p.preset, p.desktopView, interactionPane, narrow, selectedPane, primaryPane, paneVisible]);
+  }, [active, fence, maximized, p.leftOpen, p.bottomOpen, p.preset, p.desktopView, interactionPane, narrow, selectedPane, primaryPane, paneVisible]);
   useEffect(() => {
+    if (!active) return;
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || nativeView === 'footprint') return;
       const target = event.target;
@@ -133,7 +141,7 @@ export function NativeChartArea({ footprint }: { footprint: ReactNode }) {
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [setPreferences, maximized, nativeView]);
+  }, [active, setPreferences, maximized, nativeView]);
   const toggleMaximize = (pane: MarketPane) => {
     if (narrow) setNarrowPane(pane);
     if (maximized === pane) pendingFocus.current = maximizeReturn.current;
@@ -146,13 +154,21 @@ export function NativeChartArea({ footprint }: { footprint: ReactNode }) {
     setMaximized(null);
     update({ nativeView: viewForPane(pane), ...(pane === 'price' || pane === 'heatmap' || pane === 'flow' ? { desktopView: pane === 'price' ? 'price' : 'orderflow' } : {}) });
   };
-  const selectView = (view: NonNullable<WorkspacePreferences['nativeView']>) => {
+  const selectView = useCallback((view: ChartView) => {
     setMaximized(null);
     const pane = paneForView(view);
     setNarrowPane(pane);
     setInteractionPane(pane);
     update({ nativeView: view, ...(view === 'price' || view === 'orderflow' ? { desktopView: view } : {}) });
-  };
+  }, [update]);
+  useEffect(() => {
+    // Guard effect replay locally, then expire the command at its shell owner.
+    if (!viewRequest || consumedViewRequest.current === viewRequest) return;
+    consumedViewRequest.current = viewRequest;
+    selectView(viewRequest.view);
+    if (active) document.getElementById(`native-view-${viewRequest.view}`)?.focus();
+    onViewRequestHandled(viewRequest);
+  }, [active, viewRequest, selectView, onViewRequestHandled]);
   const toggleLink = (pane: PaneId) => { setCrosshair(null); update({ links: { ...p.links, [pane]: !p.links[pane] } }); };
   const linkPrice = (price: string | null) => {
     if (!p.links.dom) { setDomCursor({ fence, price }); return; }
@@ -166,11 +182,14 @@ export function NativeChartArea({ footprint }: { footprint: ReactNode }) {
   const chartProps = { frame, instrument: selected, connected, visualization: terminal.visualization, ladder: terminal.ladder,
     acknowledgeVisualization: terminal.acknowledgeVisualization, crosshair, onCrosshair: setCrosshair, onClockScopeChange: resetClockScope, clockScopeRevision };
   const style = { '--chart-primary-size': `${p.chartSplit}fr`, '--chart-secondary-size': `${100 - p.chartSplit}fr`, '--tape-split': `${p.tapeSplit}%` } as CSSProperties;
-  return <section ref={shell} className="native-chart-area" data-native-view={nativeView} style={style}
+  return <section ref={shell} className="native-chart-area" data-native-view={nativeView} style={style} hidden={!active}
     onFocusCapture={event => {
       lastFocus.current = event.target as HTMLElement;
       const pane = (event.target as HTMLElement).closest<HTMLElement>('[data-interaction-pane]')?.dataset.interactionPane;
-      if (pane) setInteractionPane(pane as MarketPane);
+      if (pane) {
+        paneFocus.current[pane as MarketPane] = event.target as HTMLElement;
+        setInteractionPane(pane as MarketPane);
+      }
     }}
     onPointerDownCapture={event => {
       const pane = (event.target as HTMLElement).closest<HTMLElement>('[data-interaction-pane]')?.dataset.interactionPane;
@@ -185,8 +204,8 @@ export function NativeChartArea({ footprint }: { footprint: ReactNode }) {
           const view = chartViews[next]![0]; selectView(view); document.getElementById(`native-view-${view}`)?.focus();
         }}>{name}</button>)}
     </nav>
-    <div id="native-footprint" className="native-footprint" role="tabpanel" aria-labelledby="native-view-footprint" hidden={nativeView !== 'footprint'}>{nativeView === 'footprint' && footprint}</div>
-    <div id="native-chart-content" className="native-chart-content native-surface" role="tabpanel" aria-labelledby={`native-view-${nativeView}`} hidden={nativeView === 'footprint'}>
+    <div id="native-footprint" className="native-footprint" role="tabpanel" aria-labelledby="native-view-footprint" hidden={!active || nativeView !== 'footprint'}>{nativeView === 'footprint' && footprint}</div>
+    <div id="native-chart-content" className="native-chart-content native-surface" role="tabpanel" aria-labelledby={`native-view-${nativeView}`} hidden={!active || nativeView === 'footprint'}>
     <nav className="market-pane-tabs" role="tablist" aria-label="Market panes" hidden={!narrow}>
       {marketPanes.map(([id, name], index) => <button key={id} id={`market-tab-${id}`} role="tab" tabIndex={selectedPane === id ? 0 : -1} aria-selected={selectedPane === id} aria-controls={`market-panel-${id}`} onClick={() => selectPane(id)}
         onKeyDown={event => {
@@ -210,11 +229,11 @@ export function NativeChartArea({ footprint }: { footprint: ReactNode }) {
       </section>
       <aside className="book-tape native-book-tape" hidden={!paneVisible('dom') && !paneVisible('tape')}>
         <section id="market-panel-dom" role={narrow ? 'tabpanel' : undefined} aria-labelledby={narrow ? 'market-tab-dom' : undefined} className="dom-pane" data-pane="dom" data-interaction-pane="dom" data-interaction-active={interactionPane === 'dom'} hidden={!paneVisible('dom')}>
-          <DepthLadder key={`${fence}:${clockScopeRevision}`} extra={<PaneActions pane="DOM" linked={p.links.dom} onLinked={() => toggleLink('dom')} maximized={maximized === 'dom'} onMaximize={() => toggleMaximize('dom')} />} data={usable ? views.dom.data : null} loading={views.dom.loading} error={!usable ? 'Stream evidence unavailable' : views.dom.error} frozen={p.domFrozen} viewPaused={false} rows={p.domRows} onRows={domRows => update({ domRows })} onFreeze={() => update({ domFrozen: !p.domFrozen })} crosshair={p.links.dom ? crosshair?.price ?? null : (domCursor?.fence === fence ? domCursor.price : null) ?? pin?.price ?? null} onPrice={linkPrice} pinned={pin?.price ?? null} onPin={pinPrice} priceStep={p.domPriceStep} onPriceStep={domPriceStep => update({ domPriceStep })} unit={p.domUnit} onUnit={domUnit => update({ domUnit })} cumulative={p.domCumulative} onCumulative={domCumulative => update({ domCumulative })} sourceMode={frame?.source.mode ?? 'demo'} />
+          <DepthLadder key={`${fence}:${clockScopeRevision}`} active={paneVisible('dom')} extra={<PaneActions pane="DOM" linked={p.links.dom} onLinked={() => toggleLink('dom')} maximized={maximized === 'dom'} onMaximize={() => toggleMaximize('dom')} />} data={usable ? views.dom.data : null} loading={views.dom.loading} error={!usable ? 'Stream evidence unavailable' : views.dom.error} frozen={p.domFrozen} viewPaused={false} rows={p.domRows} onRows={domRows => update({ domRows })} onFreeze={() => update({ domFrozen: !p.domFrozen })} crosshair={p.links.dom ? crosshair?.price ?? null : (domCursor?.fence === fence ? domCursor.price : null) ?? pin?.price ?? null} onPrice={linkPrice} pinned={pin?.price ?? null} onPin={pinPrice} priceStep={p.domPriceStep} onPriceStep={domPriceStep => update({ domPriceStep })} unit={p.domUnit} onUnit={domUnit => update({ domUnit })} cumulative={p.domCumulative} onCumulative={domCumulative => update({ domCumulative })} sourceMode={frame?.source.mode ?? 'demo'} />
           <Freshness frame={frame} reference={usable ? views.dom.data?.asof ?? null : null} connected={connected} label="Book" frozen={p.domFrozen} />
         </section>
         <div className="tape-splitter"><ResizeHandle axis="vertical" proportional name="DOM and tape split" value={p.tapeSplit} min={30} max={75} onChange={tapeSplit => update({ tapeSplit })} /></div>
-        <section id="market-panel-tape" role={narrow ? 'tabpanel' : undefined} aria-labelledby={narrow ? 'market-tab-tape' : undefined} className="tape-pane" data-pane="tape" data-interaction-pane="tape" data-interaction-active={interactionPane === 'tape'} hidden={!paneVisible('tape')}><Tape key={`${fence}:${clockScopeRevision}`} frame={frame} connected={connected} instrument={selected} preferences={p} update={update} crosshair={crosshair} onCrosshair={setCrosshair} maximized={maximized === 'tape'} onMaximize={() => toggleMaximize('tape')} /></section>
+        <section id="market-panel-tape" role={narrow ? 'tabpanel' : undefined} aria-labelledby={narrow ? 'market-tab-tape' : undefined} className="tape-pane" data-pane="tape" data-interaction-pane="tape" data-interaction-active={interactionPane === 'tape'} hidden={!paneVisible('tape')}><Tape key={`${fence}:${clockScopeRevision}`} frame={frame} connected={connected} active={paneVisible('tape')} instrument={selected} preferences={p} update={update} crosshair={crosshair} onCrosshair={setCrosshair} maximized={maximized === 'tape'} onMaximize={() => toggleMaximize('tape')} /></section>
       </aside>
       </div>
     </div>

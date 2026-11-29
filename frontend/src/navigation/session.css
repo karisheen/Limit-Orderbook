@@ -1,0 +1,148 @@
+/* Persistent session access; disclosure panels open above the transport band. */
+.native-controls.native-surface {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 4px 8px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  font-size: 11px;
+  isolation: isolate;
+}
+.native-controls.native-surface .native-controls-toolbar,
+.native-controls.native-surface .source-banner { display: contents; }
+.native-controls.native-surface :is(button, input, select) { min-height: 24px; padding: 2px 6px; font-size: 11px; }
+.native-controls.native-surface :is(.status, .source-state, .source-readiness, .source-banner > strong) { font-size: 11px; }
+.native-controls.native-surface .source-banner > strong { font-weight: 600; letter-spacing: .03em; }
+.native-controls.native-surface :is(.workspace-configuration, .source-inspector, .session-incident, .native-controls-toolbar > details) {
+  position: static;
+  margin: 0;
+  white-space: nowrap;
+}
+.native-controls.native-surface summary { padding: 3px 0; cursor: pointer; font-size: 11px; }
+.native-controls.native-surface summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.native-controls.native-surface :is(.native-control-body, .workspace-configuration-body, .source-inspector-body, .session-popover) {
+  position: absolute;
+  z-index: 30;
+  top: auto;
+  bottom: calc(100% + 6px);
+  left: 0;
+  right: auto;
+  width: min(600px, 100%);
+  max-width: 100%;
+  max-height: min(560px, 65dvh);
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  box-shadow: 0 -10px 35px var(--shadow);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.native-controls.native-surface .source-inspector-body { left: auto; right: 0; }
+.native-controls.native-surface .source-inspector-body .source-state { white-space: normal; }
+.native-controls.native-surface .native-control-body :is(input, select),
+.native-controls.native-surface .workspace-configuration-body select { min-height: 28px; width: 100%; }
+.native-controls.native-surface .instrument-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.native-controls.native-surface .instrument-filters > * { min-width: 0; }
+.native-controls.native-surface .cohort-control { grid-column: 1 / -1; }
+.native-controls.native-surface .instrument-list { max-height: 36dvh; overflow: auto; }
+.native-controls.native-surface .instrument { min-height: 44px; padding: 6px 8px; }
+.native-controls.native-surface .instrument span { min-width: 0; overflow-wrap: anywhere; }
+.native-controls.native-surface .session-incident > summary { max-width: 30ch; overflow: hidden; text-overflow: ellipsis; }
+.native-controls.native-surface .session-incident > summary.error { color: var(--critical); }
+.native-controls.native-surface .session-incident > summary.warning { color: var(--warn); }
+.native-controls.native-surface .terminal-incident { flex-wrap: wrap; gap: 8px; }
+.native-controls.native-surface .terminal-incident .incident-message { flex-basis: 100%; white-space: normal; overflow: visible; }
+.native-controls.native-surface .replay-controls {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 24px;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  font-size: 11px;
+}
+.native-controls.native-surface .replay-controls .section-label { margin-right: 2px; font-size: 10px; }
+.native-controls.native-surface .replay-controls :is(form, label) { gap: 4px; }
+.native-controls.native-surface .replay-controls input { width: 66px; }
+.native-controls.native-surface .cursor { margin-left: auto; font-size: 11px; }
+
+/* The page host stays mounted: capture ownership and pending operations survive tasks. */
+.native-task-page.native-surface { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 18px 20px; background: var(--bg-panel); }
+.native-task-page.native-surface[hidden] { display: none !important; }
+.native-task-page .native-task-heading { margin-bottom: 18px; border-bottom: 1px solid var(--border); }
+.native-task-page .native-task-heading h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+.native-task-page .native-task-heading p { color: var(--text-secondary); }
+.native-task-page :is(p, dd, pre, strong) { overflow-wrap: anywhere; }
+.native-task-page p { max-width: 100ch; }
+.native-task-page :is(.capture-session-context, .system-session-context) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding-bottom: 16px; }
+.native-task-page .capture-session-context strong,
+.native-task-page .capture-session-context p { flex-basis: 100%; margin: 0; }
+.native-task-page .native-recording { border-top: 1px solid var(--border); padding-top: 12px; }
+.native-task-page .native-recording h2 { margin: 0 0 10px; font-size: 14px; }
+.native-task-page.native-surface .native-recording > .native-control-body {
+  position: static;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+  width: auto;
+  max-width: none;
+  max-height: none;
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.native-task-page .native-recording .native-control-body > :is(p, details, section) { flex-basis: 100%; margin: 0; }
+.native-task-page .native-recording .capture-scope-details { margin-bottom: 4px; }
+.native-task-page .native-recording-row { min-width: 0; padding: 12px 0; border-top: 1px solid var(--border); }
+.native-task-page .native-recording-row > strong { margin-right: 10px; }
+.native-task-page .native-recording-row details { margin: 8px 0; }
+.native-task-page summary { cursor: pointer; }
+.native-task-page.native-surface .diagnostics { max-height: none; overflow: visible; border-top: 1px solid var(--border); }
+.native-task-page.native-surface .diagnostics > summary { padding: 10px 0; font-size: 14px; font-weight: 600; }
+.native-task-page.native-surface .telemetry { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 12px 0; }
+.native-task-page pre { max-width: 100%; overflow: auto; }
+.native-controls.native-surface .session-warning { max-width: 42ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+
+/* Compact persistent observations; full per-venue detail remains keyboard accessible. */
+.statusbar.session-statusbar { position: relative; z-index: 8; gap: 4px 12px; padding: 3px 8px; font-size: 11px; }
+.statusbar .statusbar-overview { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.statusbar .statusbar-feed-details { flex: 0 1 auto; min-width: 0; }
+.statusbar .statusbar-feed-details > summary { cursor: pointer; white-space: nowrap; }
+.statusbar .display-status { position: static; }
+.statusbar .display-status-content { left: 0; width: min(620px, 100%); box-sizing: border-box; max-height: min(420px, 55dvh); }
+.statusbar .statusbar-feeds { align-items: stretch; flex-wrap: nowrap; }
+.statusbar .statusbar-feeds .feed { flex-wrap: wrap; white-space: normal; }
+.statusbar .statusbar-meta { flex: 1; justify-content: end; flex-wrap: nowrap; white-space: nowrap; overflow-x: auto; }
+.statusbar .statusbar-meta > span { flex: none; }
+.statusbar .statusbar-clock small { font-size: 10px; }
+.statusbar summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* Mirror only exact native session observations on the fixed narrow footer. */
+.statusbar .statusbar-native-session { display: none; }
+@media (max-width: 965px) {
+  .statusbar .statusbar-overview { min-width: 0; box-sizing: border-box; }
+  .statusbar .statusbar-overview > :is(.statusbar-source, .display-status) { flex: none; }
+  .statusbar .statusbar-native-session { display: block; flex: 1 1 0; min-width: 0; }
+  .statusbar .statusbar-native-session > summary { cursor: pointer; list-style-position: inside; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .statusbar .statusbar-native-session .display-status-content { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (max-width: 700px) {
+  .native-controls.native-surface { gap: 3px 8px; }
+  .native-controls.native-surface .replay-controls { flex-basis: 100%; }
+  .native-controls.native-surface .cursor { margin-left: 0; }
+  .native-task-page.native-surface { padding: 12px; }
+  .statusbar { flex-wrap: wrap; }
+  .statusbar .statusbar-meta { flex-basis: 100%; justify-content: start; }
+}

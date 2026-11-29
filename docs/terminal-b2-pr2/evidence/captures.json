@@ -1,0 +1,332 @@
+{
+  "description": "Curated public selection, not the raw collector manifest.",
+  "source": "synthetic-demo-v3-180s",
+  "instrument": "coinbase:advanced-trade:spot:BTC-USD",
+  "nativeScope": "primary",
+  "delivery": "3485",
+  "total": "6970",
+  "generation": "2",
+  "transport": "paused, 1×",
+  "interval": "1m",
+  "priceSource": "session_trades",
+  "grid": "balanced; unchanged native cells",
+  "browser": "145.0.7632.6",
+  "playwright": "1.58.1",
+  "collector": {
+    "before": "3815eedcff2f3a5c7e8eb0e28b1be7574e445c4bc2c83ba914a44864f2cd46a2",
+    "after": "4c9bb913e0e4c5a0f4e836adc8130b4a2f7d3b9cc45ffc456db96ccf564dc041"
+  },
+  "records": [
+    {
+      "file": "before-1080p.jpg",
+      "stage": "merged PR 1",
+      "theme": "dark-dull",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "view": "Price action",
+      "bytes": 293894,
+      "sha256": "5b9f09911e46ea78dd068c2c4521e8196d7c843bf71dd419669db5b22303c3e1",
+      "provenance": "Original native collector JPEG."
+    },
+    {
+      "file": "before-laptop.jpg",
+      "stage": "merged PR 1",
+      "theme": "dark-dull",
+      "viewport": [
+        1280,
+        800
+      ],
+      "dpr": 1,
+      "view": "Price action",
+      "bytes": 209525,
+      "sha256": "86c4d6e20a4f1c9f0674f8f3fdba0b725489b8a3fe714c8606aed06d0443ddce",
+      "provenance": "Original native collector JPEG."
+    },
+    {
+      "file": "before-narrow.jpg",
+      "stage": "merged PR 1",
+      "theme": "light-dull",
+      "viewport": [
+        390,
+        844
+      ],
+      "dpr": 1,
+      "view": "Price action",
+      "bytes": 48208,
+      "sha256": "eb807836d09495cbb1d2b33569c5be6371f71fcc4480559f21800405dcd0890f",
+      "provenance": "Original native collector JPEG."
+    },
+    {
+      "file": "after-1080p.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "view": "Price action",
+      "bytes": 261703,
+      "sha256": "750686d178d13610f57064401bc7164b211aa08f518b1e7b66d5aa0c72455dc1",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "after-laptop.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        1280,
+        800
+      ],
+      "dpr": 1,
+      "view": "Price action",
+      "bytes": 189767,
+      "sha256": "c66d2f5f1449008e2c559504cd58e0e737b25bf105ad39fa6506aa8e6ea59f3b",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "after-narrow.jpg",
+      "stage": "PR 2",
+      "theme": "light-dull",
+      "viewport": [
+        390,
+        844
+      ],
+      "dpr": 1,
+      "view": "Price action",
+      "bytes": 65117,
+      "sha256": "4b10987c04e53df95339569deb3b379b6a3190288718a401d420c3107899ae3a",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "after-paper.jpg",
+      "stage": "PR 2",
+      "theme": "light-dull",
+      "viewport": [
+        1536,
+        900
+      ],
+      "dpr": 1,
+      "view": "Price action",
+      "bytes": 219797,
+      "sha256": "043fcdd0113e29b9ee875de86a39e8daab044d969307122dae8f29822d4f59e7",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "after-1440p.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        2560,
+        1440
+      ],
+      "dpr": 1,
+      "view": "Price action",
+      "bytes": 346767,
+      "sha256": "3170d27c32aa1471e76048e9c96fcede37899913bd28114c4894dc91e53d55e4",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "after-4k.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        3840,
+        2160
+      ],
+      "dpr": 1,
+      "view": "Price action",
+      "bytes": 487732,
+      "sha256": "3843dd58f8d2054a88a025cfc055bc70fcd325c7dd90e7cf583c9f071cb951a8",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "after-dpr2.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        1440,
+        900
+      ],
+      "dpr": 2,
+      "view": "Price action",
+      "bytes": 509005,
+      "sha256": "efd9f861c302f56142481785b8394e4828f79b579377b5cdf13ae85559761393",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "microstructure.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "view": "microstructure-core",
+      "bytes": 289286,
+      "sha256": "34257ba5d6e1317be7cf6f978875e370bb4bc890e577f63dab1c4ee7debde395",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "capture-replay.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "view": "capture-eligibility",
+      "bytes": 133471,
+      "sha256": "54070ee22fdcabb3806450de31c30e61b458b2923061ae2ce490b2de5188bb1a",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "research.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "view": "research-first-read",
+      "bytes": 119221,
+      "sha256": "e844fec7e16b993dea804442fc7192982aa5da71bc504b71cd03d3ea31b089d9",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "simulation.png",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "view": "simulation-first-read",
+      "bytes": 462511,
+      "sha256": "5521ffa354fa2bd9c66a39a753927af0cc50fd2f18f685efc646d77c63383625",
+      "provenance": "Manually redacted, lossless PNG derivative of the private native JPEG. Only identifier-bearing diagnostic text fields are covered; all other decoded RGB pixels verified unchanged."
+    },
+    {
+      "file": "system.png",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "view": "system-scopes",
+      "bytes": 384920,
+      "sha256": "7fffb847766cb6b969ae338b2b93b8eaaef6d7ca06e8db75001f823095f74861",
+      "provenance": "Manually redacted, lossless PNG derivative of the private native JPEG. Only identifier-bearing diagnostic text fields are covered; all other decoded RGB pixels verified unchanged."
+    },
+    {
+      "file": "navigation.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "view": "rail-expanded",
+      "bytes": 261258,
+      "sha256": "6273bca968f9b0effefbfb928018381913cbfe34578738716689b30b30921d70",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "function-directory.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "view": "palette-search-selected",
+      "bytes": 185987,
+      "sha256": "5ed3b4995801b035b3e210f44910a12d82029cc9a5c49be543559fe95879a523",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "narrow-navigation.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        390,
+        844
+      ],
+      "dpr": 1,
+      "view": "rail-narrow-expanded",
+      "bytes": 56779,
+      "sha256": "46911407595e3ed3c07127f1536796f93d8558fcf309e67dc08be0edcdb748ea",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "narrow-inspector.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        390,
+        844
+      ],
+      "dpr": 1,
+      "view": "microstructure-narrow-core",
+      "bytes": 60369,
+      "sha256": "ca7131333f9c265bec2ef10fb3e1f4e2b6f2ceefd7a5d920cdd6c8530730972e",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "narrow-entry.jpg",
+      "stage": "PR 2",
+      "theme": "dark-dull",
+      "viewport": [
+        390,
+        844
+      ],
+      "dpr": 1,
+      "view": "market-narrow-entry",
+      "bytes": 64646,
+      "sha256": "57b1029cb1f0bdd106d62c0114fe42a497ec5693d98dfb8f09cd8c77960fec89",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    },
+    {
+      "file": "before-repair-narrow-navigation.jpg",
+      "stage": "PR 2 initial rejected candidate",
+      "theme": "dark-dull",
+      "viewport": [
+        390,
+        844
+      ],
+      "dpr": 1,
+      "view": "rail-narrow-expanded",
+      "bytes": 63555,
+      "sha256": "269d3d5ac57570fa730e2e6fe09e1c061e5f7c69061e834a011945d0fe483921",
+      "provenance": "Original native collector JPEG (byte-identical)."
+    }
+  ],
+  "compactQualityComparison": {
+    "source": "synthetic-demo-v3-180s",
+    "instrument": "coinbase:advanced-trade:spot:BTC-USD",
+    "generation": "1",
+    "delivery": "169",
+    "total": "6970",
+    "transport": "paused, 1×",
+    "viewport": [1280, 800],
+    "dpr": 1,
+    "theme": "dark-dull",
+    "view": "Liquidity & flow, paired native panes",
+    "note": "Ancillary comparison with its own prefix, not part of the D3485 price matrix. Original PNG bytes. Lower quality strip was outside the tile in the failed full suite; both strips were in the viewport and hit-tested in the corrected standalone observation.",
+    "files": [
+      {"file": "paired-quality-failure.png", "bytes": 151098, "sha256": "866abf36b94352b6b88cf43a30ae8887008becda189ba61643b0b5387abfeeb3"},
+      {"file": "paired-quality-corrected.png", "bytes": 155942, "sha256": "34be2b065459b3aa7dbc65ff510e28a36483e5b70b2363e3c43c4b1aed65f86b"}
+    ]
+  }
+}

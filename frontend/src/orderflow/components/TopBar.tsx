@@ -1,6 +1,6 @@
 // Adapted from zadescoxp/order-flow-screener (Apache-2.0), revision 2b451b5. Modified for Limit Orderbook: Vite integration, strict typing and local workspace.
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useSessionStore } from "@/lib/session/SessionContext";
 import type { PanelVisibility, Timeframe, VenueSelection } from "@/lib/types/market";
 import { THEME_OPTIONS, type Theme } from "@/lib/theme";
@@ -15,6 +15,9 @@ import { Picker, type PickerOption } from "@/components/ui/Picker";
 import { useUIStore } from "@/lib/store/uiStore";
 import { Icon } from "@/components/ui/Icons";
 import { Menu, MenuCheckbox, MenuSection, Segmented, Select } from "@/components/ui/Primitives";
+import MarketStatsBar from "./MarketStatsBar";
+import type { ControlRequest } from "../../navigation/commands";
+import "../../navigation/market-context.css";
 
 const TIMEFRAMES: { value: Timeframe; label: string }[] = [
   { value: "1m", label: "1m" }, { value: "5m", label: "5m" }, { value: "15m", label: "15m" },
@@ -24,6 +27,39 @@ const PANEL_ITEMS: { key: keyof Pick<PanelVisibility, "volumeProfile" | "heatmap
   { key: "volumeProfile", label: "Session profile", hint: "Volume by price beside the footprint" },
   { key: "heatmap", label: "Traded-volume heatmap", hint: "Executed volume by price" },
 ];
+
+export function DisplayControls({ request }: { request: ControlRequest | null }) {
+  const root = useRef<HTMLDivElement>(null);
+  const theme = useUIStore((s) => s.theme);
+  const setTheme = useUIStore((s) => s.setTheme);
+  const panels = useUIStore((s) => s.panels);
+  const setPanelVisible = useUIStore((s) => s.setPanelVisible);
+
+  useEffect(() => {
+    if (request?.control === "display") root.current?.querySelector<HTMLSelectElement>('[aria-label="Theme"]')?.focus();
+  }, [request]);
+
+  return (
+    <div ref={root} className="topbar-group global-display-controls" role="group" aria-label="Display controls">
+      <Menu ariaLabel="Chart layers" label={<><Icon.Layout /><span>Layers</span></>}>
+        <MenuSection title="Footprint layers">
+          {PANEL_ITEMS.map((item) => (
+            <MenuCheckbox
+              key={item.key}
+              checked={panels[item.key]}
+              onChange={(checked) => setPanelVisible(item.key, checked)}
+              label={item.label}
+              hint={item.hint}
+            />
+          ))}
+        </MenuSection>
+      </Menu>
+      <Select className="theme-select" value={theme} onChange={(event) => setTheme(event.target.value as Theme)} aria-label="Theme">
+        {THEME_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </Select>
+    </div>
+  );
+}
 
 export default function TopBar() {
   const { terminal, connected, instruments, instrument, selectInstrument, preferences, updatePreferences } = useNativeTerminal();
@@ -35,10 +71,6 @@ export default function TopBar() {
   const setVenue = useSessionStore((s) => s.setVenue);
   const setSelectedVenues = useSessionStore((s) => s.setSelectedVenues);
   const setMarketType = useSessionStore((s) => s.setMarketType);
-  const theme = useUIStore((s) => s.theme);
-  const setTheme = useUIStore((s) => s.setTheme);
-  const panels = useUIStore((s) => s.panels);
-  const setPanelVisible = useUIStore((s) => s.setPanelVisible);
 
   // A candidate can be subscribed before it has any ready market evidence.
   const canSelect = connected && !terminal.busy && terminal.frame?.status !== "seeking";
@@ -146,20 +178,7 @@ export default function TopBar() {
   };
 
   return (
-    <header className="topbar">
-      <span className="brand" aria-label="Limit Orderbook">Limit Orderbook</span>
-
-      <div className="topbar-group topbar-market">
-        <Segmented
-          value={marketType}
-          onChange={chooseMarket}
-          options={[
-            { value: "perpetual", label: "Perp", title: "Crypto perpetual futures", disabled: !canSelect || !candidates.some((item) => displayMarketType(item) === "perpetual") },
-            { value: "spot", label: "Spot", title: "Crypto spot", disabled: !canSelect || !candidates.some((item) => displayMarketType(item) === "spot") },
-          ]}
-          ariaLabel="Market"
-        />
-      </div>
+    <header className="topbar market-context" aria-label="Market context">
 
       <div className="topbar-group topbar-instruments">
         <Picker
@@ -181,6 +200,20 @@ export default function TopBar() {
           />
       </div>
 
+
+      <MarketStatsBar />
+      <div className="market-context-options">
+      <div className="topbar-group topbar-market">
+        <Segmented
+          value={marketType}
+          onChange={chooseMarket}
+          options={[
+            { value: "perpetual", label: "Perp", title: "Crypto perpetual futures", disabled: !canSelect || !candidates.some((item) => displayMarketType(item) === "perpetual") },
+            { value: "spot", label: "Spot", title: "Crypto spot", disabled: !canSelect || !candidates.some((item) => displayMarketType(item) === "spot") },
+          ]}
+          ariaLabel="Market"
+        />
+      </div>
       <div className="topbar-group topbar-timeframe">
         <span className="topbar-control-label" aria-hidden="true">Interval</span>
         <Segmented accent value={timeframe} onChange={(candleInterval) => updatePreferences({ candleInterval })} options={TIMEFRAMES} ariaLabel="Candle interval" />
@@ -190,28 +223,19 @@ export default function TopBar() {
           </optgroup>)}
         </Select>
       </div>
-
-      <div className="topbar-spacer" />
-
-      <div className="topbar-group topbar-display">
-        <Menu ariaLabel="Chart layers" label={<><Icon.Layout /><span className="hide-compact">Layers</span></>}>
-          <MenuSection title="Footprint layers">
-            {PANEL_ITEMS.map((item) => (
-              <MenuCheckbox
-                key={item.key}
-                checked={panels[item.key]}
-                onChange={(checked) => setPanelVisible(item.key, checked)}
-                label={item.label}
-                hint={item.hint}
-              />
-            ))}
-          </MenuSection>
-        </Menu>
-        <Select className="theme-select" value={theme} onChange={(e) => setTheme(e.target.value as Theme)} aria-label="Theme">
-          {THEME_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </Select>
+        <details className="market-context-native">
+          <summary>Scope / units</summary>
+          <div className="market-context-scope-body" role="group" aria-label="Native primary and display scope">
+            <p className="market-context-scope">{aggregate ? "Indicative aggregate Last; Bid / Ask remain native primary only." : "Display Last and native primary Bid / Ask are distinct observations."}</p>
+            {instrument ? <dl>
+              <dt>Native primary</dt><dd>{venueLabel(instrument.venue)} {instrument.native_symbol}</dd>
+              <dt>Price unit</dt><dd>{instrument.quote.ticker}</dd>
+              <dt>Settlement</dt><dd>{instrument.settlement?.ticker ?? "None declared"}</dd>
+              <dt>Quantity unit</dt><dd>{instrument.quantity_unit === "base" ? instrument.base.ticker : instrument.quantity_unit === "quote" ? instrument.quote.ticker : instrument.quantity_unit}</dd>
+            </dl> : <p>Native primary unavailable</p>}
+          </div>
+        </details>
       </div>
-
     </header>
   );
 }

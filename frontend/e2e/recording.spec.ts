@@ -21,7 +21,9 @@ async function openSource(page: Page, sourceId: string, instrumentId?: string) {
     frame = await selected.json() as Frame;
     expect(frame.selection.instrument_id).toBe(instrumentId);
   }
-  await page.locator('.native-recording > summary').click();
+  await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'Capture & Replay', exact: true }).click();
+  await expect(page.locator('.native-recording')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Record selected instrument', exact: true })).toBeVisible();
   return frame;
 }
 
@@ -52,17 +54,70 @@ test('synthetic replay cannot claim a live recording', async ({ page }) => {
   const catalog = await response.json() as Catalog;
   const demo = catalog.sources.find(source => source.mode === 'demo' && source.status === 'ready');
   if (!demo) throw new Error('Actual backend must provide its ready synthetic source');
-  let starts = 0;
+  let starts = 0, lists = 0, creates = 0;
   page.on('request', request => {
     if (request.url().endsWith('/api/v1/recordings/start')) starts++;
+    if (request.url().endsWith('/api/v1/recordings') && request.method() === 'GET') lists++;
+    if (request.url().endsWith('/api/v1/sessions') && request.method() === 'POST') creates++;
   });
-  await openSource(page, demo.id);
+  const firstList = page.waitForResponse(reply => reply.url().endsWith('/api/v1/recordings') && reply.request().method() === 'GET');
+  const owner = await openSource(page, demo.id);
+  expect((await firstList).ok()).toBe(true);
   await expect(page.getByRole('button', { name: 'Record selected instrument', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Stop recording', exact: true })).toBeDisabled();
   await expect(page.locator('.native-recording')).toContainText('Recording is available for public live data only.');
   const listed = page.waitForResponse(reply => reply.url().endsWith('/api/v1/recordings') && reply.request().method() === 'GET');
   await page.getByRole('button', { name: 'Refresh recordings', exact: true }).click();
   expect((await listed).ok()).toBe(true);
+  await expect(page.locator('.recording-ownership')).not.toContainText('awaiting confirmation');
+  await page.getByRole('combobox', { name: 'Capture scope', exact: true }).selectOption('cohort');
+  const visibleLists = lists;
+  expect(visibleLists).toBeGreaterThan(0);
+  const firstResearch = page.waitForResponse(reply => reply.url().endsWith('/api/v1/research/query')
+    && reply.request().method() === 'POST');
+  const rail = page.getByRole('navigation', { name: 'Task navigation', exact: true });
+  await rail.getByRole('button', { name: 'Research', exact: true }).click();
+  await expect(page.locator('.native-recording')).toBeHidden();
+  const research = await firstResearch;
+  expect(research.ok()).toBe(true);
+  expect(await research.finished()).toBeNull();
+  // Research is completion-paced at 5s: its next real response crosses the
+  // hidden recordings owner's 3s cadence without sleeps or mocked responses.
+  const nextResearch = await page.waitForResponse(reply => reply.url().endsWith('/api/v1/research/query')
+    && reply.request().method() === 'POST');
+  expect(nextResearch.ok()).toBe(true);
+  expect(await nextResearch.finished()).toBeNull();
+  expect(lists).toBe(visibleLists);
+  // Hold only the real re-entry response, not a fabricated recording state.
+  // Cached rows/empty-state claims must remain unavailable until it arrives.
+  const { promise: heldListing, resolve: releaseListing } = Promise.withResolvers<void>();
+  await page.route('**/api/v1/recordings', async route => {
+    const response = await route.fetch();
+    await heldListing;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const returningRequest = page.waitForRequest(request => request.url().endsWith('/api/v1/recordings') && request.method() === 'GET');
+  const returnedList = page.waitForResponse(reply => reply.url().endsWith('/api/v1/recordings') && reply.request().method() === 'GET');
+  try {
+    await rail.getByRole('button', { name: 'Capture & Replay', exact: true }).click();
+    await returningRequest;
+    await expect(page.locator('.recording-ownership')).toContainText('awaiting confirmation');
+    await expect(page.locator('.native-recording-row')).toHaveCount(0);
+    await expect(page.getByText('No managed recordings.', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Record session cohort', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Stop recording', exact: true })).toBeDisabled();
+  } finally { releaseListing(); }
+  expect((await returnedList).ok()).toBe(true);
+  expect(lists).toBe(visibleLists + 1);
+  await expect(page.locator('.recording-ownership')).not.toContainText('awaiting confirmation');
+  await expect(page.getByRole('combobox', { name: 'Capture scope', exact: true })).toHaveValue('cohort');
+  await expect(page.getByRole('button', { name: 'Record session cohort', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Stop recording', exact: true })).toBeDisabled();
+  const retained = await page.request.get(`/api/v1/sessions/${encodeURIComponent(owner.session_id)}`);
+  expect(retained.ok()).toBe(true);
+  expect(await retained.json()).toMatchObject({ session_id: owner.session_id, generation: owner.generation,
+    source: owner.source, selection: owner.selection });
+  expect(creates).toBe(1);
   expect(starts).toBe(0);
 });
 
@@ -113,6 +168,7 @@ test('live recording ownership survives a generation-fenced response and replays
     await observedLiveBook(page, first, firstCaptureBoundary);
 
     await page.locator('summary').filter({ hasText: /^Watchlist$/ }).click();
+    await expect(page.getByRole('button', { name: 'Stop recording', exact: true })).toBeVisible();
     await page.getByLabel('Search instruments', { exact: true }).fill(alternative.instrument_id);
     const selection = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions') && response.ok());
     await page.getByTitle(alternative.instrument_id, { exact: true }).click();
@@ -122,7 +178,6 @@ test('live recording ownership survives a generation-fenced response and replays
     expect(selected.selection.instrument_id).toBe(alternative.instrument_id);
     await expect(page.getByLabel('Search instruments', { exact: true })).toBeHidden();
     await expect(page.locator('summary').filter({ hasText: /^Watchlist$/ })).toBeFocused();
-    await page.locator('.native-recording > summary').click();
     // GET ownership recovery must work even though the start response was fenced.
     await expect(page.getByRole('button', { name: 'Stop recording', exact: true })).toBeEnabled();
     release();

@@ -17,6 +17,7 @@ test('exact selection, costs, replay and visible API errors', async ({ page }) =
   await expect(page.locator('summary').filter({ hasText: /^Watchlist$/ })).toBeFocused();
   await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Native book & tape', exact: true }).click();
   await expect(page.locator('.ladder tbody tr').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Workflow inspector', exact: true }).click();
   await page.getByRole('tablist', { name: 'Research pane', exact: true }).getByRole('tab', { name: 'Costs & proposed risk', exact: true }).click();
   await page.getByLabel('Order size', { exact: true }).fill('0.123456789012345678');
   const inputRequest = page.waitForRequest(request => request.url().endsWith('/api/v1/costs'));
@@ -79,7 +80,7 @@ test('laptop workspace retains controls and reconnect replaces a session', async
   await expect(page.getByLabel('Search instruments')).toBeHidden();
   await expect(page.locator('summary').filter({ hasText: /^Watchlist$/ })).toBeFocused();
   const created = page.waitForResponse(response => response.url().endsWith('/api/v1/sessions') && response.request().method() === 'POST');
-  await page.locator('.diagnostics > summary').click();
+  await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
   const sessionBefore = await page.locator('.telemetry').textContent();
   await page.getByLabel('Reconnect terminal').click();
   const replacement = await (await created).json() as Frame;

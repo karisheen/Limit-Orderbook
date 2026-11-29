@@ -12,6 +12,7 @@ export interface DepthLadderProps {
   error: string | null;
   frozen: boolean;
   viewPaused: boolean;
+  active?: boolean;
   rows: number;
   onRows: (rows: number) => void;
   onFreeze: () => void;
@@ -33,7 +34,7 @@ function AlignedValue({ value, places }: { value: string; places: number }) {
   return <span className="dom-aligned"><span className="number" title={value}>{value}</span><span className="dom-decimal-padding" aria-hidden="true">{decimalPadding(value, places)}</span></span>;
 }
 
-export function DepthLadder({ data, loading, error, frozen, viewPaused, rows, onRows, onFreeze, crosshair, onPrice, pinned, onPin, priceStep, onPriceStep, unit, onUnit, cumulative, onCumulative, sourceMode, extra }: DepthLadderProps) {
+export function DepthLadder({ data, loading, error, frozen, viewPaused, active = true, rows, onRows, onFreeze, crosshair, onPrice, pinned, onPin, priceStep, onPriceStep, unit, onUnit, cumulative, onCumulative, sourceMode, extra }: DepthLadderProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const middle = useRef<HTMLTableRowElement>(null);
   const table = useRef<HTMLTableElement>(null);
@@ -41,12 +42,14 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, rows, on
   const settings = useRef<HTMLDetailsElement>(null);
   const focusedRow = useRef<HTMLTableRowElement | null>(null);
   useLayoutEffect(() => {
+    if (!active) return;
     if (focusedRow.current && !focusedRow.current.isConnected) {
       focusedRow.current = null;
       if (document.activeElement === document.body) headerAction.current?.focus();
     }
   });
   useEffect(() => {
+    if (!active) return;
     const disclosure = settings.current;
     if (!disclosure) return;
     const dismissOutside = (event: PointerEvent | FocusEvent) => {
@@ -61,7 +64,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, rows, on
       document.removeEventListener('pointerdown', dismissOutside, true);
       document.removeEventListener('focusin', dismissOutside);
     };
-  }, []);
+  }, [active]);
   const [following, setFollowing] = useState(true);
   const follow = useRef(true);
   const expectedScroll = useRef<number | null>(null);
@@ -97,7 +100,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, rows, on
   }, []);
   const center = useCallback(() => {
     const container = scroll.current, boundary = middle.current;
-    if (!container || !boundary || !follow.current) return;
+    if (!active || !container || !boundary || !follow.current) return;
     const rect = boundary.getBoundingClientRect();
     const target = Math.max(0, Math.min(container.scrollHeight - container.clientHeight,
       container.scrollTop + rect.top - container.getBoundingClientRect().top - container.clientHeight / 2 + rect.height / 2));
@@ -107,7 +110,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, rows, on
     if (Math.abs(container.scrollTop - target) > 0.5) container.scrollTop = target;
     expectedScroll.current = container.scrollTop;
     pendingCenter.current = container.scrollHeight <= container.clientHeight;
-  }, []);
+  }, [active]);
   const resumeFollow = useCallback(() => {
     follow.current = true;
     setFollowing(true);
@@ -116,6 +119,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, rows, on
   }, [center]);
   const centered = useRef<{ identity: string; best: string | null }>({ identity: '', best: null });
   useLayoutEffect(() => {
+    if (!active) return;
     const previous = centered.current;
     const changed = previous.identity !== identity || previous.best !== bestIdentity;
     centered.current = { identity, best: bestIdentity };
@@ -124,8 +128,9 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, rows, on
       if (follow.current) expectedScroll.current = scroll.current?.scrollTop ?? null;
     }
     if (bothSides && follow.current && (changed || pendingCenter.current)) center();
-  }, [identity, bestIdentity, bothSides, data, center]);
+  }, [active, identity, bestIdentity, bothSides, data, center]);
   useEffect(() => {
+    if (!active) return;
     const container = scroll.current;
     if (!container) return;
     const observer = new ResizeObserver(() => {
@@ -136,22 +141,22 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, rows, on
     observer.observe(container);
     if (table.current) observer.observe(table.current);
     return () => observer.disconnect();
-  }, [bothSides, center]);
+  }, [active, bothSides, center]);
 
   const previous = useRef<{ identity: string; rows: GroupedLevel[]; active: boolean } | null>(null);
   const flashes = useRef(new Map<string, { change: DepthChange; until: number }>());
   const [highlights, setHighlights] = useState(new Map<string, DepthChange>());
   useEffect(() => {
-    const active = !held && !error && !!data?.eligible;
+    const updating = active && !held && !error && !!data?.eligible;
     const prior = previous.current;
     const now = performance.now();
-    if (!active || !prior?.active || prior.identity !== identity) flashes.current.clear();
+    if (!updating || !prior?.active || prior.identity !== identity) flashes.current.clear();
     else {
       const keys = new Set(ordered.all.map(depthKey));
       for (const [key, flash] of flashes.current) if (!keys.has(key) || flash.until <= now) flashes.current.delete(key);
       for (const [key, change] of depthChanges(prior.rows, ordered.all, unit)) flashes.current.set(key, { change, until: now + 650 });
     }
-    previous.current = { identity, rows: ordered.all, active };
+    previous.current = { identity, rows: ordered.all, active: updating };
     let timer: number | undefined;
     const publish = () => {
       const time = performance.now();
@@ -161,7 +166,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, rows, on
     };
     publish();
     return () => { window.clearTimeout(timer); };
-  }, [data, ordered, identity, unit, held, error]);
+  }, [active, data, ordered, identity, unit, held, error]);
 
   const renderRow = (row: GroupedLevel) => {
     const key = depthKey(row);
@@ -233,6 +238,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, rows, on
       onPointerDown={event => { if (event.target === event.currentTarget) suspendFollow(); }}
       onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) suspendFollow(); }}
       onScroll={event => {
+        if (!active) return;
         const target = expectedScroll.current;
         expectedScroll.current = null;
         if (target !== null && Math.abs(event.currentTarget.scrollTop - target) <= 1) return;

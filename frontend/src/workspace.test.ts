@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyLayoutSettings, changeWorkspaceLayout, chartFollowSpan, chartSettings, layoutName, layoutSettings, loadPreferences, MAX_LAYOUTS, mergeVisualGrid, migrateWorkspaceSlots, navigateChartTime, preferenceKey, retainedChartRange, validatePreferences, validateWorkspaceSlots, workspaceSlotsKey } from './workspace.ts';
 import type { VisualColumn, VisualGrid } from './api.ts';
-import { changeGrid, GRID_BASE_ROWS, GRID_COLUMNS, GRID_MIN_ROW_HEIGHT, GRID_PRESETS, GRID_ROWS, gridPreset, gridReadingOrder, gridRowHeight, migrateShellGrid, overlaps, PANEL_IDS, PANEL_MINIMUM, validateGrid } from './grid/layout.ts';
+import { changeGrid, GRID_BASE_ROWS, GRID_COLUMNS, GRID_MIN_ROW_HEIGHT, GRID_PRESETS, GRID_ROWS, gridColumnSeam, gridPreset, gridReadingOrder, gridRowHeight, migrateShellGrid, overlaps, PANEL_IDS, PANEL_MINIMUM, resizeGridColumn, validateGrid } from './grid/layout.ts';
 import type { GridPresetId } from './grid/layout.ts';
 
 test('legacy workspaces open hourly price action without losing their existing controls', () => {
@@ -518,6 +518,53 @@ test('drag and keyboard geometry operations reject collisions without moving oth
   assert.equal(added.layout.cells.filter(item => item.id === 'volumeZ').length, 1);
   assert.match(changeGrid(added.layout, { kind: 'add', id: 'volumeZ' }).error!, /already/);
   assert.match(changeGrid({ cells: [{ id: 'chart', x: 0, y: 0, w: 12, h: 48 }] }, { kind: 'add', id: 'cvd' }).error!, /No room/);
+});
+
+test('coupled column resize moves one seam atomically, preserving every neighboring minimum and identity', () => {
+  const initial = gridPreset('balanced');
+  const snapshot = JSON.stringify(initial);
+  assert.deepEqual(gridColumnSeam(initial), { column: 9, min: 7, max: 9, startRow: 0, endRow: 11 });
+  const result = resizeGridColumn(initial, -2);
+  assert.equal(result.error, null);
+  assert.equal(JSON.stringify(initial), snapshot, 'the transaction never mutates its input');
+  assert.deepEqual(result.layout.cells.find(item => item.id === 'chart'), { id: 'chart', x: 0, y: 0, w: 7, h: 8 });
+  assert.deepEqual(result.layout.cells.find(item => item.id === 'volumeZ'), { id: 'volumeZ', x: 4, y: 8, w: 3, h: 3 });
+  assert.deepEqual(result.layout.cells.find(item => item.id === 'cvd'), initial.cells.find(item => item.id === 'cvd'));
+  for (const id of ['orderBook', 'obi', 'timeSales']) {
+    const before = initial.cells.find(item => item.id === id)!;
+    assert.deepEqual(result.layout.cells.find(item => item.id === id), { ...before, x: 7, w: 5 });
+  }
+  assert.deepEqual(validateGrid(JSON.parse(JSON.stringify(result.layout))), result.layout);
+  assert.deepEqual(result.layout.cells.map(item => item.id).sort(), initial.cells.map(item => item.id).sort());
+  const restored = resizeGridColumn(result.layout, 2);
+  assert.equal(restored.error, null);
+  assert.deepEqual(restored.layout, { cells: gridReadingOrder(initial) });
+  assert.equal(resizeGridColumn(initial, 0).layout, initial, 'a stationary pointer need not persist anything');
+  for (const dx of [-3, 1, Infinity, NaN, 0.5]) {
+    const rejected = resizeGridColumn(initial, dx);
+    assert.ok(rejected.error);
+    assert.equal(rejected.layout, initial, 'invalid deltas do not partially change either side');
+  }
+  assert.equal(resizeGridColumn(result.layout, -1).layout, result.layout, 'the lower neighboring tile also constrains the seam');
+});
+
+test('coupled resize is unavailable for unsupported geometry and rejects collisions as a transaction', () => {
+  assert.equal(gridColumnSeam(gridPreset('price')), null);
+  assert.equal(gridColumnSeam(gridPreset('execution')), null);
+  assert.deepEqual(gridColumnSeam(gridPreset('liquidity')), { column: 9, min: 6, max: 9, startRow: 0, endRow: 12 });
+  const offset = gridPreset('balanced');
+  offset.cells.find(item => item.id === 'orderBook')!.x = 10;
+  assert.equal(gridColumnSeam(offset), null);
+  assert.equal(resizeGridColumn(offset, -1).layout, offset);
+  const crossed = gridPreset('balanced');
+  crossed.cells.find(item => item.id === 'volumeZ')!.w = 6;
+  assert.equal(gridColumnSeam(crossed), null);
+  assert.equal(resizeGridColumn(crossed, -1).layout, crossed);
+  const colliding = gridPreset('balanced');
+  colliding.cells.push({ id: 'volatility', x: 0, y: 0, w: 3, h: 3 });
+  const rejected = resizeGridColumn(colliding, -1);
+  assert.match(rejected.error!, /overlap/);
+  assert.equal(rejected.layout, colliding);
 });
 
 test('narrow screens use the same spatial reading order, and legacy shell visibility has one migrated owner', () => {

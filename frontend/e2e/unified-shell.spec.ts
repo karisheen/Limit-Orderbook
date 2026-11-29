@@ -135,6 +135,7 @@ test('reference study modes and native charts share one session without exchange
   await expect(footprint).toBeVisible();
   await expect(footprint.locator('.panel-subtitle')).toContainText('· 1M ·');
   await expect(footprint.getByRole('radio', { name: 'Bid × Ask', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await page.getByRole('button', { name: 'Workflow inspector', exact: true }).click();
   await page.getByRole('tablist', { name: 'Research pane', exact: true }).getByRole('tab', { name: 'Costs & proposed risk', exact: true }).click();
   await page.getByLabel('Order size', { exact: true }).fill('0.01');
   const costs = page.waitForResponse(response => response.url().endsWith('/api/v1/costs') && response.request().method() === 'POST');

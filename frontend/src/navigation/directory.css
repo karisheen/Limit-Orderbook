@@ -1,0 +1,96 @@
+.function-directory-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 180px;
+  padding: 4px 9px;
+  border: 1px solid var(--control-edge);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: var(--bg-panel);
+  font: 12px var(--font-ui);
+  cursor: pointer;
+}
+.function-directory-trigger svg { flex: none; }
+.function-directory-trigger kbd { margin-left: auto; }
+.function-directory-trigger-short { display: none; }
+.function-directory-trigger kbd,
+.function-directory kbd { font: 10px var(--font-mono); color: var(--text-muted); }
+.function-directory {
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(82dvh, calc(100dvh - 48px));
+  padding: 0;
+  margin: max(24px, 9dvh) auto auto;
+  overflow: auto;
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border: 1px solid var(--control-edge);
+  border-radius: var(--radius);
+  box-shadow: 0 16px 64px var(--shadow);
+  font: 13px var(--font-ui);
+}
+.function-directory::backdrop { background: color-mix(in srgb, var(--bg-base) 70%, transparent); }
+.function-directory :focus-visible,
+.function-directory-trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.directory-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.directory-heading h2 { margin: 0; font-size: 13px; font-weight: 650; }
+.function-directory button {
+  min-height: 28px;
+  padding: 3px 8px;
+  border: 1px solid var(--control-edge);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-alt);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.function-directory button:hover,
+.function-directory-trigger:hover { background: var(--bg-hover); color: var(--text-primary); }
+.directory-search { padding: 12px 14px 8px; }
+.directory-search label { display: block; margin-bottom: 6px; color: var(--text-secondary); font-size: 11px; }
+.directory-search input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--control-edge);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-alt);
+  color: var(--text-primary);
+  font: inherit;
+}
+.directory-search p { margin: 8px 0 0; color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
+.directory-results { max-height: min(48dvh, 420px); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.directory-option { padding: 10px 14px; cursor: pointer; border-block: 1px solid transparent; }
+.directory-option[aria-selected="true"] { background: var(--bg-active); border-color: var(--control-edge); box-shadow: inset 3px 0 var(--accent); }
+.directory-option-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.directory-option-title > span { font-weight: 600; }
+.directory-option-title small { flex: 0 0 auto; color: var(--text-secondary); font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
+.directory-option p { margin: 4px 0 0; color: var(--text-secondary); font-size: 11px; line-height: 1.4; }
+.directory-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 9px 14px; border-top: 1px solid var(--border); color: var(--text-secondary); font-size: 11px; }
+.directory-help { padding: 14px; line-height: 1.6; }
+.directory-help h3 { margin: 0 0 12px; font-size: 14px; }
+.directory-help h4 { margin: 18px 0 8px; font-size: 12px; }
+.directory-help dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 18px; margin: 0; }
+.directory-help dt { font: 11px var(--font-mono); padding-top: 3px; }
+.directory-help dd { margin: 0; color: var(--text-secondary); }
+.directory-help p { color: var(--text-secondary); }
+@media (max-width: 965px) {
+  .function-directory-trigger { min-width: 0; gap: 4px; padding-inline: 6px; }
+  .function-directory-trigger-full,
+  .function-directory-trigger kbd { display: none; }
+  .function-directory-trigger-short { display: inline; }
+}
+@media (max-width: 540px) {
+  .directory-help dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .directory-help dd { margin-bottom: 10px; }
+}

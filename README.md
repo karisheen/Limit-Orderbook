@@ -28,6 +28,20 @@ latency or trading readiness.
 
 ## Terminal features
 
+Use the **Task navigation** rail for **Market**, **Microstructure**,
+**Capture & Replay**, **Simulation**, **Research** and **System**. The visible
+**Function directory** finds destinations, chart views and existing controls;
+it does not execute recording, replay, paper or recovery actions. Source,
+Watchlist, transport and explicit replay controls remain in the shared session
+band above the status footer.
+
+Market keeps your chart grid; **Workflow inspector** opens its chart-adjacent
+workflow tabs. Microstructure uses that same grid with **Core analytics** initially
+open in the inspector gutter. Simulation opens full-page **Paper**, with costs/risk
+and Journal tabs; Research opens full-page read-only reports, with analytics,
+Alerts and Context tabs. Navigation does not create a session or apply a layout.
+See the [B.2 navigation and control migration packet](docs/terminal-b2-pr2/README.md).
+
 - **Footprint, Price action, Liquidity & flow, Native book & tape** workspaces,
   six themes, five presets, named editable grids and keyboard-accessible inspection.
 - Bid × Ask / Delta / Volume footprints, VWAP, POC/value area, volume profiles,
@@ -135,8 +149,12 @@ colliding/unrepresentable values rather than rounding financial evidence.
 The responsive desktop grid fits **12 logical rows** to remaining height with a
 **24px minimum row height**; custom extents/short windows can scroll and narrow
 screens stack panels. Compact one-line desktop KPIs and visible provenance keep
-space for the chart. Presets are **Order flow, Price focus, Liquidity, Volatility
-and Execution**. Saved layouts dismiss on outside interaction/focus or Escape
+space for the chart. In Market/Microstructure, the command header exposes
+**Layout preset**, **Saved layouts** and **Edit layout**; edit tools move into the
+workspace while editing. Presets are **Order flow, Price focus, Liquidity,
+Volatility and Execution**. Where available, drag the **Chart and side panels**
+seam or focus it and use Left/Right to resize the shared grid.
+Saved layouts dismiss on outside interaction/focus or Escape
 without clearing drafts; layouts store display geometry/preferences, not active
 source, instrument, cohort or session. Hidden native panes preserve frozen
 evidence while query/paint work is suspended.
@@ -163,11 +181,14 @@ Actual implementation screenshots:
 The [synthetic design mockup](docs/media/chart-redesign-mockup.html) is a separate
 illustrative layout study, not an implementation screenshot or measured result.
 
-**Recordings** captures either the selected instrument's owned channels or the
-session cohort. Scope stays fixed when the display selection changes. Finalized,
+**Capture & Replay** exposes recording scope and controls inline; entering it
+does not start recording. Capture either the selected instrument's owned channels
+or the session cohort. Scope stays fixed when the display selection changes. Finalized,
 verified captures can replay without restarting the server; incomplete captures
 remain explicit. Play, pause, step, speed, seek and reset control the native
 replay prefix. Freezing a chart does not stop collection or recording.
+Open **System** for inline **Diagnostics**; reconnect and recovery remain explicit
+actions, not effects of opening the destination.
 
 See [chart contracts and coverage](docs/VISUALIZATION.md),
 [operator controls](docs/TERMINAL.md), [capture/recovery](docs/RECORDING.md),

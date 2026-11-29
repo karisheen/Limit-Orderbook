@@ -26,10 +26,10 @@ export function AnalyticsPanel({ analytics }: { analytics: Analytics | null }) {
     <div className="panel-toolbar"><span>Exact shared-core values · no browser financial engine</span><label>Depth band <select aria-label="Depth band" value={band} onChange={event => setBand(event.target.value)}>{['5', '10', '25', '50'].map(value => <option key={value} value={value}>{value} bps</option>)}</select></label></div>
     <Reasons reasons={analytics?.reasons ?? []} />
     {analytics && (analytics.presentation.profile_omitted > 0 || analytics.presentation.evidence_omitted > 0) && <p className="caption warning">Bounded presentation: {analytics.presentation.profile_omitted} profile rows and {analytics.presentation.evidence_omitted} evidence records omitted. Metrics still use the full eligible native window.</p>}
-    <div className="scroll analytics-scroll" role="tabpanel">
-      {!analytics ? <Empty>Waiting for analytics evidence. Missing observations are not zero.</Empty> : tab === 'metrics' ? <table className="metrics-table"><thead><tr><th>Metric</th><th>Value</th><th>Unit</th><th>Quality / provenance</th></tr></thead><tbody>{metrics.map(metric => <MetricRow key={metric.name} metric={metric} />)}</tbody></table> : tab === 'profile' ? <>
+    <div className="scroll analytics-scroll" role="tabpanel" tabIndex={0} aria-label={`Core analytics ${label(tab)}; scroll horizontally for all columns`}>
+      {!analytics ? <Empty>Waiting for analytics evidence. Missing observations are not zero.</Empty> : tab === 'metrics' ? <table className="metrics-table"><thead><tr><th scope="col">Metric</th><th scope="col">Value</th><th scope="col">Unit</th><th scope="col">Quality / provenance</th></tr></thead><tbody>{metrics.map(metric => <MetricRow key={metric.name} metric={metric} />)}</tbody></table> : tab === 'profile' ? <>
         <p className="caption">Executed volume, not resting liquidity. Unknown aggressors remain separate. Availability and window evidence are in the profile metric.</p>
-        {analytics.profile.length ? <table><thead><tr><th>Price</th><th>Buy base</th><th>Sell base</th><th>Unknown base</th><th>Quote notional</th></tr></thead><tbody>{analytics.profile.slice(0, 200).map(level => <tr key={level.price}><td><Value value={level.price} /></td><td><Value value={level.buy_base} /></td><td><Value value={level.sell_base} /></td><td><Value value={level.unknown_base} /></td><td><Value value={level.quote_notional} /></td></tr>)}</tbody></table> : <Empty>No eligible executed-volume profile. Inspect window/quality reasons in metrics.</Empty>}
+        {analytics.profile.length ? <table><thead><tr><th scope="col">Price</th><th scope="col">Buy base</th><th scope="col">Sell base</th><th scope="col">Unknown base</th><th scope="col">Quote notional</th></tr></thead><tbody>{analytics.profile.slice(0, 200).map(level => <tr key={level.price}><td><Value value={level.price} /></td><td><Value value={level.buy_base} /></td><td><Value value={level.sell_base} /></td><td><Value value={level.unknown_base} /></td><td><Value value={level.quote_notional} /></td></tr>)}</tbody></table> : <Empty>No eligible executed-volume profile. Inspect window/quality reasons in metrics.</Empty>}
       </> : <><p className="caption">Observed persistence/depletion/replenishment. Absorption and pulling are heuristics, not identity, intent, queue or hidden-size claims.</p>{analytics.display_evidence.length ? analytics.display_evidence.slice(0, 100).map((item, index) => <Details key={`${item.kind}:${item.price}:${item.end_mono_ns}:${index}`} title={`${label(item.kind)} · ${item.side} · ${item.price} × ${item.quantity}`} value={item} />) : <Empty>No eligible display evidence in this window.</Empty>}</>}
     </div>
   </Panel>;
@@ -63,8 +63,8 @@ export function PaneActions({ pane, linked, onLinked, maximized, onMaximize }: {
   return <span className="pane-actions"><button aria-label={`Link ${pane} cursor`} aria-pressed={linked} onClick={onLinked}>Cursor</button><button aria-label={`${maximized ? 'Restore' : 'Maximize'} ${pane}`} onClick={onMaximize}>{maximized ? 'Restore' : 'Max'}</button></span>;
 }
 
-export function Tape({ frame, connected, instrument, preferences: p, update, crosshair, onCrosshair, maximized, onMaximize }: {
-  frame: Frame | null; connected: boolean; instrument?: Instrument; preferences: WorkspacePreferences;
+export function Tape({ frame, connected, active = true, instrument, preferences: p, update, crosshair, onCrosshair, maximized, onMaximize }: {
+  frame: Frame | null; connected: boolean; active?: boolean; instrument?: Instrument; preferences: WorkspacePreferences;
   update: (value: Partial<WorkspacePreferences>) => void; crosshair: ChartCursor | null;
   onCrosshair: (value: ChartCursor | null) => void; maximized: boolean; onMaximize: () => void;
 }) {
@@ -81,7 +81,7 @@ export function Tape({ frame, connected, instrument, preferences: p, update, cro
     const menu = settingsToolbar.current;
     const summary = settingsSummary.current;
     if (!menu || !summary) return;
-    if (!settings.current?.open) {
+    if (!active || !settings.current?.open) {
       menu.style.visibility = 'hidden';
       return;
     }
@@ -102,9 +102,10 @@ export function Tape({ frame, connected, instrument, preferences: p, update, cro
     menu.style.left = `${Math.max(left, Math.min(anchor.right - bounds.width, left + width - bounds.width))}px`;
     menu.style.top = `${Math.max(top, Math.min(preferredTop, top + height - bounds.height))}px`;
     menu.style.visibility = 'visible';
-  }, []);
+  }, [active]);
   useLayoutEffect(positionSettings, [positionSettings, p, maximized]);
   useLayoutEffect(() => {
+    if (!active) return;
     const disclosure = settings.current;
     const summary = settingsSummary.current;
     const menu = settingsToolbar.current;
@@ -151,7 +152,7 @@ export function Tape({ frame, connected, instrument, preferences: p, update, cro
       viewport?.removeEventListener('resize', positionSettings);
       viewport?.removeEventListener('scroll', positionSettings);
     };
-  }, [positionSettings]);
+  }, [active, positionSettings]);
   const tapeCursor = p.links.tape ? crosshair : localCursor;
   const setTapeCursor = p.links.tape ? onCrosshair : setLocalCursor;
   useEffect(() => {
@@ -162,14 +163,15 @@ export function Tape({ frame, connected, instrument, preferences: p, update, cro
   const available = connected && !!frame && !['seeking', 'unavailable', 'error', 'loading'].includes(frame.status);
   useEffect(() => {
     if (!p.tapeFrozen) setSnapshot(null);
-    else if (available && frame?.analytics && snapshot === null) setSnapshot(frame.analytics.tape);
-  }, [p.tapeFrozen, available, frame?.analytics, snapshot]);
+    else if (active && available && frame?.analytics && snapshot === null) setSnapshot(frame.analytics.tape);
+  }, [active, p.tapeFrozen, available, frame?.analytics, snapshot]);
   const tape = available ? (p.tapeFrozen ? snapshot : frame?.analytics?.tape) ?? [] : [];
   const prints = tape.filter(item => p.tapeSide === 'all' || (p.tapeSide === 'unknown' ? !['buy', 'sell'].includes(item.trade.taker_side) : item.trade.taker_side === p.tapeSide)).slice(-p.tapeRows).reverse();
   useLayoutEffect(() => {
-    if (inspected) inspector.current?.focus();
-  }, [inspected]);
+    if (active && inspected && (document.activeElement === inspected.trigger || document.activeElement === document.body)) inspector.current?.focus();
+  }, [active, inspected]);
   useLayoutEffect(() => {
+    if (!active) return;
     if (!inspected && focusedPrint.current && !focusedPrint.current.isConnected) {
       focusedPrint.current = null;
       if (document.activeElement === document.body) headerAction.current?.focus();
