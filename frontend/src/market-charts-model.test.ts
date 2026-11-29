@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CHART_LIMITS, boundedSize, chartRowViewport, footprintCenterRow, intensity, liquidityRasterRows, liquidityTileKey, plotNumber, priceCellIndex, priceRowProjector, rowAt, shiftedRange, timeAt, timeFraction, zoomedRange } from './market-charts-model.ts';
-import type { VisualGrid } from './api.ts';
+import { CHART_LIMITS, boundedSize, chartRowViewport, footprintCenterRow, intensity, liquidityRasterRows, liquidityTileKey, observedBucketClose, observedPriceAdmission, observedPriceUnavailable, plotNumber, priceCellIndex, priceRowProjector, profileQuantityMaximum, profileQuantityScale, profileQuantityTicks, rowAt, shiftedRange, timeAt, timeFraction, zoomedRange } from './market-charts-model.ts';
+import type { Frame, Instrument, VisualGrid } from './api.ts';
 
 test('large source clocks preserve visible nanosecond offsets without wall-clock conversion', () => {
   const start = '9007199254740993000000001';
@@ -204,6 +204,82 @@ function footprintGrid(footprints: VisualGrid['footprints'] = [], overrides: Par
   };
 }
 
+test('profile initial quantity fit uses the maximum rendered individual buy, sell or unknown lane', () => {
+  const profile = [
+    { price: '100', buy_base: '0.001200', sell_base: '0.002', unknown_base: '0.00340' },
+    { price: '101', buy_base: '0.00450', sell_base: '0', unknown_base: '0' },
+    { price: '999', buy_base: '999', sell_base: '999', unknown_base: '999' },
+  ];
+  const view = footprintGrid([], { profile });
+  const original = JSON.stringify(view);
+  assert.equal(profileQuantityMaximum(view), 0.0045);
+  const fit = profileQuantityScale(null, view, 'session');
+  assert.equal(fit.ceiling, 0.0045);
+  assert.equal(fit.kind, 'fit');
+  assert.equal(fit.fittedViewId, view.view_id);
+  assert.equal(JSON.stringify(view), original, 'exact native strings and query fields stay untouched');
+  assert.equal(profileQuantityMaximum(footprintGrid([], { profile: [{ price: '100', buy_base: '0', sell_base: '2', unknown_base: '7' }] })), 7);
+  assert.equal(profileQuantityMaximum(footprintGrid([], { profile: Array.from({ length: CHART_LIMITS.rows + 1 }, (_, index) => ({ price: '100', buy_base: index === CHART_LIMITS.rows ? '999' : '1', sell_base: '0', unknown_base: '0' })) })), 1);
+});
+
+test('profile fit and exact manual cap hold across data, grid and window changes until explicit refit', () => {
+  const view = footprintGrid([], { profile: [{ price: '100', buy_base: '2', sell_base: '3', unknown_base: '1' }] });
+  const fit = profileQuantityScale(null, view, 'session');
+  const incoming = { ...view, view_id: 'next', grid_id: 'next-grid', end_ns: '9000000000', price_step: '2', profile: [{ price: '100', buy_base: '50', sell_base: '40', unknown_base: '0' }] };
+  assert.strictEqual(profileQuantityScale(fit, incoming, 'session'), fit);
+  const manual = profileQuantityScale(fit, view, 'session', 0.0123456789);
+  assert.equal(manual.ceiling, 0.0123456789);
+  assert.equal(manual.kind, 'manual');
+  assert.strictEqual(profileQuantityScale(manual, incoming, 'session'), manual);
+  const refit = profileQuantityScale(manual, incoming, 'session', 'fit');
+  assert.equal(refit.ceiling, 50);
+  assert.equal(refit.fittedViewId, 'next');
+  assert.equal(profileQuantityScale(fit, view, 'session', 1e15).ceiling, 1e15, 'manual cap is not resting contrast clamping');
+});
+
+test('profile fit resets only at a new session, generation, instrument, source or clock scope', () => {
+  const view = footprintGrid([], { profile: [{ price: '100', buy_base: '5', sell_base: '0', unknown_base: '0' }] });
+  const held = profileQuantityScale(null, view, 'session', 17);
+  for (const changed of [
+    { ...view, generation: '2' }, { ...view, instrument_id: 'other' }, { ...view, clock_id: 'other' },
+    { ...view, time_axis: { ...view.time_axis, source_identity: 'other' } },
+    { ...view, time_axis: { ...view.time_axis, scope_id: 'other' } },
+  ]) assert.equal(profileQuantityScale(held, changed, 'session').ceiling, 5);
+  assert.equal(profileQuantityScale(held, view, 'other-session').ceiling, 5);
+  const empty = profileQuantityScale(null, footprintGrid(), 'session');
+  assert.equal(empty.ceiling, 1);
+  assert.equal(empty.kind, 'awaiting');
+  assert.equal(empty.fittedViewId, null);
+  assert.strictEqual(profileQuantityScale(empty, footprintGrid(), 'session'), empty);
+  const first = profileQuantityScale(empty, view, 'session');
+  assert.equal(first.ceiling, 5);
+  assert.equal(first.kind, 'fit');
+  const manualBeforeData = profileQuantityScale(empty, footprintGrid(), 'session', 17);
+  assert.strictEqual(profileQuantityScale(manualBeforeData, view, 'session'), manualBeforeData);
+  assert.equal(profileQuantityScale(held, { ...view, quantity_unit: 'other-unit' }, 'session').ceiling, 5);
+});
+
+test('profile quantity ticks use measured extents without duplicates or collisions at narrow and desktop widths', () => {
+  const measure = (label: string) => [...label].reduce((width, char) => width + (char === '1' ? 4 : 8), 0);
+  for (const ceiling of [0.0045, 123456789, 1e-15, 1e15]) {
+    for (const width of [390 - 112, 1168, 1808]) {
+      const ticks = profileQuantityTicks(ceiling, 'BTC', width, measure);
+      assert.ok(ticks.length > 1);
+      assert.equal(new Set(ticks.map(tick => tick.label)).size, ticks.length);
+      for (let index = 0; index < ticks.length; index++) {
+        const tick = ticks[index]!;
+        assert.ok(tick.left >= 0 && tick.left + measure(tick.label) <= width);
+        if (index) {
+          const previous = ticks[index - 1]!;
+          assert.ok(tick.left >= previous.left + measure(previous.label) + 10);
+        }
+      }
+    }
+  }
+  assert.ok(profileQuantityTicks(0.0045, 'BTC', 278, measure).length < 5);
+  assert.deepEqual(profileQuantityTicks(1, 'BTC', 1, measure), []);
+});
+
 function footprint(price: string, quantities: Partial<VisualGrid['footprints'][number]> = {}): VisualGrid['footprints'][number] {
   return { time_ns: '1000000000', price, buy_base: '1', sell_base: '0', unknown_base: '0', ...quantities };
 }
@@ -282,4 +358,86 @@ test('explicit footprint overview and other modes retain the complete native gri
   for (const mode of ['heatmap', 'candles', 'profile', 'cvd', 'ofi'] as const) {
     assert.deepEqual(chartRowViewport(view, mode, 1, 4, false), { first: 0, count: 32 });
   }
+});
+
+function observedGrid(): { view: VisualGrid; column: VisualGrid['columns'][number] } {
+  const view = footprintGrid();
+  view.time_axis = { ...view.time_axis, scope_id: 'admitted-scope', available_start_ns: '0', available_end_ns: view.now_ns, reasons: [] };
+  const column: VisualGrid['columns'][number] = {
+    id: 'observed', time_ns: '1000000000', end_ns: '2000000000', segment_id: 'segment',
+    asof: { session_id: 'recorded', ingest_ordinal: '4', event_index: '0', clock_id: 'clock', receive_mono_ns: '1000000000', receive_wall_ns: '1000000000', exchange_event_wall_ns: null },
+    eligible: false, reasons: ['depth_unavailable'], liquidity_hash: 'depth', cells: [], best_bid: null, best_ask: null, cvd: null, ofi: null,
+    candle: { open: '103', high: '105', low: '102', close: '104', volume: '2', eligible: true, reasons: [] },
+  };
+  view.columns = [column];
+  return { view, column };
+}
+
+test('observed close uses eligible native candles independently of depth eligibility and keeps exact text', () => {
+  const { view, column } = observedGrid();
+  assert.equal(observedPriceUnavailable(view), null);
+  assert.equal(observedBucketClose(view, column, { first: 0, count: view.rows }), '104');
+  column.eligible = true;
+  column.candle!.eligible = false;
+  column.candle!.reasons = ['trailing_partial_history'];
+  assert.equal(observedBucketClose(view, column, { first: 0, count: view.rows }), null);
+  column.candle = null;
+  assert.equal(observedBucketClose(view, column, { first: 0, count: view.rows }), null);
+});
+
+test('observed close rejects incompatible native clock and missing source scope', () => {
+  for (const field of ['clock_id', 'source_identity', 'scope_id'] as const) {
+    const { view, column } = observedGrid();
+    view.time_axis[field] = field === 'clock_id' ? 'foreign-clock' : '';
+    assert.notEqual(observedPriceUnavailable(view), null);
+    assert.equal(observedBucketClose(view, column, { first: 0, count: view.rows }), null);
+  }
+  const { view, column } = observedGrid();
+  column.asof!.clock_id = 'foreign-clock';
+  assert.equal(observedBucketClose(view, column, { first: 0, count: view.rows }), null);
+});
+
+test('observed close rejects future, unadmitted and out-of-window bucket boundaries', () => {
+  for (const bound of ['now_ns', 'end_ns', 'available_end_ns'] as const) {
+    const { view, column } = observedGrid();
+    if (bound === 'available_end_ns') view.time_axis.available_end_ns = '1999999999';
+    else view[bound] = '1999999999';
+    assert.equal(observedBucketClose(view, column, { first: 0, count: view.rows }), null, bound);
+  }
+  const { view, column } = observedGrid();
+  column.asof!.receive_mono_ns = '2000000001';
+  assert.equal(observedBucketClose(view, column, { first: 0, count: view.rows }), null);
+  column.asof!.receive_mono_ns = '1000000000';
+  view.start_ns = '1000000001';
+  assert.equal(observedBucketClose(view, column, { first: 0, count: view.rows }), null);
+});
+
+test('observed close excludes offscreen exact price rows without rounding large origins', () => {
+  const { view, column } = observedGrid();
+  view.price_min = '10000000000000000';
+  view.price_step = '0.00000001';
+  column.candle!.close = '10000000000000000.00000004';
+  assert.equal(observedBucketClose(view, column, { first: 4, count: 1 }), column.candle!.close);
+  assert.equal(observedBucketClose(view, column, { first: 5, count: 1 }), null);
+  column.candle!.close = '9999999999999999.99999999';
+  assert.equal(observedBucketClose(view, column, { first: 0, count: view.rows }), null);
+});
+
+test('observed overlay admission requires exact pinned metadata and native base units, not a matching ticker', () => {
+  const { view } = observedGrid();
+  const instrument: Instrument = {
+    instrument_id: view.instrument_id, venue: 'coinbase', api_family: 'spot', native_symbol: 'BTC-USD',
+    base: { asset_id: 'base', ticker: 'BTC', native_token_id: null }, quote: { asset_id: 'USD', ticker: 'USD', native_token_id: null },
+    settlement: null, market_type: 'spot', tick_size: '1', lot_size: '0.001', quantity_unit: 'base',
+    status: 'active', data_access: 'available', execution_access: 'unavailable', metadata_status: 'verified', metadata_version: 'pinned',
+  };
+  const frame: Pick<Frame, 'generation' | 'selection'> = { generation: view.generation, selection: { instrument_id: view.instrument_id, metadata_status: 'verified', metadata_version: 'pinned' } };
+  assert.equal(observedPriceAdmission(view, frame, instrument), null);
+  assert.notEqual(observedPriceAdmission(view, frame, undefined), null);
+  assert.notEqual(observedPriceAdmission(view, frame, { ...instrument, metadata_version: 'refreshed' }), null);
+  assert.notEqual(observedPriceAdmission(view, frame, { ...instrument, instrument_id: 'same-ticker-other-market' }), null);
+  assert.notEqual(observedPriceAdmission(view, frame, { ...instrument, base: { ...instrument.base, asset_id: 'different-base' } }), null);
+  assert.notEqual(observedPriceAdmission(view, frame, { ...instrument, quote: { ...instrument.quote, asset_id: '' } }), null);
+  assert.notEqual(observedPriceAdmission(view, { ...frame, generation: 'new-generation' }, instrument), null);
+  assert.notEqual(observedPriceAdmission({ ...view, quantity_unit: 'contracts' }, frame, instrument), null);
 });

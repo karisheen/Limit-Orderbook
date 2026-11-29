@@ -35,6 +35,42 @@ test('legacy workspaces open hourly price action without losing their existing c
   assert.deepEqual(migrated.secondary.range, range);
 });
 
+test('an unchosen native view stays absent through validation and whole-workspace writes', () => {
+  for (const raw of [null, undefined, {}, { version: 3 }, { version: 1 }, { version: 2 },
+    { version: 2, desktopView: 'price' }, { version: 2, nativeView: 'resting' },
+    { version: 2, nativeView: null }, { version: 2, nativeView: ['footprint'] }]) {
+    let preferences = validatePreferences(raw);
+    for (let write = 0; write < 3; write++) {
+      assert.equal(preferences.nativeView, undefined);
+      assert.equal('nativeView' in preferences, false);
+      const serialized = JSON.stringify(validatePreferences(preferences));
+      assert.equal('nativeView' in JSON.parse(serialized), false);
+      preferences = validatePreferences(JSON.parse(serialized));
+    }
+    assert.equal(preferences.desktopView, 'price');
+    assert.equal(preferences.version, 2);
+  }
+});
+
+test('restored native views including old auto-serialized footprint win over legacy desktop values', () => {
+  for (const nativeView of ['footprint', 'price', 'orderflow', 'book'] as const) {
+    for (const desktopView of ['price', 'orderflow'] as const) {
+      const restored = validatePreferences({ version: 2, nativeView, desktopView });
+      assert.equal(restored.nativeView, nativeView);
+      assert.equal(validatePreferences(JSON.parse(JSON.stringify(restored))).nativeView, nativeView);
+    }
+  }
+  for (const nativeView of [undefined, null, 'invalid', 'executed']) {
+    const restored = validatePreferences({ version: 1, desktopView: 'orderflow', nativeView });
+    assert.equal(restored.nativeView, 'orderflow');
+    assert.equal(validatePreferences(JSON.parse(JSON.stringify(restored))).nativeView, 'orderflow');
+  }
+  for (const preset of Object.values(GRID_PRESETS)) {
+    const explicit = validatePreferences({ ...validatePreferences(null), grid: { cells: preset.cells }, nativeView: preset.view });
+    assert.equal(explicit.nativeView, preset.view);
+  }
+});
+
 test('desktop workspace and candle intervals survive reload and saved workspace slots', () => {
   for (const desktopView of ['price', 'orderflow'] as const) {
     for (const candleInterval of ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M']) {
@@ -594,6 +630,42 @@ test('anonymous workspace migration retains pane choices and exposes bounded nam
   assert.deepEqual(restored.layouts, migrated);
 });
 
+test('legacy named layouts and slots pin their historical view independently of destination recommendations', () => {
+  for (const desktopView of ['price', 'orderflow'] as const) {
+    const expected = desktopView === 'orderflow' ? 'orderflow' : 'footprint';
+    const restored = validatePreferences({ version: 2, layouts: [{ name: 'Historical', settings: { desktopView } }] });
+    assert.equal(restored.nativeView, undefined);
+    assert.equal(restored.layouts[0]!.settings.nativeView, expected);
+    assert.equal(validatePreferences(JSON.parse(JSON.stringify(restored))).layouts[0]!.settings.nativeView, expected);
+    for (const destinationView of ['price', 'orderflow', 'book'] as const) {
+      const loaded = changeWorkspaceLayout({ ...restored, nativeView: destinationView }, { kind: 'load', name: 'Historical' });
+      assert.equal(loaded.preferences.nativeView, expected);
+    }
+    const slots = migrateWorkspaceSlots(validateWorkspaceSlots([{ version: 1, desktopView }]));
+    assert.equal(slots[0]!.settings.nativeView, expected);
+  }
+});
+
+test('saving an effective view pins only the named snapshot and never manufactures a workspace choice', () => {
+  for (const view of ['price', 'orderflow', 'footprint', 'book'] as const) {
+    const current = validatePreferences(null);
+    const saved = changeWorkspaceLayout(current, { kind: 'save', name: 'Effective', view });
+    assert.equal(saved.error, null);
+    assert.equal(saved.preferences.nativeView, undefined);
+    assert.equal(saved.preferences.layouts[0]!.settings.nativeView, view);
+    const serialized = JSON.parse(JSON.stringify(validatePreferences(saved.preferences)));
+    assert.equal('nativeView' in serialized, false);
+    const restored = validatePreferences(serialized);
+    assert.equal(restored.nativeView, undefined);
+    assert.equal(changeWorkspaceLayout(restored, { kind: 'load', name: 'Effective' }).preferences.nativeView, view);
+    const explicit = changeWorkspaceLayout({ ...current, nativeView: 'book' }, { kind: 'save', name: 'Explicit', view });
+    assert.equal(explicit.preferences.layouts[0]!.settings.nativeView, 'book');
+  }
+  const historical = changeWorkspaceLayout(validatePreferences(null), { kind: 'save', name: 'Historical' });
+  assert.equal(historical.preferences.nativeView, undefined);
+  assert.equal(historical.preferences.layouts[0]!.settings.nativeView, 'footprint');
+});
+
 test('named layouts save load rename delete without restoring market identity, cohort, source choice or replay clock', () => {
   const old = validatePreferences({ version: 2, candleInterval: '4h', grid: gridPreset('price'), priceChart: { source: 'venue_ohlcv', scale: 'log', positioning: true } });
   const saved = changeWorkspaceLayout(old, { kind: 'save', name: '  Price study  ' });
@@ -679,4 +751,38 @@ test('browser preference loading migrates legacy shell visibility and anonymous 
   const current = loadPreferences();
   assert.deepEqual(current.layouts, [], 'deleted migrated layouts never resurrect from retired storage');
   assert.deepEqual(current.grid, { cells: [] }, 'explicit empty grids never reload old shell visibility');
+});
+
+test('absent, corrupt and denied browser storage leave the native recommendation reversible in memory', (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const storage = new Map<string, string>();
+  let denied = false;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => {
+    if (denied) throw new Error('Storage denied');
+    return { getItem: (key: string) => storage.get(key) ?? null };
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  for (const raw of [undefined, '{corrupt', 'x'.repeat(131073), '{"version":99}', '{"version":2,"desktopView":"price"}']) {
+    storage.clear();
+    if (raw !== undefined) storage.set(preferenceKey, raw);
+    const loaded = loadPreferences();
+    assert.equal(loaded.nativeView, undefined);
+    storage.set(preferenceKey, JSON.stringify(validatePreferences(loaded)));
+    assert.equal(loadPreferences().nativeView, undefined);
+  }
+  storage.set(preferenceKey, '{"version":2,"nativeView":"footprint"}');
+  assert.equal(loadPreferences().nativeView, 'footprint');
+  denied = true;
+  assert.equal(loadPreferences().nativeView, undefined);
+  denied = false;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: () => { throw new Error('Read denied'); },
+  } });
+  const inMemory = loadPreferences();
+  assert.equal(inMemory.nativeView, undefined);
+  assert.equal(validatePreferences({ ...inMemory, nativeView: 'price' }).nativeView, 'price');
+  assert.equal(inMemory.nativeView, undefined);
 });

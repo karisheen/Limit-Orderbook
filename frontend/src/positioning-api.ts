@@ -10,15 +10,16 @@ interface PositioningState { identity: string; data: PositioningHistory | null; 
  * Polls observed open interest and funding on the candle cadence. `enabled` carries the price
  * chart's visibility, transport and observed-source gates. A paused replay can still be queried.
  * An unavailable candle snapshot still supplies the verified source identity for empty context.
+ * `pollEnabled` pauses requests without discarding evidence for the same identity.
  */
-export function usePositioningHistory(frame: Frame | null, interval: string, enabled: boolean, sourceIdentity: string | null) {
+export function usePositioningHistory(frame: Frame | null, interval: string, enabled: boolean, sourceIdentity: string | null, pollEnabled = true) {
   const session = frame?.session_id ?? '';
   const generation = frame?.generation ?? '';
   const instrument = frame?.selection.instrument_id ?? '';
   const identity = enabled && session && generation && instrument && sourceIdentity ? JSON.stringify([session, generation, sourceIdentity, instrument, interval]) : '';
   const [state, setState] = useState<PositioningState>({ identity: '', data: null, error: null });
   useEffect(() => {
-    if (!identity || !sourceIdentity) return;
+    if (!identity || !sourceIdentity || !pollEnabled) return;
     let timer: number | undefined;
     const controller = new AbortController();
     const refresh = async () => {
@@ -37,6 +38,6 @@ export function usePositioningHistory(frame: Frame | null, interval: string, ena
     };
     void refresh();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [identity, session, generation, sourceIdentity, instrument, interval]);
+  }, [identity, session, generation, sourceIdentity, instrument, interval, pollEnabled]);
   return state.identity === identity ? state : { identity, data: null, error: null };
 }

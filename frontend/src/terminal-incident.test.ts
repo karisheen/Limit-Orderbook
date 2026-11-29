@@ -1,13 +1,40 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { terminalDiagnosticReasons, terminalIncidents } from './terminal-incident.ts';
+import { terminalDiagnosticReasons, terminalIncidents, terminalSourceLabel } from './terminal-incident.ts';
 import type { TerminalIncidentInput } from './terminal-incident.ts';
 import type { Frame } from './api';
 
 const ready: TerminalIncidentInput = {
   terminalError: null, frameError: null, catalogError: null, storageError: null,
-  connection: 'Connected', status: 'playing', ready: true, qualityReasons: [], synthetic: false,
+  connection: 'Connected', status: 'playing', ready: true, qualityReasons: [], source: { mode: 'live', recording: false, synthetic: false },
 };
+
+const syntheticDemo = { mode: 'demo', recording: false, synthetic: true } as const;
+const syntheticReplay = { mode: 'replay', recording: true, synthetic: true } as const;
+
+test('synthetic recorded replay and memory demo have distinct authoritative source labels', () => {
+  assert.equal(terminalSourceLabel(syntheticReplay), 'Synthetic replay');
+  assert.equal(terminalSourceLabel(syntheticDemo), 'Synthetic demo');
+  assert.equal(terminalSourceLabel({ ...syntheticReplay, recording: false }), 'Synthetic replay');
+  assert.equal(terminalSourceLabel({ ...syntheticDemo, recording: true }), 'Synthetic replay');
+  assert.equal(terminalSourceLabel({ mode: 'replay', recording: true, synthetic: false }), 'Recorded');
+  assert.equal(terminalSourceLabel({ mode: 'replay', recording: false, synthetic: false }), 'Recorded');
+  assert.equal(terminalSourceLabel({ mode: 'live', recording: false, synthetic: false }), 'Live');
+  assert.equal(terminalSourceLabel({ mode: 'live', recording: false, synthetic: true }), 'Synthetic live');
+  assert.equal(terminalSourceLabel(null), 'Source unavailable');
+  assert.equal(terminalSourceLabel(undefined), 'Source unavailable');
+});
+
+test('synthetic replay incident retains demo safety and precedence without calling a recording a demo', () => {
+  for (const [source, prefix] of [[syntheticDemo, 'Synthetic demo'], [syntheticReplay, 'Synthetic replay']] as const) {
+    const incidents = terminalIncidents({ ...ready, source });
+    assert.deepEqual(incidents, [{ id: 'synthetic', severity: 'info',
+      message: `${prefix} · not live market data. Only delivered fixture observations are shown.`, recovery: 'synthetic' }]);
+    const failed = terminalIncidents({ ...ready, source, terminalError: 'offline' });
+    assert.deepEqual(failed.map(incident => incident.id), ['terminal', 'synthetic']);
+    assert.equal(failed[1].message, incidents[0].message);
+  }
+});
 
 const liveDiagnostics: Pick<Frame, 'health' | 'source' | 'book'> = {
   health: { ready: true, reasons: [] },
@@ -64,7 +91,7 @@ test('provider diagnostics never remove the same raw reason from selected health
 test('one primary incident has deterministic precedence without discarding concurrent causes', () => {
   const incidents = terminalIncidents({ ...ready, terminalError: 'socket failed', frameError: 'native failed',
     catalogError: 'catalog failed', storageError: 'quota denied', connection: 'Disconnected',
-    status: 'seeking', synthetic: true, qualityReasons: ['analytical_queue_overflow'] });
+    status: 'seeking', source: syntheticDemo, qualityReasons: ['analytical_queue_overflow'] });
   assert.deepEqual(incidents.map(item => item.id), ['overflow', 'terminal', 'frame', 'transport', 'seeking', 'catalog', 'storage', 'synthetic']);
   assert.equal(incidents[0].recovery, 'diagnostics');
   assert.equal(incidents.find(item => item.id === 'frame')?.message, 'native failed');
@@ -72,8 +99,8 @@ test('one primary incident has deterministic precedence without discarding concu
 });
 
 test('recovery reveals remaining incident rather than retaining a stale error', () => {
-  assert.equal(terminalIncidents({ ...ready, terminalError: 'offline', synthetic: true })[0].id, 'terminal');
-  assert.equal(terminalIncidents({ ...ready, synthetic: true })[0].id, 'synthetic');
+  assert.equal(terminalIncidents({ ...ready, terminalError: 'offline', source: syntheticDemo })[0].id, 'terminal');
+  assert.equal(terminalIncidents({ ...ready, source: syntheticDemo })[0].id, 'synthetic');
   assert.deepEqual(terminalIncidents(ready), []);
 });
 

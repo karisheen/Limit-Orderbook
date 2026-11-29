@@ -22,13 +22,15 @@ import { useNativeTerminal } from "../../integration/NativeContext";
 import { TaskRail } from "../../navigation/TaskRail";
 import { FunctionDirectory } from "../../navigation/FunctionDirectory";
 import { DESTINATIONS } from "../../navigation/commands";
-import type { ChartView, ControlRequest, Destination, ShellCommand } from "../../navigation/commands";
+import type { ChartView, PresentationView, ControlRequest, Destination, ShellCommand } from "../../navigation/commands";
+import { PlacedSurface } from "../../integration/PlacedSurface";
+import { PrecisionProvider, PrecisionControls } from "../../integration/AnalyticalPrecision";
 import "../../navigation/workstation.css";
 
 export default function Terminal() {
   return (
     <MarketSessionProvider>
-      <SessionTerminal />
+      <PrecisionProvider><SessionTerminal /></PrecisionProvider>
     </MarketSessionProvider>
   );
 }
@@ -37,7 +39,13 @@ function SessionTerminal() {
   useMarketData();
 
   const theme = useUIStore((s) => s.theme);
-  const { preferences } = useNativeTerminal();
+  const { preferences, updatePreferences, terminal, instrument } = useNativeTerminal();
+  const displayStatus = useSessionStore(state => state.displayStatus);
+  const confirmedSinglePrimary = !!instrument
+    && terminal.frame?.selection.instrument_id === instrument.instrument_id
+    && displayStatus.primaryInstrumentId === instrument.instrument_id
+    && displayStatus.instrumentIds.length === 1
+    && displayStatus.instrumentIds[0] === instrument.instrument_id;
   const [selection, setSelection] = useState<{
     destination: Destination;
     command: ShellCommand | null;
@@ -50,13 +58,37 @@ function SessionTerminal() {
   const [inspectorHost, setInspectorHost] = useState<HTMLElement | null>(null);
   const [pageHost, setPageHost] = useState<HTMLElement | null>(null);
   const [request, setRequest] = useState<ControlRequest | null>(null);
-  const [viewRequest, setViewRequest] = useState<{ view: ChartView } | null>(null);
-  const acknowledgeViewRequest = useCallback((handled: { view: ChartView }) => {
+  const [viewRequest, setViewRequest] = useState<{ view: PresentationView } | null>(null);
+  const [presentationOverride, setPresentationOverride] = useState<PresentationView | null>(null);
+  const presentationView = presentationOverride ?? preferences.nativeView ?? (destination === "microstructure" ? "resting" : "price");
+  const effectiveView: ChartView = presentationView === "resting" || presentationView === "executed" || presentationView === "native-footprint" ? "orderflow" : presentationView;
+  const [sideChoice, setSideChoice] = useState<"display" | "native" | null>(null);
+  const automaticNativeSides = confirmedSinglePrimary && (preferences.nativeView === undefined
+    || presentationView === "resting" || presentationView === "executed" || presentationView === "native-footprint");
+  const nativeSides = (sideChoice ?? (automaticNativeSides ? "native" : "display")) === "native";
+  const [chartHost, setChartHost] = useState<HTMLElement | null>(null);
+  const [bookHost, setBookHost] = useState<HTMLElement | null>(null);
+  const [tapeHost, setTapeHost] = useState<HTMLElement | null>(null);
+  const selectPresentation = useCallback((view: PresentationView) => {
+    const nativeView = view === "resting" || view === "executed" || view === "native-footprint" ? "orderflow" : view;
+    setPresentationOverride(view === nativeView ? null : view);
+    updatePreferences({ nativeView, ...(nativeView === "price" || nativeView === "orderflow" ? { desktopView: nativeView } : {}) });
+  }, [updatePreferences]);
+  const layoutApplied = useCallback(() => setPresentationOverride(null), []);
+  const acknowledgeViewRequest = useCallback((handled: { view: PresentationView }) => {
     // Clear only this dispatch: a newer command must survive an older acknowledgement.
     setViewRequest(current => current === handled ? null : current);
   }, []);
   const main = useRef<HTMLElement>(null);
   const chartAvailable = preferences.grid.cells.some(cell => cell.id === "chart");
+  const nativeInspection = chartAvailable && effectiveView === "book";
+  const sidePanelsAvailable = preferences.grid.cells.some(cell => cell.id === "orderBook" || cell.id === "timeSales");
+  const placedSides = nativeSides && preferences.rightOpen && !nativeInspection && sidePanelsAvailable;
+  const sideEvidence = placedSides ? "native" : "display";
+  const sideEvidenceNotice = nativeInspection ? "Side panels are suppressed while native book & tape owns the chart."
+    : !sidePanelsAvailable ? "Add Book or Tape in Edit layout to show side evidence."
+    : !preferences.rightOpen ? "Native side evidence is unavailable while the saved right pane setting is closed. Showing display evidence."
+    : "Native book and tape show the selected primary only, never the aggregate display cohort. Display evidence retains the selected cohort's book and tape controls.";
 
   const navigate = useCallback((next: Destination) => {
     setRequest(null);
@@ -90,7 +122,7 @@ function SessionTerminal() {
   }, [selection]);
 
   useEffect(() => {
-    void useUIStore.persist.rehydrate();
+    void useUIStore.persist?.rehydrate();
   }, []);
 
   useLayoutEffect(() => {
@@ -108,7 +140,13 @@ function SessionTerminal() {
       <header className="command-header native-surface">
         <span className="command-brand">Limit Orderbook</span>
         <FunctionDirectory onCommand={onCommand} chartAvailable={chartAvailable} />
-        <div className="command-layout-host" ref={setLayoutHost} hidden={!analytical} />
+        <div className="analytical-layout-row" hidden={!analytical}>
+          <div className="command-layout-host" ref={setLayoutHost} />
+          <div className="analytical-presentation-controls">
+            <PrecisionControls />
+            <label className="analytical-side-choice"><span>Side evidence</span><select aria-label="Side evidence" title={sideEvidenceNotice} disabled={nativeInspection || !sidePanelsAvailable} value={sideEvidence} onChange={event => setSideChoice(event.target.value as "display" | "native")}><option value="display">Display book &amp; tape</option><option value="native" aria-label="Native book & tape · selected primary only" disabled={!preferences.rightOpen}>Native primary only{!preferences.rightOpen ? " · unavailable" : ""}</option></select></label>
+          </div>
+        </div>
         <div className="command-inspector-host" ref={setInspectorHost} hidden={!analytical} />
         <DisplayControls request={request} />
       </header>
@@ -121,18 +159,25 @@ function SessionTerminal() {
           </div>
           <main ref={main} className="task-stage" aria-label={destinationLabel} tabIndex={-1}>
             <div className="analytic-workspace" hidden={!analytical}>
-              <GridWorkspace toolbarHost={layoutHost} request={request} renderPanel={id => {
+              <GridWorkspace toolbarHost={layoutHost} request={request} effectiveView={effectiveView} onLayoutApplied={layoutApplied} renderPanel={id => {
                 switch (id) {
-                  case "chart": return <NativeChartArea footprint={<FootprintChart active={analytical} />} active={analytical} viewRequest={viewRequest} onViewRequestHandled={acknowledgeViewRequest} />;
-                  case "orderBook": return <OrderBookPanel />;
+                  case "chart": return <div className="analytical-chart-slot native-stage-slot" ref={setChartHost} />;
+                  case "orderBook": return placedSides ? <div className="analytical-side-slot native-evidence-slot native-surface" ref={setBookHost} /> : <OrderBookPanel />;
                   case "obi": return <OBIPanel />;
-                  case "timeSales": return <TimeAndSales />;
+                  case "timeSales": return placedSides ? <div className="analytical-side-slot native-evidence-slot native-surface" ref={setTapeHost} /> : <TimeAndSales />;
                   case "cvd": return <CVDPanel />;
                   case "volumeZ": return <VolumeZScorePanel />;
                   case "volatility": return <VolatilityPanel />;
                   case "depthOfMarket": return <DepthOfMarket />;
                 }
               }} />
+              <PlacedSurface target={chartHost}>
+                <NativeChartArea footprint={<FootprintChart active={analytical && chartAvailable && presentationView === "footprint"} onOpenNativeFootprint={() => selectPresentation("native-footprint")} />}
+                  active={analytical} chartVisible={chartAvailable && chartHost !== null} presentationView={presentationView} onPresentationViewChange={selectPresentation}
+                  sideEvidence={sideEvidence}
+                  bookTarget={placedSides ? bookHost : null} tapeTarget={placedSides ? tapeHost : null}
+                  viewRequest={viewRequest} onViewRequestHandled={acknowledgeViewRequest} />
+              </PlacedSurface>
             </div>
             <div className="task-page-host native-surface" ref={setPageHost} hidden={destination !== "capture" && destination !== "system"} />
             <NativeTools destination={destination} actionHost={inspectorHost} />

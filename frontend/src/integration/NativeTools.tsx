@@ -25,12 +25,12 @@ export function NativeTools({ destination, actionHost }: { destination: Destinat
   const [selectedTabs, setSelectedTabs] = useState<Record<WorkflowDestination, WorkflowTab>>({
     market: 'costs', microstructure: 'analytics', simulation: 'paper', research: 'research',
   });
-  const [microOpen, setMicroOpen] = useState(true);
+  const [microOpen, setMicroOpen] = useState<boolean | null>(null);
   const inspectorButton = useRef<HTMLButtonElement>(null);
   const tabButtons = useRef<Partial<Record<WorkflowTab, HTMLButtonElement | null>>>({});
   const analytical = destination === 'market' || destination === 'microstructure';
   const fullPage = destination === 'simulation' || destination === 'research';
-  const drawerOpen = destination === 'microstructure' ? microOpen : p.bottomOpen;
+  const drawerOpen = destination === 'microstructure' ? microOpen ?? (p.nativeView !== undefined || p.bottomOpen) : p.bottomOpen;
   const visible = fullPage || (analytical && drawerOpen);
   const bottomTab = analytical || fullPage ? selectedTabs[destination as WorkflowDestination] : null;
   const tabs = destination === 'simulation' ? simulationTabs : destination === 'research' ? researchTabs : workflowTabs;

@@ -255,7 +255,23 @@ test('directory keyboard navigation, IME, no results and focus containment canno
   await input.press('Enter');
   await expect(directory(page)).toBeHidden();
   await expect(page.getByRole('main', { name: 'Microstructure', exact: true })).toBeFocused();
+  await expect(chartTabs(page).getByRole('tab', { name: 'Resting', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(workflowTabs(page)).toBeHidden();
+  await expect(page.getByRole('tabpanel', { name: 'Core analytics', exact: true })).toBeHidden();
+  await page.getByRole('button', { name: 'Workflow inspector', exact: true }).click();
   await actualPanel(page, 'Microstructure');
+  const core = page.getByRole('tabpanel', { name: 'Core analytics', exact: true });
+  await core.getByRole('combobox', { name: 'Depth band', exact: true }).selectOption('25');
+  await expect(core.getByRole('combobox', { name: 'Depth band', exact: true })).toHaveValue('25');
+  await expect(core.getByRole('columnheader', { name: 'Metric', exact: true })).toBeVisible();
+  await core.getByRole('tab', { name: 'profile', exact: true }).click();
+  await expect(core.getByText('Executed volume, not resting liquidity. Unknown aggressors remain separate. Availability and window evidence are in the profile metric.', { exact: true })).toBeVisible();
+  await core.getByRole('tab', { name: 'metrics', exact: true }).click();
+  await expect(core.getByRole('columnheader', { name: 'Quality / provenance', exact: true })).toBeVisible();
+  // Resume the directory shortcut from its original non-editable destination,
+  // not from a table control that correctly owns its own keyboard interaction.
+  await page.getByRole('main', { name: 'Microstructure', exact: true }).focus();
+  await expect(page.getByRole('main', { name: 'Microstructure', exact: true })).toBeFocused();
 
   await page.keyboard.press('Meta+k');
   await expect(input).toBeFocused();
@@ -400,7 +416,7 @@ test('expanded rail and chart divider change real geometry without replacing nat
   const priceTab = chartTabs(page).getByRole('tab', { name: 'Price action', exact: true });
   const footprintTab = chartTabs(page).getByRole('tab', { name: 'Footprint', exact: true });
   const presentationBounds = () => Promise.all([bounds(header), bounds(chartTabs(page)), bounds(priceTab)]);
-  await expect(footprintTab).toHaveAttribute('aria-selected', 'true');
+  await expect(priceTab).toHaveAttribute('aria-selected', 'true');
   const normalPresentation = await presentationBounds();
   const layoutToolbar = page.getByRole('navigation', { name: 'Workspace layout', exact: true });
   const preset = layoutToolbar.getByRole('combobox', { name: 'Layout preset', exact: true });
@@ -435,7 +451,7 @@ test('expanded rail and chart divider change real geometry without replacing nat
   await expect(savedSummary).toBeFocused();
   await sameOwner(page, frame, writes);
 
-  // Return to the original balanced Footprint layout and desktop dimensions
+  // Select the balanced preset's Footprint view and desktop dimensions
   // before exercising the existing keyboard and pointer seam geometry.
   await footprintTab.click();
   await expect(footprintTab).toHaveAttribute('aria-selected', 'true');
@@ -574,8 +590,16 @@ test('390px tasks, directory, watchlist and explicit replay transport remain rea
   for (const name of destinations) {
     await reachable(rail(page).getByRole('button', { name, exact: true }));
     await task(page, name);
-    await actualPanel(page, name);
     await expect(page.getByRole('main', { name, exact: true })).toBeFocused();
+    if (name === 'Microstructure') {
+      await expect(chartTabs(page).getByRole('tab', { name: 'Resting', exact: true })).toHaveAttribute('aria-selected', 'true');
+      await expect(workflowTabs(page)).toBeHidden();
+      await expect(page.getByRole('tabpanel', { name: 'Core analytics', exact: true })).toBeHidden();
+      const inspector = page.getByRole('button', { name: 'Workflow inspector', exact: true });
+      await reachable(inspector);
+      await inspector.click();
+    }
+    await actualPanel(page, name);
     await reachable(page.getByTestId('replay-step'));
     await watchlist(page);
     await reachable(page.getByRole('searchbox', { name: 'Search instruments', exact: true }));

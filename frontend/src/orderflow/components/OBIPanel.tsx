@@ -24,6 +24,7 @@ function obiTone(value: number): "buy" | "sell" | "muted" {
 export default function OBIPanel() {
   const history = useSessionStore((s) => s.obiHistory);
   const current = useSessionStore((s) => s.currentOBI);
+  const book = useSessionStore((s) => s.aggregatedBook);
   const hoverRef = useRef<{ points: OBISnapshot[]; slot: number }>({ points: [], slot: 0 });
 
   const smoothed = useMemo(() => {
@@ -36,11 +37,13 @@ export default function OBIPanel() {
   }, [history]);
   const smooth = smoothed[smoothed.length - 1] ?? 0;
   const last = history[history.length - 1];
+  const available = !!last && !!book && book.bids.length > 0 && book.asks.length > 0 && last.timestamp === book.timestamp && last.bidVolume + last.askVolume > 0;
 
   const draw = useCallback(
     (ctx: CanvasRenderingContext2D, W: number, H: number, p: Palette) => {
       ctx.fillStyle = p.bgPanel;
       ctx.fillRect(0, 0, W, H);
+      hoverRef.current = { points: [], slot: 0 };
       const points = history.slice(-Math.max(10, Math.floor(W / 2)));
       const ema = smoothed.slice(-points.length);
       const slot = W / Math.max(points.length - 1, 1);
@@ -67,7 +70,7 @@ export default function OBIPanel() {
       if (points.length < 2) return;
       points.forEach((snap, i) => {
         const y = yOf(snap.value);
-        ctx.fillStyle = withAlpha(snap.value >= 0 ? p.buy : p.sell, 0.45);
+        ctx.fillStyle = withAlpha(snap.value > 0 ? p.buy : snap.value < 0 ? p.sell : p.neutral, 0.45);
         ctx.fillRect(i * slot - Math.max(1, slot) / 2, Math.min(y, y0), Math.max(1, slot), Math.abs(y - y0));
       });
       ctx.beginPath();
@@ -88,22 +91,23 @@ export default function OBIPanel() {
   return (
     <Panel
       title="Book Imbalance" icon={<Icon.Gauge />}
-      subtitle="OBI · common depth band"
-      value={<span className={`tone-${tone}`}>{current >= 0 ? "+" : ""}{current.toFixed(2)}</span>}
+      subtitle="OBI · depth ratio, not event OFI"
+      value={<span className={`tone-${available ? tone : "muted"}`}>{available ? `${current > 0 ? "+" : ""}${current.toFixed(2)}` : "—"}</span>}
       className="obi-panel"
     >
-      <div className="obi-gauge" aria-label={`OBI ${current.toFixed(2)}`}>
+      <div className="obi-gauge" aria-label={available ? `OBI ${current.toFixed(2)}, dimensionless` : "OBI unavailable: no eligible two-sided book"}>
         <div className="obi-track">
           <span className="obi-mid" />
-          <span className={`obi-marker tone-bg-${tone}`} style={{ left: `${bidShare * 100}%` }} />
-          <span className="obi-ema" style={{ left: `${((smooth + 1) / 2) * 100}%` }} title="Smoothed (EMA)" />
+          {available && <span className={`obi-marker tone-bg-${tone}`} style={{ left: `${bidShare * 100}%` }} />}
+          {last && <span className="obi-ema" style={{ left: `${((smooth + 1) / 2) * 100}%` }} title="Historical EMA α=0.15; not event OFI" />}
         </div>
         <div className="obi-legend">
           <span className="tone-sell">Ask heavy</span>
-          <span>EMA {smooth >= 0 ? "+" : ""}{smooth.toFixed(2)}</span>
-          {last && <span>{formatCompact(last.bidVolume)} / {formatCompact(last.askVolume)}</span>}
+          <span>{last ? `EMA ${smooth > 0 ? "+" : ""}${smooth.toFixed(2)}` : "Warming"}</span>
+          {last && <span>Bid {formatCompact(last.bidVolume)} / Ask {formatCompact(last.askVolume)} base</span>}
           <span className="tone-buy">Bid heavy</span>
         </div>
+        <details className="legend-hint"><summary>Common depth · EMA α=0.15{available ? "" : " · unavailable"}</summary>Display common depth band · ≤100 levels/side · retained snapshots{available ? "" : " · current book unavailable; history retained"}</details>
       </div>
       <div
         ref={containerRef}
@@ -112,15 +116,15 @@ export default function OBIPanel() {
           const rect = containerRef.current!.getBoundingClientRect();
           const { points, slot } = hoverRef.current;
           const snap = points[Math.round((e.clientX - rect.left) / (slot || 1))];
-          if (!snap) return hideTooltip();
+          if (!snap || containerRef.current?.hasAttribute("data-canvas-failed")) return hideTooltip();
           showTooltip(
-            `OBI ${snap.value >= 0 ? "+" : ""}${snap.value.toFixed(3)}`,
+            `Display OBI ${snap.value > 0 ? "+" : ""}${snap.value.toFixed(3)} · dimensionless`,
             [
               `Time: ${formatClock(snap.timestamp)}`,
-              `Bid depth: ${formatCompact(snap.bidVolume, 2)}`,
-              `Ask depth: ${formatCompact(snap.askVolume, 2)}`,
+              `Bid depth: ${formatCompact(snap.bidVolume, 2)} base`,
+              `Ask depth: ${formatCompact(snap.askVolume, 2)} base`,
               "",
-              "What this means: +1 means all resting size in the band is on the bid, −1 means all on the ask. The white line is a smoothed reading.",
+              "Common-depth resting imbalance, not native event OFI. +1 is all bid, −1 all ask, 0 balanced. The light trace is EMA α=0.15; missing current depth is not zero.",
             ].join("\n"),
             e
           );

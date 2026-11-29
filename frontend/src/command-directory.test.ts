@@ -16,15 +16,33 @@ test('empty search offers the complete safe catalog in stable category order', (
   assert.deepEqual([...new Set(all.map(entry => entry.category))], ['Destination', 'Chart view', 'Control', 'Grid preset', 'Help']);
 });
 
-test('only four established chart views are offered, and only when a chart exists', () => {
+test('established views and native presentation requests are offered only when a chart exists', () => {
   assert.deepEqual(matchDirectory('', true).filter(entry => entry.action.kind === 'view').map(entry => entry.action), [
     { kind: 'view', view: 'footprint' }, { kind: 'view', view: 'price' },
     { kind: 'view', view: 'orderflow' }, { kind: 'view', view: 'book' },
+    { kind: 'view', view: 'resting' }, { kind: 'view', view: 'executed' },
+    { kind: 'view', view: 'native-footprint' },
   ]);
   assert.equal(matchDirectory('', false).some(entry => entry.action.kind === 'view'), false);
   assert.deepEqual(ids('footprint', false), []);
   assert.deepEqual(ids('candlestick', false), []);
   assert.deepEqual(matchDirectory('', false), matchDirectory('', true).filter(entry => entry.action.kind !== 'view'));
+});
+
+test('native presentation aliases remain safe one-shot view requests, not operational or overlay commands', () => {
+  for (const [query, view] of [
+    ['resting overlay', 'resting'], ['executed inspection', 'executed'], ['native aggregates', 'native-footprint'],
+  ] as const) {
+    assert.deepEqual(matchDirectory(query, true).map(entry => entry.action), [{ kind: 'view', view }]);
+    assert.deepEqual(matchDirectory(query, false), []);
+  }
+  assert.deepEqual(ids('studies'), ['view-resting', 'view-executed', 'view-native-footprint']);
+  assert.deepEqual(ids('inspection'), ['view-executed', 'view-native-footprint']);
+  assert.deepEqual(ids('overlay'), ['view-resting']);
+  assert.deepEqual(ids('flow'), ['view-orderflow', 'view-resting', 'view-executed', 'view-native-footprint', 'preset-balanced']);
+  for (const query of ['enable overlay', 'toggle studies', 'retry flow', 'resting buy', 'executed sell']) {
+    assert.deepEqual(matchDirectory(query, true), [], query);
+  }
 });
 
 test('destination and control aliases match case-insensitive whole-word prefixes', () => {

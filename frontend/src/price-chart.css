@@ -27,6 +27,11 @@
 .price-chart button[aria-pressed=true] { background: var(--bg-active); border-color: var(--control-edge); color: var(--text-primary); }
 .price-chart :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .price-chart button:disabled { opacity: .45; cursor: default; }
+/* Same row height on every viewport; only narrow strips expose scroll buttons.
+   Keep them outside the scrollport so focus-driven scrolling cannot hide either edge. */
+.price-chart__strip { display: flex; flex-shrink: 0; min-width: 0; }
+.price-chart__strip > :is(.price-chart__toolbar, .price-chart__legend, .price-chart__positioning) { flex: 1; min-width: 0; }
+.price-chart .price-chart__scroll { display: none; }
 .price-chart__toolbar { display: flex; align-items: center; flex-wrap: nowrap; gap: 3px 8px; min-height: 28px; padding: 1px 6px; border-bottom: 1px solid var(--border); background: var(--bg-surface); font-size: 12px; flex-shrink: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
 .price-chart__toolbar > * { flex-shrink: 0; white-space: nowrap; }
 .price-chart__identity { overflow-wrap: anywhere; font-weight: 600; }
@@ -47,6 +52,15 @@
 .price-chart small { color: var(--text-secondary); font-size: 12px; }
 .price-chart__bar-state { margin-left: auto; padding: 2px 6px; border-radius: 3px; background: var(--bg-panel-alt); color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .price-chart__bar-state.is-active { color: var(--text-primary); }
+.price-chart__inspection { color: var(--text-primary); font-family: var(--font-ui); font-weight: 600; }
+.price-chart__quote { color: var(--text-secondary); font-size: 11px; }
+.price-chart__legend--up .price-chart__value dd { color: var(--buy); }
+.price-chart__legend--down .price-chart__value dd { color: var(--sell); }
+.price-chart__value--close dd { font-weight: 700; }
+.price-chart__legend .price-chart__volume dd { color: var(--neutral); }
+.price-chart__positioning .price-chart__interest dd { color: var(--oi); }
+.price-chart__positioning .price-chart__funding dd { color: var(--funding); }
+.price-chart__selected-evidence { border-left: 2px solid var(--border); padding-left: 8px; font-family: var(--font-mono); }
 .price-chart__positioning { box-sizing: border-box; height: 30px; min-height: 30px; flex-shrink: 0; align-items: center; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; white-space: nowrap; padding: 2px 8px; font: 12px/18px var(--font-mono); font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--border-muted); }
 .price-chart__plot-frame { position: relative; flex: 1 0 260px; min-width: 0; min-height: 260px; background: var(--bg-chart); }
 .price-chart__plot { position: absolute; inset: 0; min-width: 0; overflow: hidden; touch-action: none; }
@@ -74,14 +88,25 @@
 .price-chart__table-scroll caption { text-align: left; padding: 5px 0; }
 .price-chart__table-scroll th, .price-chart__table-scroll td { border-bottom: 1px solid var(--border); padding: 4px 8px; text-align: right; white-space: nowrap; font-weight: normal; }
 .price-chart__table-scroll thead th { position: sticky; top: 0; background: var(--bg-panel-alt); color: var(--text-primary); }
+/* One transient disclosure; its options do not add a persistent control row. */
+.analytical-precision { position: relative; flex-shrink: 0; font: 12px var(--font-ui); color: var(--text-secondary); }
+.analytical-precision > summary { cursor: pointer; min-height: 26px; display: flex; align-items: center; padding: 2px 6px; box-sizing: border-box; border: 1px solid var(--control-edge); border-radius: var(--radius-sm, 4px); }
+.analytical-precision[open] > summary { background: var(--bg-active); color: var(--text-primary); }
+.analytical-precision__options { position: absolute; right: 0; top: 100%; z-index: 30; display: grid; gap: 8px; min-width: 230px; padding: 10px; background: var(--bg-panel); border: 1px solid var(--border); white-space: normal; }
+.analytical-precision__options label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.analytical-precision__options select { min-height: 26px; color: var(--text-primary); background: var(--bg-panel-alt); border: 1px solid var(--control-edge); font: inherit; }
+.analytical-precision__options small { font-size: 11px; line-height: 1.4; }
+.analytical-precision :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 /* Short desktop tiles reserve one control row and one exact-value row below the plot.
    Readouts never collapse; the chart and footer remain reachable in the panel scroller. */
 @media (min-width: 966px) and (max-height: 900px) {
   .price-chart__toolbar { scroll-padding-inline: 6px; }
   .price-chart__plot-frame { flex: 1 0 120px; min-height: 120px; }
-  .price-chart:has(> .price-chart__positioning) .price-chart__plot-frame { flex-basis: 260px; min-height: 260px; }
+  .price-chart:has(.price-chart__positioning) .price-chart__plot-frame { flex-basis: 260px; min-height: 260px; }
 }
 @media (max-width: 700px) {
+  .price-chart .price-chart__scroll { display: block; flex: 0 0 auto; align-self: stretch; min-height: 28px; padding: 1px 4px; border-radius: 0; font-size: 10px; color: var(--text-primary); background: var(--bg-surface); }
+  .price-chart__strip > :is(.price-chart__toolbar, .price-chart__legend, .price-chart__positioning) { overscroll-behavior-x: contain; scroll-padding-inline: 6px; }
   .price-chart__toolbar { gap: 3px 6px; }
   .price-chart__legend { gap: 4px 8px; }
   .price-chart__bar-state { margin-left: 0; }

@@ -1,0 +1,145 @@
+/* Placement wrappers own geometry only; native pane identities and controls stay intact. */
+.placed-surface-anchor { display: contents; }
+.placed-surface-anchor:empty { display: none; }
+.placed-surface.native-surface,
+.native-stage-slot,
+.native-evidence-slot {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.placed-surface.native-surface > .native-chart-area { flex: 1; min-height: 0; }
+.placed-surface [hidden],
+.native-evidence-slot[hidden],
+.native-stage-slot[hidden],
+.placed-surface[hidden] { display: none !important; }
+.placed-surface.native-surface:has(> [hidden]):not(:has(> :not([hidden]))) { display: none; }
+.native-evidence-slot > .placed-surface { overflow: hidden; }
+.native-book-tape > .placed-surface-anchor:has(> .placed-surface > .dom-pane:not([hidden])) {
+  display: flex;
+  flex: 0 1 calc(var(--tape-split, 58%) - 4px);
+  min-height: 0;
+  min-width: 0;
+}
+.native-book-tape > .placed-surface-anchor:has(> .placed-surface > .tape-pane:not([hidden])) {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+}
+.placed-surface.native-surface > :is(.dom-pane, .tape-pane),
+.placed-surface.native-surface :is(.dom-pane > .depth-ladder, .tape-pane > .tape-panel) {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.placed-surface.native-surface :is(.depth-ladder, .tape-panel) {
+  border-radius: 0;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+}
+.placed-surface.native-surface :is(.depth-ladder, .tape-panel) > .panel-heading {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 28px;
+  gap: 3px;
+  padding: 3px 5px;
+}
+.placed-surface.native-surface .panel-heading h2 { margin: 0 auto 0 0; font-size: 12px; }
+.placed-surface.native-surface :is(.dom-header-actions, .pane-actions) { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+.placed-surface.native-surface :is(.depth-ladder, .tape-panel) .panel-heading button,
+.placed-surface.native-surface .tape-settings > summary { padding: 2px 4px; min-height: 24px; font-size: 11px; }
+.placed-surface.native-surface .dom-toolbar { min-height: 28px; gap: 3px 6px; padding: 2px 5px; }
+.placed-surface.native-surface .dom-group { min-width: 96px; }
+.placed-surface.native-surface .dom-group select { min-height: 24px; max-width: 112px; }
+.placed-surface.native-surface .dom-status { font-size: 11px; }
+.placed-surface.native-surface .dom-touch-strip {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 4px 5px 2px;
+  font-size: 12px;
+  background: var(--bg-panel-alt);
+}
+.placed-surface.native-surface .dom-touch-strip > span { overflow-wrap: anywhere; min-width: 0; }
+.placed-surface.native-surface .dom-touch-strip .number { white-space: normal; }
+.placed-surface.native-surface .dom-touch-unit { color: var(--text-secondary); font-size: 11px; }
+.placed-surface.native-surface .dom-native-spread { flex: none; padding: 2px 5px 4px; color: var(--text-secondary); background: var(--bg-panel-alt); border-bottom: 1px solid var(--border); font-size: 11px; overflow-wrap: anywhere; }
+.placed-surface.native-surface .dom-native-spread .number { white-space: normal; }
+.placed-surface.native-surface :is(.ladder-scroll, .tape-scroll) {
+  flex: 1 1 0;
+  min-height: 48px;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
+}
+.placed-surface.native-surface :is(.dom-pane, .tape-pane) { overflow: auto; overscroll-behavior: contain; }
+.placed-surface.native-surface .depth-ladder .ladder { width: 100%; table-layout: auto; }
+.placed-surface.native-surface .depth-ladder .ladder :is(th, td) { padding: 2px 5px; height: 22px; }
+.placed-surface.native-surface .depth-ladder .ladder th { width: auto; overflow: visible; text-overflow: clip; }
+.placed-surface.native-surface .dom-aligned .number { overflow: visible; text-overflow: clip; flex-shrink: 0; }
+.placed-surface.native-surface .depth-ladder .ladder :is(.bid, .ask) { color: var(--text-primary); }
+.placed-surface.native-surface .depth-ladder .ladder .bid > td:first-child { color: var(--buy); }
+.placed-surface.native-surface .depth-ladder .ladder .ask > td:first-child { color: var(--sell); }
+.placed-surface.native-surface .dom-touch-strip > .bid { color: var(--buy); }
+.placed-surface.native-surface .dom-touch-strip > .ask { color: var(--sell); }
+.placed-surface.native-surface .depth-ladder .ladder .dom-best { background: var(--bg-panel-alt); }
+.placed-surface.native-surface .depth-ladder .bid .dom-depth-bar { background: color-mix(in srgb, var(--buy) 14%, transparent); }
+.placed-surface.native-surface .depth-ladder .ask .dom-depth-bar { background: color-mix(in srgb, var(--sell) 14%, transparent); }
+.placed-surface.native-surface .depth-ladder .dom-diagnostic tr[data-side] td,
+.placed-surface.native-surface .depth-ladder .dom-diagnostic tr[data-side] td:first-child { color: var(--text-secondary); }
+.placed-surface.native-surface .depth-ladder .ladder .dom-spread td { height: 6px; padding: 0; border-block: 1px solid var(--border); }
+.placed-surface.native-surface .tape-panel { position: relative; }
+.placed-surface.native-surface .tape-counts { flex: none; display: flex; flex-wrap: wrap; gap: 1px 8px; margin: 0; padding: 2px 5px; color: var(--text-secondary); font-size: 10px; border-bottom: 1px solid var(--border); }
+.placed-surface.native-surface .tape-latest { display: flex; flex: none; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; padding: 3px 5px; font-size: 11px; background: var(--bg-panel-alt); border-bottom: 1px solid var(--border); }
+.placed-surface.native-surface .tape-latest .number { white-space: normal; overflow-wrap: anywhere; }
+.placed-surface.native-surface .tape-scroll table { width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+.placed-surface.native-surface .tape-scroll :is(td, th) { padding: 3px 5px; white-space: nowrap; }
+.placed-surface.native-surface :is(.ladder-scroll, .tape-scroll) thead th { position: sticky; top: 0; z-index: 1; background: var(--bg-panel-alt); }
+.placed-surface.native-surface .tape-scroll td:not(:last-child) { font-family: var(--font-mono); }
+.placed-surface.native-surface :is(.tape-price, .tape-time) { min-height: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; }
+.placed-surface.native-surface .tape-time { text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 3px; }
+.placed-surface.native-surface .tape-origin { display: inline; margin-left: 4px; font-size: 10px; }
+.placed-surface.native-surface .tape-settings { position: relative; flex-shrink: 0; }
+.placed-surface.native-surface .tape-settings > summary { cursor: pointer; }
+.placed-surface.native-surface :is(.tape-toolbar, .dom-settings-panel) {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: auto;
+  z-index: 40;
+  box-sizing: border-box;
+  max-width: calc(100dvw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  visibility: hidden;
+  padding: 6px;
+  background: var(--bg-panel-alt);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  box-shadow: 0 6px 16px var(--shadow);
+}
+.placed-surface.native-surface .tape-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11px; }
+.placed-surface.native-surface .tape-toolbar label { display: inline-flex; align-items: center; gap: 3px; }
+.placed-surface.native-surface .tape-toolbar select { min-height: 24px; max-width: 76px; font-size: 11px; }
+.placed-surface.native-surface .tape-inspector { position: absolute; inset: 30px 0 0; z-index: 12; overflow: auto; padding: 8px; background: var(--bg-panel-alt); border-top: 1px solid var(--border); }
+.placed-surface.native-surface .tape-inspector-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.placed-surface.native-surface .freshness { flex: none; padding: 2px 5px; gap: 2px 4px; font-size: 10px; }
+.placed-surface.native-surface .evidence pre { overflow: auto; max-height: 45vh; }
+.placed-surface.native-surface :is(button, summary, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.native-chart-workspace[data-maximized]:not([data-maximized=""]) .native-book-tape > .placed-surface-anchor { flex: 1; }
+@media (max-width: 965px) {
+  .native-book-tape > .placed-surface-anchor:has(> .placed-surface > :is(.dom-pane, .tape-pane):not([hidden])) { flex: 1; }
+  .native-stage-slot .native-chart-content,
+  .native-stage-slot .native-chart-workspace { min-height: 0; }
+}

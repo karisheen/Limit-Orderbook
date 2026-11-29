@@ -112,6 +112,7 @@ export function createEmptyCandle(
     low: Infinity,
     close: 0,
     volume: 0,
+    unknownVolume: 0,
     delta: 0,
     cumulativeDelta: 0,
     levels: new Map(),
@@ -147,6 +148,7 @@ export function applyTradeToCandle(
       price: roundedPrice,
       bidVolume: 0,
       askVolume: 0,
+      unknownVolume: 0,
       totalVolume: 0,
       delta: 0,
       tradeCount: 0,
@@ -169,6 +171,8 @@ export function applyTradeToCandle(
   } else if (trade.side === "sell") {
     level.bidVolume += trade.quantity;
     level.sellTrades += 1;
+  } else if (trade.side === "unknown") {
+    level.unknownVolume += trade.quantity;
   }
 
   level.totalVolume += trade.quantity;
@@ -194,6 +198,8 @@ export function applyTradeToCandle(
     candle.delta += trade.quantity;
   } else if (trade.side === "sell") {
     candle.delta -= trade.quantity;
+  } else if (trade.side === "unknown") {
+    candle.unknownVolume += trade.quantity;
   }
 
   if (level.totalVolume > candle.maxVolumeAtLevel) {
@@ -367,13 +373,14 @@ export function computeVolumeProfile(
   candles: FootprintCandle[],
   valueAreaPct = 0.7
 ) {
-  const map = new Map<number, { bid: number; ask: number; total: number; trades: number }>();
+  const map = new Map<number, { bid: number; ask: number; unknown: number; total: number; trades: number }>();
 
   for (const candle of candles) {
     for (const [price, level] of candle.levels) {
-      const existing = map.get(price) ?? { bid: 0, ask: 0, total: 0, trades: 0 };
+      const existing = map.get(price) ?? { bid: 0, ask: 0, unknown: 0, total: 0, trades: 0 };
       existing.bid += level.bidVolume;
       existing.ask += level.askVolume;
+      existing.unknown += level.unknownVolume;
       existing.total += level.totalVolume;
       existing.trades += level.tradeCount;
       map.set(price, existing);
@@ -430,6 +437,7 @@ export function computeVolumeProfile(
       totalVolume: tv,
       bidVolume: d.bid,
       askVolume: d.ask,
+      unknownVolume: d.unknown,
       delta: d.ask - d.bid,
       tradeCount: d.trades,
       isPOC: price === pocPrice,
@@ -440,6 +448,7 @@ export function computeVolumeProfile(
 
   const buyVolume = levels.reduce((s, l) => s + l.askVolume, 0);
   const sellVolume = levels.reduce((s, l) => s + l.bidVolume, 0);
+  const unknownVolume = levels.reduce((s, l) => s + l.unknownVolume, 0);
 
   return {
     levels,
@@ -449,6 +458,7 @@ export function computeVolumeProfile(
     totalVolume: totalVol,
     buyVolume,
     sellVolume,
+    unknownVolume,
     delta: buyVolume - sellVolume,
   };
 }

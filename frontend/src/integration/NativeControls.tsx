@@ -4,7 +4,7 @@ import type { ControlRequest, Destination } from '../navigation/commands';
 import '../navigation/session.css';
 import { label, milliseconds, venueLabel } from '../format';
 import { searchPickerGroups } from '../picker-search';
-import { terminalDiagnosticReasons, terminalIncidents } from '../terminal-incident';
+import { terminalDiagnosticReasons, terminalIncidents, terminalSourceLabel } from '../terminal-incident';
 import { Details, Empty, Panel, Reasons, Value } from '../WorkflowUI';
 import { ReplayControls } from './NativeWidgets';
 import { NativeRecording } from './NativeRecording';
@@ -23,6 +23,10 @@ export function NativeControls({ destination, navigate, pageHost, request }: {
   const { terminal, preferences: p, updatePreferences: update, instrument: selected, instruments, connected, usable,
     selectInstrument: selectContextInstrument, selectSource: changeSource, workspace } = useNativeTerminal();
   const { catalog, frame } = terminal;
+  const sourceLabel = terminalSourceLabel(frame?.source);
+  const sourceTitle = frame ? `${frame.source.label} · ${frame.source.id}` : undefined;
+  const syntheticOptions = sourceLabel === 'Synthetic demo' ? 'Demo options' : `${sourceLabel} options`;
+  const syntheticPlayLabel = `Play ${sourceLabel.toLowerCase()}`;
   const { storageError } = workspace;
   const capabilityNotice = metadataNotice(frame, instruments);
   const evidence = nativeReadinessEvidence(frame);
@@ -134,7 +138,7 @@ export function NativeControls({ destination, navigate, pageHost, request }: {
   const { selectedReasons: qualityReasons, providerReasons } = terminalDiagnosticReasons(frame);
   const incidents = terminalIncidents({ terminalError: terminal.error, frameError: frame?.error ?? null,
     catalogError: terminal.catalogError, storageError, connection: terminal.connection, status: frame?.status ?? null,
-    ready: frame?.health.ready ?? false, qualityReasons, synthetic: frame?.source.synthetic ?? false });
+    ready: frame?.health.ready ?? false, qualityReasons, source: frame?.source ?? null });
   const incident = incidents[0];
   const incidentHint = incident?.recovery === 'wait'
     ? incident.id === 'catalog' ? 'Retrying automatically · current session retained' : 'Reconstruction in progress'
@@ -171,13 +175,13 @@ export function NativeControls({ destination, navigate, pageHost, request }: {
       </Panel></div>
       </div></details>
     </div>
-    <div className="source-banner"><strong>{frame?.source.synthetic ? 'SYNTHETIC DEMO' : frame?.source.recording ? 'RECORDED' : frame?.source.mode.toUpperCase() ?? 'CONNECTING'}</strong><span className={`source-readiness ${evidence.bookObserved && frame?.health.ready && usable ? 'positive' : 'warning'}`} title={`Selected native book only; not trade-stream readiness or execution support. ${qualityReasons.join('; ')}`}>{!usable ? 'Book unavailable' : !evidence.bookObserved ? 'Book unobserved' : !frame?.health.ready ? 'Book observed · degraded' : frame.book?.quality.coverage.full_depth ? 'Book observed' : 'Book observed · bounded'}</span><span className="source-state">{label(frame?.status ?? 'loading')}</span>
-      {incident && <details className="session-incident"><summary className={incident.severity} title={incident.message}><span role={incident.severity === 'error' ? 'alert' : 'status'}>{incident.id === 'synthetic' ? 'Demo options' : `${label(incident.severity)} · ${incident.message}`}</span></summary><div className={`terminal-incident session-popover ${incident.severity}`} role={incident.severity === 'error' ? 'alert' : 'status'} data-testid="terminal-incident" data-incident={incident.id}>
+    <div className="source-banner"><strong title={sourceTitle}>{frame ? sourceLabel.toUpperCase() : 'CONNECTING'}</strong><span className={`source-readiness ${evidence.bookObserved && frame?.health.ready && usable ? 'positive' : 'warning'}`} title={`Selected native book only; not trade-stream readiness or execution support. ${qualityReasons.join('; ')}`}>{!usable ? 'Book unavailable' : !evidence.bookObserved ? 'Book unobserved' : !frame?.health.ready ? 'Book observed · degraded' : frame.book?.quality.coverage.full_depth ? 'Book observed' : 'Book observed · bounded'}</span><span className="source-state">{label(frame?.status ?? 'loading')}</span>
+      {incident && <details className="session-incident"><summary className={incident.severity} title={incident.message}><span role={incident.severity === 'error' ? 'alert' : 'status'}>{incident.id === 'synthetic' ? syntheticOptions : `${label(incident.severity)} · ${incident.message}`}</span></summary><div className={`terminal-incident session-popover ${incident.severity}`} role={incident.severity === 'error' ? 'alert' : 'status'} data-testid="terminal-incident" data-incident={incident.id}>
         <span className="incident-message"><span>{incident.message}</span>{incidentHint && <span className="muted"> · {incidentHint}</span>}</span>
         {incident.recovery === 'reconnect' && <button onClick={terminal.reconnect}>Reconnect</button>}
         {incident.recovery === 'source' && <button onClick={() => openDetails(sourceInspector.current)}>Inspect source</button>}
         {incident.recovery === 'synthetic' && <>
-          <button aria-label="Play synthetic demo" title="Play synthetic demo" disabled={terminal.busy || !connected || frame?.status !== 'paused'} onClick={() => void terminal.replay('play')}>Play demo</button>
+          <button aria-label={syntheticPlayLabel} title={syntheticPlayLabel} disabled={terminal.busy || !connected || frame?.status !== 'paused'} onClick={() => void terminal.replay('play')}>{sourceLabel === 'Synthetic demo' ? 'Play demo' : syntheticPlayLabel}</button>
           {liveSource ? <button aria-label="Switch to public live data" title="Switch to public live data" disabled={terminal.busy} onClick={() => changeSource(liveSource)}>Public live data</button>
             : <button aria-label="Inspect live availability" title="Inspect live availability" onClick={() => openDetails(sourceInspector.current)}>Live availability</button>}
         </>}
@@ -213,8 +217,8 @@ export function NativeControls({ destination, navigate, pageHost, request }: {
     <section className="native-task-page native-capture-page native-surface" hidden={destination !== 'capture'} aria-label="Capture & Replay">
       <header className="native-task-heading"><h1>Capture &amp; Replay</h1><p>Durable native recording and explicit playback of a delivered prefix.</p></header>
       <div className="capture-session-context">
-        <strong>{frame?.source.label ?? 'Source unavailable'}</strong>
-        <span>{frame?.source.synthetic ? 'Synthetic demo' : frame?.source.recording ? 'Recorded source' : frame?.source.mode ?? 'Connecting'} · {label(frame?.status ?? 'loading')} · Transport: {terminal.connection}</span>
+        <strong title={sourceTitle}>{frame ? abbreviateCaptureLabel(frame.source.label) : 'Source unavailable'}</strong>
+        <span>{sourceLabel} · {label(frame?.status ?? 'loading')} · Transport: {terminal.connection}</span>
         <span className="number">{frame?.replay ? `Delivery ${frame.replay.cursor.delivery_index} / ${frame.replay.total_deliveries} · ${frame.replay.speed}×` : frame?.source.mode === 'live' ? 'Live source · replay unavailable' : 'Replay state unavailable'}</span>
         <p className="caption">{frame?.replay ? 'Play, Pause, Step, Reset, Speed and exact Delivery seek are in the shared Replay controls below. Opening this task does not move the cursor.' : 'The shared Replay controls below are unavailable without a replay source. Select a ready recording to enable playback.'}</p>
       </div>

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page, Request, Response } from '@playwright/test';
 import type { Catalog, Costs, Frame, GroupedLadder, ProposalRisk, VisualGrid } from '../src/api';
-import { plotArea } from '../src/market-charts-model';
+import { plotArea, priceRowProjector } from '../src/market-charts-model';
 
 // These scenarios use the actual server's explicitly synthetic demo and replay
 // controls. Transport fault tests delay/block requests, never substitute frames
@@ -612,10 +612,10 @@ test('unified chart navigation and grid sizing are keyboard accessible without r
   const tabs = page.getByRole('tablist', { name: 'Chart workspace', exact: true });
   const liquidity = tabs.getByRole('tab', { name: 'Liquidity & flow', exact: true });
   await liquidity.press('Home');
-  await expect(tabs.getByRole('tab', { name: 'Footprint', exact: true })).toBeFocused();
-  await expect(page.locator('#native-footprint')).toBeVisible();
+  await expect(tabs.getByRole('tab', { name: 'Price action', exact: true })).toBeFocused();
+  await expect(page.getByTestId('price-chart')).toBeVisible();
   await expect(primary(page)).toBeHidden();
-  await tabs.getByRole('tab', { name: 'Footprint', exact: true }).press('End');
+  await tabs.getByRole('tab', { name: 'Price action', exact: true }).press('End');
   const book = tabs.getByRole('tab', { name: 'Native book & tape', exact: true });
   await expect(book).toBeFocused();
   await expect(book).toHaveAttribute('aria-selected', 'true');
@@ -950,6 +950,99 @@ test('compact charts pin quality while overlays preserve plot geometry and footp
   const exactRow = secondary(page).locator('.m4-chart-readout table').first().getByRole('row')
     .filter({ has: page.getByRole('rowheader', { name: footprint!.price, exact: true }) });
   await expect(exactRow.locator('td')).toHaveText([footprint!.sell_base, footprint!.buy_base, footprint!.unknown_base]);
+  await secondary(page).getByRole('button', { name: 'Close Chart Inspector', exact: true }).click();
+  if (await secondary(page).getByTestId('view-freeze').getAttribute('aria-pressed') !== 'true') await secondary(page).getByTestId('view-freeze').click();
+  await openChartSettings(page, secondary(page));
+  // The original .05 grid can legitimately crop both native quotes. Use the
+  // public aggregation control before requiring quote ink, retaining raw quotes.
+  const regroupedResponse = nextResponse(page, 'visualization', request => request.price_step === '1', 32);
+  await secondary(page).getByLabel('Price aggregation', { exact: true }).selectOption('1');
+  const overlayGrid = await body<VisualGrid>(regroupedResponse);
+  expect(overlayGrid.price_step).toBe('1');
+  expect(overlayGrid.view_id).not.toBe(detailed.view_id);
+  await expect(chart).toHaveAttribute('data-painted-view-id', overlayGrid.view_id);
+  await expect(chart).toHaveAttribute('data-drawn-view-id', overlayGrid.view_id);
+  const overlayFirst = Number(await chart.getAttribute('data-drawn-row-first'));
+  const overlayCount = Number(await chart.getAttribute('data-drawn-row-count'));
+  const quoteRow = priceRowProjector(overlayGrid.price_min, overlayGrid.price_step);
+  const visibleQuoteColumn = overlayGrid.columns.find(column => column.eligible
+    && BigInt(column.time_ns) < BigInt(overlayGrid.end_ns) && BigInt(column.end_ns) > BigInt(overlayGrid.start_ns)
+    && column.best_bid !== null && column.best_ask !== null
+    && quoteRow(column.best_bid) > overlayFirst && quoteRow(column.best_bid) < overlayFirst + overlayCount
+    && quoteRow(column.best_ask) > overlayFirst && quoteRow(column.best_ask) < overlayFirst + overlayCount);
+  expect(visibleQuoteColumn, 'Both exact eligible native quotes must be inside the drawn crop before requiring visible quote ink').toBeDefined();
+  const overlayBounds = await secondary(page).locator('.m4-chart-plot').boundingBox();
+  const overlayArea = plotArea(overlayBounds!.width, overlayBounds!.height);
+  const overlayFootprint = overlayGrid.footprints.find(cell => {
+    const row = overlayGrid.prices.indexOf(cell.price);
+    return row >= overlayFirst && row < overlayFirst + overlayCount
+      && BigInt(cell.time_ns) >= BigInt(overlayGrid.start_ns) && BigInt(cell.time_ns) < BigInt(overlayGrid.end_ns)
+      && overlayGrid.columns.some(column => column.time_ns === cell.time_ns);
+  });
+  expect(overlayFootprint, 'Regrouped native footprint must retain a visible quantity label/mark').toBeDefined();
+  const overlay = secondary(page).locator('.m4-chart-overlay');
+  const overlayPixels = async () => overlay.evaluate(canvas => {
+    if (!(canvas instanceof HTMLCanvasElement)) throw new Error('Missing native overlay canvas');
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Missing native overlay context');
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let occupied = 0;
+    for (let index = 3; index < pixels.length; index += 4) if (pixels[index] !== 0) occupied++;
+    return occupied;
+  });
+  await secondary(page).getByLabel('Trades', { exact: true }).uncheck();
+  await secondary(page).getByLabel('Quotes', { exact: true }).uncheck();
+  await expect(chart).toHaveAttribute('data-overlay-points', '0');
+  await expect.poll(overlayPixels).toBe(0);
+  await secondary(page).getByLabel('Quotes', { exact: true }).check();
+  await expect.poll(overlayPixels).toBeGreaterThan(0);
+  await expect(chart).toHaveAttribute('data-overlay-points', '0');
+  await secondary(page).getByLabel('Quotes', { exact: true }).uncheck();
+  await secondary(page).getByLabel('Trades', { exact: true }).check();
+  await expect.poll(async () => Number(await chart.getAttribute('data-overlay-points'))).toBeGreaterThan(0);
+  await expect.poll(overlayPixels).toBeGreaterThan(0);
+  await expect.poll(async () => Number(await chart.getAttribute('data-footprint-protected-labels'))).toBeGreaterThan(0);
+  const protectedPixels = await overlay.evaluate((canvas, { grid, cell, first, count, plot, cssWidth }) => {
+    if (!(canvas instanceof HTMLCanvasElement)) throw new Error('Missing native overlay canvas');
+    const context = canvas.getContext('2d');
+    const base = canvas.parentElement?.querySelector<HTMLCanvasElement>('.m4-chart-base')?.getContext('2d');
+    if (!context || !base) throw new Error('Missing native footprint contexts');
+    const x = (time: string) => plot.x + Number(BigInt(time) - BigInt(grid.start_ns)) / Number(BigInt(grid.end_ns) - BigInt(grid.start_ns)) * plot.width;
+    const bucketWidth = Number(BigInt(grid.bucket_ns)) / Number(BigInt(grid.end_ns) - BigInt(grid.start_ns)) * plot.width;
+    const cells = grid.footprints.slice(-12000).filter(item => {
+      const row = grid.prices.indexOf(item.price);
+      return row >= first && row < first + count && x(item.time_ns) < plot.x + plot.width && x(item.time_ns) + bucketWidth > plot.x;
+    });
+    const lanes = cells.some(item => Number(item.unknown_base) !== 0) ? 3 : 2;
+    const left = Math.max(plot.x, x(cell.time_ns));
+    const width = Math.min(plot.x + plot.width, x(cell.time_ns) + bucketWidth) - left;
+    const rowHeight = plot.height / count;
+    const detailedLane = (width - 18) / lanes;
+    const compact = rowHeight < 18 || detailedLane < 34;
+    const laneWidth = compact ? width / lanes : detailedLane;
+    const labelWidth = base.measureText(cell.sell_base).width;
+    const centerY = plot.y + plot.height - (grid.prices.indexOf(cell.price) - first + 0.5) * rowHeight;
+    const fits = !compact && labelWidth <= laneWidth - 6;
+    const right = left + 10 + laneWidth - 4;
+    const markWidth = Math.min(4, Math.max(0, laneWidth - 2));
+    const startX = fits ? right - labelWidth : left + (compact ? 0 : 10) + laneWidth / 2 - markWidth / 2;
+    const sampleWidth = fits ? labelWidth : markWidth;
+    const ratio = canvas.width / cssWidth;
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let samples = 0, occupied = 0;
+    const py = Math.floor(centerY * ratio);
+    for (let px = Math.ceil(startX * ratio); px < Math.floor((startX + sampleWidth) * ratio); px++) {
+      samples++;
+      if (pixels[(py * canvas.width + px) * 4 + 3] !== 0) occupied++;
+    }
+    return { samples, occupied };
+  }, { grid: overlayGrid, cell: overlayFootprint!, first: overlayFirst, count: overlayCount, plot: overlayArea, cssWidth: overlayBounds!.width });
+  expect(protectedPixels.samples).toBeGreaterThan(0);
+  expect(protectedPixels.occupied).toBe(0);
+  await secondary(page).getByLabel('Quotes', { exact: true }).check();
+  await secondary(page).getByRole('button', { name: 'Close Order flow settings', exact: true }).click();
+  await expect(secondary(page).getByTestId('footprint-density')).toContainText('overlay strokes masked at labels');
+  expect((await secondary(page).locator('.m4-chart-plot').boundingBox())!.height).toBe(enlarged!.height);
 });
 
 for (const width of [320, 390]) {

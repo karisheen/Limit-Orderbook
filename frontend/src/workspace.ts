@@ -4,6 +4,7 @@ import type { Catalog, Mode, VisualGrid } from './api';
 import type { ChartTimeZone } from './chart-time';
 import { gridPreset, migrateShellGrid, validateGrid } from './grid/layout';
 import type { GridLayout } from './grid/layout';
+import type { ChartView } from './navigation/commands';
 
 export type ChartMode = 'heatmap' | 'candles' | 'footprint' | 'profile' | 'cvd' | 'ofi';
 export type ChartSettings = Pick<WorkspacePreferences, 'mode' | 'contrast' | 'showTrades' | 'showQuotes' | 'footprintOverview' | 'timeZone' | 'priceStep' | 'bucket' | 'rangeSeconds' | 'range' | 'follow' | 'followSpanNs' | 'paused' | 'priceOffset'>;
@@ -51,7 +52,7 @@ const defaults: WorkspacePreferences = {
   version: 2, source: null, sourceExplicit: false, instrument: '', preset: 'balanced', leftWidth: 222, rightWidth: 360, rightWidthMode: 'auto', bottomHeight: 248,
   priceChart: { source: 'auto', scale: 'linear', autoScale: true, rightOffset: 5, positioning: false },
   grid: gridPreset('balanced'), layouts: [],
-  desktopView: 'price', candleInterval: '1h', nativeView: 'footprint',
+  desktopView: 'price', candleInterval: '1h',
   leftOpen: false, rightOpen: true, bottomOpen: false, mode: 'heatmap', contrast: 1,
   showTrades: true, showQuotes: true, footprintOverview: false, timeZone: 'UTC', priceStep: '', bucket: '1000000000', rangeSeconds: 180,
   range: null, follow: true, followSpanNs: null, paused: false, domFrozen: false, domRows: 15, priceOffset: 0,
@@ -264,7 +265,8 @@ export function layoutName(value: unknown): string | null {
 }
 export function layoutSettings(p: WorkspacePreferences): LayoutSettings {
   return {
-    grid: validateGrid(p.grid), nativeView: p.nativeView, desktopView: p.desktopView, candleInterval: p.candleInterval,
+    // Named snapshots pin the historical fallback, not a destination recommendation.
+    grid: validateGrid(p.grid), nativeView: p.nativeView ?? (p.desktopView === 'orderflow' ? 'orderflow' : 'footprint'), desktopView: p.desktopView, candleInterval: p.candleInterval,
     priceChart: { ...p.priceChart }, preset: p.preset, leftWidth: p.leftWidth, rightWidth: p.rightWidth,
     rightWidthMode: p.rightWidthMode, bottomHeight: p.bottomHeight, leftOpen: p.leftOpen, rightOpen: p.rightOpen, bottomOpen: p.bottomOpen,
     mode: p.mode, contrast: p.contrast, showTrades: p.showTrades, showQuotes: p.showQuotes, footprintOverview: p.footprintOverview,
@@ -286,7 +288,7 @@ export function migrateWorkspaceSlots(slots: readonly (WorkspacePreferences | nu
     ...saved, grid: migrateShellGrid(undefined, saved.rightWidth, saved.bottomHeight),
   }) }] : []);
 }
-export type LayoutCommand = { kind: 'save'; name: string } | { kind: 'load' | 'delete'; name: string } | { kind: 'rename'; name: string; nextName: string };
+export type LayoutCommand = { kind: 'save'; name: string; view?: ChartView } | { kind: 'load' | 'delete'; name: string } | { kind: 'rename'; name: string; nextName: string };
 export function changeWorkspaceLayout(current: WorkspacePreferences, command: LayoutCommand): { preferences: WorkspacePreferences; error: string | null } {
   const name = layoutName(command.kind === 'rename' ? command.nextName : command.name);
   if (!name) return { preferences: current, error: `Use a layout name of 1–${MAX_LAYOUT_NAME} characters without control characters.` };
@@ -298,7 +300,7 @@ export function changeWorkspaceLayout(current: WorkspacePreferences, command: La
   if (duplicate >= 0 && (command.kind === 'save' || duplicate !== index)) return { preferences: current, error: 'A layout with that name already exists. Choose a different name.' };
   if (command.kind === 'save' && current.layouts.length >= MAX_LAYOUTS) return { preferences: current, error: `At most ${MAX_LAYOUTS} layouts can be saved. Delete one first.` };
   const layouts = command.kind === 'rename' ? current.layouts.map((item, i) => i === index ? { ...item, name } : item)
-    : [...current.layouts, { name, settings: layoutSettings(current) }];
+    : [...current.layouts, { name, settings: layoutSettings({ ...current, nativeView: current.nativeView ?? (command.kind === 'save' ? command.view : undefined) }) }];
   return { preferences: { ...current, layouts }, error: null };
 }
 export interface WorkspaceState {

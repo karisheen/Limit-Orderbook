@@ -1,7 +1,7 @@
 import type { VisualGrid } from './api';
 import { chartTimeTicks } from './chart-time';
 import type { ChartTimeZone } from './chart-time';
-import { CHART_LIMITS, boundedSize, intensity, liquidityRasterRows, liquidityTileKey, plotArea, plotNumber, priceCellIndex, priceRowProjector, saturation, timeAt, timeFraction } from './market-charts-model';
+import { CHART_LIMITS, boundedSize, intensity, liquidityRasterRows, liquidityTileKey, observedBucketClose, plotArea, plotNumber, priceCellIndex, priceRowProjector, profileQuantityTicks, saturation, timeFraction } from './market-charts-model';
 import type { ChartCursor, ChartMode, ChartRowViewport, PlotArea } from './market-charts-model';
 import { THEMES, type Theme } from './orderflow/lib/theme';
 
@@ -9,8 +9,8 @@ type Column = VisualGrid['columns'][number];
 type Surface = { canvas: HTMLCanvasElement; context: CanvasRenderingContext2D };
 type LiquidityTile = { canvas: HTMLCanvasElement; raster?: { top: number; unknown: [boolean, boolean][] } };
 type FootprintBucket = { left: number; laneWidth: number; compact: boolean };
-export type RenderReport = { duration: number; tiles: number; allocated: number; dirty: number; trades: number; omittedTrades: number; omittedCells: number; pixelWidth: number; pixelHeight: number; compactFootprint: boolean; compactLiquidity: boolean };
-export type RenderOptions = { mode: ChartMode; contrast: number; showTrades: boolean; showQuotes: boolean; timeZone: ChartTimeZone; rowViewport: ChartRowViewport; quoteUnit?: string };
+export type RenderReport = { duration: number; tiles: number; allocated: number; dirty: number; trades: number; omittedTrades: number; omittedCells: number; pixelWidth: number; pixelHeight: number; compactFootprint: boolean; compactLiquidity: boolean; footprintProtectedLabels: number };
+export type RenderOptions = { mode: ChartMode; contrast: number; profileQuantityCeiling?: number; showTrades: boolean; showQuotes: boolean; timeZone: ChartTimeZone; rowViewport: ChartRowViewport; quoteUnit?: string; observedPriceOverlay?: boolean; observedPriceAdmissionReason?: string | null };
 
 const FOOTPRINT_LANES = [
   [0, 'sell_base', 'sell', 'SELL'],
@@ -195,6 +195,7 @@ export class MarketRenderer {
     const compactLiquidity = options.mode === 'heatmap' && area.height * this.size.ratio < count;
     let footprintBuckets: Map<string, FootprintBucket> | undefined;
     let footprintLanes = 2;
+    const footprintMasks: [number, number, number, number][] = [];
     if (options.mode === 'heatmap') {
       const current = new Map(columns.map(column => [column.id, liquidityTileKey(view, column, options.contrast)]));
       const reset = geometry !== this.geometry || [...this.drawn.keys()].some(id => !current.has(id));
@@ -317,11 +318,10 @@ export class MarketRenderer {
         }
         ctx.stroke();
         for (const column of columns) {
-          const left = x(column.time_ns);
-          bucketAt(column.time_ns);
+          const bucket = bucketAt(column.time_ns);
           const candle = column.candle;
-          if (candle?.eligible) {
-            const middle = left + 5;
+          if (candle?.eligible && !bucket.compact) {
+            const middle = bucket.left - 5;
             ctx.strokeStyle = ctx.fillStyle = priceRow(candle.close) >= priceRow(candle.open) ? this.colors.buy : this.colors.sell;
             ctx.beginPath(); ctx.moveTo(middle, y(candle.high)); ctx.lineTo(middle, y(candle.low)); ctx.stroke();
             ctx.fillRect(middle - 2, Math.min(y(candle.open), y(candle.close)), 4, Math.max(1, Math.abs(y(candle.close) - y(candle.open))));
@@ -340,25 +340,35 @@ export class MarketRenderer {
             ctx.globalAlpha = plotNumber(value) === 0 ? 0 : 0.08 + strength * 0.3;
             ctx.fillRect(left + side * laneWidth, top + 1, Math.max(0, laneWidth - Math.min(1, laneWidth / 2)), Math.max(1, rowHeight - 2));
             ctx.globalAlpha = 1;
-            const fits = !compact && ctx.measureText(value).width <= laneWidth - 6;
+            const textWidth = ctx.measureText(value).width;
+            const fits = !compact && textWidth <= laneWidth - 6;
             ctx.fillStyle = plotNumber(value) === 0 ? this.colors.text : laneColor;
             if (fits) {
-              ctx.fillText(value, left + (side + 1) * laneWidth - 4, top + rowHeight / 2);
+              const right = left + (side + 1) * laneWidth - 4;
+              ctx.fillText(value, right, top + rowHeight / 2);
+              if (options.showQuotes || options.showTrades) footprintMasks.push([right - textWidth - 2, top + rowHeight / 2 - 7, textWidth + 4, 14]);
             } else {
               compactFootprint = true;
               // A short mark denotes an exact quantity that cannot fit, including zero.
               const markWidth = Math.min(4, Math.max(0, laneWidth - 2));
               ctx.fillRect(left + (side + 0.5) * laneWidth - markWidth / 2, top + rowHeight / 2, markWidth, Math.min(1, rowHeight / 2));
+              if (markWidth > 0 && (options.showQuotes || options.showTrades)) footprintMasks.push([left + (side + 0.5) * laneWidth - markWidth / 2 - 1, top + rowHeight / 2 - 1, markWidth + 2, Math.min(1, rowHeight / 2) + 2]);
             }
           }
         }
         ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
       } else if (options.mode === 'profile') {
         const rowHeight = area.height / count;
+        const ceiling = options.profileQuantityCeiling ?? 1;
         for (const cell of view.profile.slice(0, CHART_LIMITS.rows)) {
           [cell.buy_base, cell.sell_base, cell.unknown_base].forEach((value, side) => {
             ctx.fillStyle = [this.colors.buy, this.colors.sell, this.colors.unknown][side] ?? this.colors.unknown;
-            ctx.fillRect(area.x, y(cell.price) - rowHeight + side * rowHeight / 3, (intensity(value, options.contrast) ?? 0) * area.width, Math.max(1, rowHeight / 3 - 0.5));
+            const amount = plotNumber(value) ?? 0;
+            ctx.fillRect(area.x, y(cell.price) - rowHeight + side * rowHeight / 3, Math.max(0, Math.min(1, amount / ceiling)) * area.width, Math.max(1, rowHeight / 3 - 0.5));
+            if (amount >= ceiling) {
+              ctx.fillStyle = this.colors.warning;
+              ctx.fillRect(area.x + area.width - 2, y(cell.price) - rowHeight + side * rowHeight / 3, 2, Math.max(1, rowHeight / 3 - 0.5));
+            }
           });
         }
       } else {
@@ -371,6 +381,9 @@ export class MarketRenderer {
     this.geometry = geometry;
     this.axes(view, options, x, area);
     const trades = this.overlays(view, options, columns, x, y, area);
+    // Keep quote/print geometry and user toggles unchanged. Expose the opaque base
+    // beneath each exact label/compact mark, so overlay strokes cannot cross digits.
+    for (const [left, top, width, height] of footprintMasks) this.overlay.context.clearRect(left, top, width, height);
     if (footprintBuckets) {
       ctx.font = `11px ${this.font}`; ctx.textAlign = 'center';
       for (const { left, laneWidth, compact } of footprintBuckets.values()) {
@@ -385,7 +398,7 @@ export class MarketRenderer {
       }
       ctx.textAlign = 'left';
     }
-    return { duration: performance.now() - started, tiles: this.tiles.size, allocated: this.allocated, dirty, trades, omittedTrades: Math.max(0, view.trades.length - CHART_LIMITS.trades), omittedCells: options.mode === 'footprint' ? Math.max(0, view.footprints.length - CHART_LIMITS.footprints) : 0, pixelWidth: this.size.pixelWidth, pixelHeight: this.size.pixelHeight, compactFootprint, compactLiquidity };
+    return { duration: performance.now() - started, tiles: this.tiles.size, allocated: this.allocated, dirty, trades, omittedTrades: Math.max(0, view.trades.length - CHART_LIMITS.trades), omittedCells: options.mode === 'footprint' ? Math.max(0, view.footprints.length - CHART_LIMITS.footprints) : 0, pixelWidth: this.size.pixelWidth, pixelHeight: this.size.pixelHeight, compactFootprint, compactLiquidity, footprintProtectedLabels: footprintMasks.length };
   }
 
   private missing(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, background = true) {
@@ -422,7 +435,7 @@ export class MarketRenderer {
   }
 
   private axes(view: VisualGrid, options: RenderOptions, x: (time: string) => number, area: PlotArea) {
-    const { mode, contrast, timeZone, rowViewport: { first, count }, quoteUnit } = options;
+    const { mode, timeZone, rowViewport: { first, count }, quoteUnit } = options;
     const ctx = this.base.context;
     ctx.fillStyle = this.colors.background;
     ctx.fillRect(area.x + area.width, 0, this.width - area.x - area.width, this.height);
@@ -442,10 +455,14 @@ export class MarketRenderer {
     }
     if (mode === 'profile') {
       ctx.font = `11px ${this.font}`;
-      for (let index = 0; index <= 4; index++) {
-        const time = timeAt(index / 4, view.start_ns, view.end_ns);
-        ctx.textAlign = index === 4 ? 'right' : 'left';
-        ctx.fillText(`${(saturation(contrast) * index / 4).toPrecision(3)} ${view.quantity_unit}`, x(time), area.y + area.height + 17);
+      ctx.textAlign = 'left';
+      const ticks = options.profileQuantityCeiling === undefined ? [] : profileQuantityTicks(options.profileQuantityCeiling, view.quantity_unit, area.width, label => {
+        const metrics = ctx.measureText(label);
+        return Math.max(metrics.width, Math.abs(metrics.actualBoundingBoxLeft) + Math.abs(metrics.actualBoundingBoxRight));
+      });
+      for (const tick of ticks) {
+        ctx.fillText(tick.label, area.x + tick.left + Math.max(0, ctx.measureText(tick.label).actualBoundingBoxLeft), area.y + area.height + 17);
+        ctx.fillRect(area.x + tick.fraction * area.width, area.y + area.height, 1, 3);
       }
     } else {
       ctx.textAlign = 'center';
@@ -467,6 +484,16 @@ export class MarketRenderer {
     ctx.clearRect(0, 0, this.width, this.height);
     if (options.mode === 'cvd' || options.mode === 'ofi' || options.mode === 'profile') return 0;
     ctx.save(); ctx.beginPath(); ctx.rect(area.x, area.y, area.width, area.height); ctx.clip();
+    if (options.mode === 'heatmap' && options.observedPriceOverlay && options.observedPriceAdmissionReason === null) {
+      ctx.fillStyle = this.colors.metric;
+      for (const column of columns) {
+        const close = observedBucketClose(view, column, options.rowViewport);
+        if (close === null) continue;
+        const px = (x(column.time_ns) + x(column.end_ns)) / 2;
+        // Independent native bucket closes: gaps/withheld buckets never become a line.
+        ctx.beginPath(); ctx.arc(px, y(close), 2.5, 0, Math.PI * 2); ctx.fill();
+      }
+    }
     if (options.showQuotes) {
       for (const side of ['best_bid', 'best_ask'] as const) {
         ctx.strokeStyle = side === 'best_bid' ? this.colors.bid : this.colors.ask; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
@@ -545,13 +572,26 @@ export class MarketRenderer {
     const area = plotArea(this.width, this.height);
     const px = area.x + timeFraction(cursor.time_ns, view.start_ns, view.end_ns) * area.width;
     if (mode !== 'profile' && (px < area.x || px > area.x + area.width)) return;
+    if (mode === 'footprint') {
+      // Only perimeter marks: no crosshair, highlight or readout crosses numeric lanes.
+      ctx.fillStyle = this.colors.cursor;
+      ctx.fillRect(px - 1, area.y - 2, 2, 2);
+      ctx.fillRect(px - 1, area.y + area.height + 1, 2, 4);
+      const row = cursor.price == null ? -1 : priceCellIndex(view, cursor.price);
+      if (row >= rowViewport.first && row < rowViewport.first + rowViewport.count) {
+        const py = area.y + area.height - (row - rowViewport.first + 0.5) / rowViewport.count * area.height;
+        ctx.fillRect(area.x - 7, py - 1, 5, 2);
+        ctx.fillRect(area.x + area.width + 1, py - 1, 5, 2);
+      }
+      return;
+    }
     ctx.save(); ctx.beginPath(); ctx.rect(area.x, area.y, area.width, area.height); ctx.clip();
     ctx.strokeStyle = this.colors.cursor; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
     ctx.beginPath();
     if (mode !== 'profile') { ctx.moveTo(px, area.y); ctx.lineTo(px, area.y + area.height); }
     const row = cursor.price == null ? -1 : priceCellIndex(view, cursor.price);
     if (row >= rowViewport.first && row < rowViewport.first + rowViewport.count && cursor.price != null && mode !== 'cvd' && mode !== 'ofi') {
-      const coordinate = mode === 'footprint' ? row + 0.5 : priceRowProjector(view.price_min, view.price_step)(cursor.price);
+      const coordinate = priceRowProjector(view.price_min, view.price_step)(cursor.price);
       const py = area.y + area.height - (coordinate - rowViewport.first) / rowViewport.count * area.height;
       ctx.moveTo(area.x, py); ctx.lineTo(area.x + area.width, py);
     }

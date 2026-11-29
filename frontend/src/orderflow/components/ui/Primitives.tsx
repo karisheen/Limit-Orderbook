@@ -104,7 +104,18 @@ export function Panel({
   }, []);
   return (
     <section ref={panelRef} data-canvas-panel className={`panel ${className}`} aria-label={title}>
-      <header className="panel-header">
+      <header className="panel-header" onFocusCapture={event => {
+        const header = event.currentTarget;
+        const control = event.target;
+        if (!(control instanceof HTMLElement) || !control.matches(":focus-visible") || header.scrollWidth <= header.clientWidth) return;
+        const viewport = header.getBoundingClientRect();
+        const target = control.getBoundingClientRect();
+        const left = viewport.left + header.clientLeft + 2;
+        const right = viewport.left + header.clientLeft + header.clientWidth - 2;
+        // Only this header scrolls; keyboard focus must expose the whole control.
+        if (target.right > right) header.scrollLeft += target.right - right;
+        else if (target.left < left) header.scrollLeft -= left - target.left;
+      }}>
         <div className="panel-heading">
           {icon && <span className="panel-icon">{icon}</span>}
           <div className="panel-titles">

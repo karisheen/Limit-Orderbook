@@ -298,11 +298,13 @@ test('unified chart tabs support keyboard selection across reference and native 
   await tabs.getByRole('tab', { name: 'Liquidity & flow', exact: true }).focus();
   for (const [key, name, panel] of [
     ['ArrowRight', 'Native book & tape', 'dom'],
-    ['ArrowRight', 'Footprint', null],
     ['ArrowRight', 'Price action', 'price'],
+    ['ArrowRight', 'Resting', 'heatmap'],
+    ['ArrowRight', 'Executed', 'heatmap'],
+    ['ArrowRight', 'Footprint', null],
     ['ArrowRight', 'Liquidity & flow', 'heatmap'],
     ['End', 'Native book & tape', 'tape'],
-    ['Home', 'Footprint', null],
+    ['Home', 'Price action', 'price'],
     ['ArrowLeft', 'Native book & tape', 'dom'],
   ] as const) {
     await page.keyboard.press(key);

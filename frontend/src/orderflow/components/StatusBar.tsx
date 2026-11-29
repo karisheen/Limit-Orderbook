@@ -5,6 +5,7 @@ import { useSessionStore } from "@/lib/session/SessionContext";
 import { formatDuration } from "@/lib/format";
 import { venueLabel } from "../../format";
 import { useNativeTerminal } from "../../integration/NativeContext";
+import { terminalSourceLabel } from "../../terminal-incident";
 
 // ─── Status bar ──────────────────────────────────────────────────
 // Native book observations and independent retained prints, lag and UTC clock.
@@ -61,8 +62,7 @@ export default function StatusBar() {
     displayStatus.lagObservation === "synthetic" ? "Synthetic lag" : "Feed lag";
   const frame = terminal.frame;
   const source = frame?.source;
-  const sourceLabel = !source ? "Source unavailable" : source.synthetic ? "Synthetic demo" :
-    source.recording || source.mode === "replay" ? "Recorded" : source.mode === "live" ? "Live" : "Source unavailable";
+  const sourceLabel = terminalSourceLabel(source);
   const replay = frame?.replay;
   const nativeStatus = frame
     ? terminal.connection === "Connected" ? frame.status : `${terminal.connection} · last ${frame.status}`
@@ -78,7 +78,7 @@ export default function StatusBar() {
       if (details) { event.preventDefault(); details.open = false; details.querySelector<HTMLElement>(":scope > summary")?.focus({ preventScroll: true }); }
     }}>
       <div className="statusbar-overview">
-        <span className="statusbar-source" title={source?.label}>{sourceLabel}</span>
+        <span className="statusbar-source" title={source ? `${source.label} · ${source.id}` : undefined}>{sourceLabel}</span>
         <details className="display-status">
           <summary className={displayStatus.gap || displayStatus.reasons.length ? "tone-warn" : ""}>Coverage{displayStatus.gap ? " · gap" : ""}</summary>
           <div className="display-status-content">
@@ -101,7 +101,7 @@ export default function StatusBar() {
             </> : <span>{nativeProgress}</span>}
             <span>Session: {frame?.session_id ?? "unavailable"} · generation: {frame?.generation ?? "unavailable"}</span>
             <span>Primary: {frame?.selection.instrument_id ?? "not selected"}</span>
-            <span>Source: {source?.label ?? "unavailable"} · mode: {source?.mode ?? "unavailable"} · availability: {source?.status ?? "unavailable"}</span>
+            <span>Source: {source?.label ?? "unavailable"} · ID: {source?.id ?? "unavailable"} · mode: {source?.mode ?? "unavailable"} · availability: {source?.status ?? "unavailable"}</span>
             <span>Read-only native session context. Source quality and book/print evidence are separate; inspect Coverage. Replay actions remain in the shared transport controls.</span>
           </div>
         </details>

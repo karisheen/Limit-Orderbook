@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Frame, GroupedLadder, Instrument, LadderInput, VisualGrid, VisualizationAck, VisualizationInput } from './api';
 import type { ChartCursor, ChartMode, ChartRange, ChartRowViewport } from './market-charts-model';
+import { observedPriceAdmission } from './market-charts-model';
 import { chartTimeZoneLabel } from './chart-time';
 import type { ChartTimeIntent, WorkspacePreferences } from './workspace';
 import { retainedChartRange } from './workspace';
@@ -17,6 +18,8 @@ export interface ChartPaneProps {
   instrument?: Instrument;
   connected: boolean;
   preferences: WorkspacePreferences;
+  presentationMode?: ChartMode;
+  onPresentationModeChange?: (mode: ChartMode) => void;
   update: (value: Partial<WorkspacePreferences>) => void;
   visualization: (input: VisualizationInput, signal: AbortSignal, onReceive?: (receivedAtMs: number) => void) => Promise<VisualGrid>;
   ladder: (input: LadderInput, signal: AbortSignal) => Promise<GroupedLadder>;
@@ -34,12 +37,20 @@ export interface ChartPaneProps {
   maximized: boolean;
   onMaximize: () => void;
   active: boolean;
+  queryEnabled?: boolean;
 }
 
 const modes: ChartMode[] = ['heatmap', 'candles', 'footprint', 'profile', 'cvd', 'ofi'];
 const modeNames: Record<ChartMode, string> = { heatmap: 'Heatmap', candles: 'Candles', footprint: 'Footprint', profile: 'Profile', cvd: 'CVD', ofi: 'OFI' };
 
-export function ChartPane({ id, title, frame, instrument, connected, preferences: p, update, visualization, ladder, acknowledgeVisualization, crosshair, onCrosshair, linked, onLinked, timeLinked, onTimeChange, onTimeLinked, interactionActive, onClockScopeChange, clockScopeRevision, maximized, onMaximize, active }: ChartPaneProps) {
+export function ChartPane({ id, title, frame, instrument, connected, preferences: p, presentationMode, onPresentationModeChange, update, visualization, ladder, acknowledgeVisualization, crosshair, onCrosshair, linked, onLinked, timeLinked, onTimeChange, onTimeLinked, interactionActive, onClockScopeChange, clockScopeRevision, maximized, onMaximize, active, queryEnabled = true }: ChartPaneProps) {
+  const mode = presentationMode ?? p.mode;
+  const changeMode = useCallback((next: ChartMode) => {
+    if (onPresentationModeChange) onPresentationModeChange(next);
+    else if (presentationMode === undefined) update({ mode: next });
+  }, [onPresentationModeChange, presentationMode, update]);
+  const [observedPriceOverlay, setObservedPriceOverlay] = useState(false);
+  const [exactRequest, setExactRequest] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [recenter, setRecenter] = useState(0);
@@ -61,7 +72,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     pendingPriceReset.current = undefined;
     onClockScopeChange();
   }, [onClockScopeChange]);
-  const views = useMarketView({ frame, connected, preferences: p, recenter, visualization, ladder, chartEnabled: active, domEnabled: false, onClockScopeChange: clockScopeChanged, clockScopeRevision });
+  const views = useMarketView({ frame, connected, preferences: p, recenter, visualization, ladder, chartEnabled: active && queryEnabled, domEnabled: false, onClockScopeChange: clockScopeChanged, clockScopeRevision });
   const view = views.chart.data;
   useEffect(() => {
     if (pendingPriceReset.current !== undefined && view && view !== pendingPriceReset.current && !views.chart.loading) {
@@ -90,7 +101,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     const painted = displayed?.view;
     if (painted) onTimeChange({ kind: 'follow', span_ns: (BigInt(painted.end_ns) - BigInt(painted.start_ns)).toString() });
   }, [displayed, onTimeChange]);
-  const fitRange = displayed ? retainedChartRange(displayed.view, p.mode) : null;
+  const fitRange = displayed ? retainedChartRange(displayed.view, mode) : null;
   const fitTime = useCallback(() => { if (fitRange) onTimeChange({ kind: 'pin', range: fitRange }); }, [fitRange, onTimeChange]);
   const changeRange = useCallback((range: ChartRange) => onTimeChange({ kind: 'pin', range }), [onTimeChange]);
   const panPrice = useCallback((rows: number) => update({ priceOffset: Math.max(-10000, Math.min(10000, p.priceOffset + Math.round(rows))) }), [p.priceOffset, update]);
@@ -110,17 +121,30 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     if (!active || !interactionActive) return;
     const keyboard = (event: KeyboardEvent) => {
       const target = event.target;
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.repeat || target instanceof Element && target.closest('form,input,select,textarea,button,summary,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"],[role="listbox"],[role="menu"],[role="menuitem"],[role="dialog"],[data-pane="dom"],[data-pane="tape"],[data-interaction-pane="dom"],[data-interaction-pane="tape"]')) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+      if (event.code !== 'Space' && !['r', 'f'].includes(event.key.toLowerCase()) && !(id === 'heatmap' && /^[1-6]$/.test(event.key))) return;
+      const pane = host.current;
+      if (!pane || pane.getClientRects().length === 0 || pane.closest('[hidden],[inert],[aria-hidden="true"]')) return;
+      const destination = pane.closest('[data-destination]')?.getAttribute('data-destination');
+      if (destination && destination !== 'market' && destination !== 'microstructure') return;
+      const interactive = 'form,input,select,textarea,button,summary,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="searchbox"],[role="combobox"],[role="listbox"],[role="menu"],[role="menuitem"],[role="dialog"],[role="alertdialog"],[role="separator"],[data-overlay],.chart-pane-settings,[popover],.grid-saved-controls,.native-control-body,.workspace-configuration-body,.source-inspector-body,.session-popover,.display-status-content,.dom-settings-panel,.tape-toolbar,[data-pane="dom"],[data-pane="tape"],[data-interaction-pane="dom"],[data-interaction-pane="tape"]';
+      if (target instanceof Element && target.closest(interactive)) return;
+      const focused = document.activeElement;
+      if (focused instanceof Element && focused !== document.body && (focused.closest(interactive) || !pane.contains(focused))) return;
+      // Nonmodal panels own shortcuts only while focused; an explicitly focused
+      // plot remains operable with its settings open. Dialogs still own the document.
+      const overlays = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+      if (Array.from(document.querySelectorAll<HTMLElement>(overlays)).some(element => !element.closest('[hidden],[inert],[aria-hidden="true"]') && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden')) return;
       const focusedPane = target instanceof Element ? target.closest('.chart-pane') : null;
-      if (focusedPane ? focusedPane !== host.current : target !== document.body || !interactionActive) return;
+      if (focusedPane ? focusedPane !== pane : target !== document.body) return;
       if (event.code === 'Space') { event.preventDefault(); update({ paused: !p.paused }); }
       else if (event.key.toLowerCase() === 'r') { event.preventDefault(); centerPrice(); }
       else if (event.key.toLowerCase() === 'f') { event.preventDefault(); if (event.shiftKey) fitTime(); else followLatest(); }
-      else if (/^[1-6]$/.test(event.key) && id === 'heatmap') { event.preventDefault(); update({ mode: modes[Number(event.key) - 1] }); }
+      else if (/^[1-6]$/.test(event.key) && id === 'heatmap') { event.preventDefault(); changeMode(modes[Number(event.key) - 1]!); }
     };
     window.addEventListener('keydown', keyboard);
     return () => window.removeEventListener('keydown', keyboard);
-  }, [active, id, interactionActive, p.paused, centerPrice, fitTime, followLatest, update]);
+  }, [active, id, interactionActive, p.paused, centerPrice, fitTime, followLatest, update, changeMode]);
 
   const stepOptions = view?.step_options ?? [];
   const error = !usable ? `No current stream evidence${frame ? ` · ${frame.status}` : ''}.${view ? ' Retained chart is diagnostic only.' : ''}`
@@ -141,11 +165,13 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
   }}>
     <div className="chart-pane-toolbar">
     <header className="chart-pane-header">
-      <select aria-label="Chart mode" value={p.mode} onChange={event => update({ mode: event.target.value as ChartMode })}>{(id === 'flow' ? ['footprint', 'candles'] as ChartMode[] : modes).map(mode => <option key={mode} value={mode}>{modeNames[mode]}</option>)}</select>
+      <select aria-label="Chart mode" value={mode} onChange={event => changeMode(event.target.value as ChartMode)}>{(id === 'flow' ? ['footprint', 'candles'] as ChartMode[] : modes).map(value => <option key={value} value={value}>{modeNames[value]}</option>)}</select>
       <select aria-label="Time bucket" title="Time bucket" value={p.bucket} onChange={event => update({ bucket: event.target.value })}>{['1000000000', '5000000000', '10000000000'].map((value, index) => <option key={value} value={value}>{[1, 5, 10][index]}s</option>)}</select>
       <select className="chart-pane-price-group" aria-label="Price aggregation" title="Price aggregation: native presentation buckets. Auto-fit resolves on initial view and Recenter price; native depth is unchanged." value={p.priceStep} onChange={event => { pendingPriceReset.current = view; const priceStep = event.target.value; update({ priceStep, priceOffset: 0 }); setRecenter(value => value + 1); }}><option value="">{view ? `Auto ${view.price_step}` : 'Auto group'}</option>{p.priceStep && !stepOptions.includes(p.priceStep) && <option value={p.priceStep}>{p.priceStep} · saved / validate</option>}{stepOptions.map(step => <option key={step}>{step}</option>)}</select>
       <span className="chart-pane-follow" title={`${p.paused ? 'Only this view is frozen; source capture and replay continue.' : p.follow ? 'Following observed source time' : 'Pinned source-time window'}${timeLinked ? ' Chart time ranges linked; price scales and freezes remain independent.' : ''}`}>{p.paused ? 'Frozen' : p.follow ? 'Follow' : 'Pinned'}{timeLinked ? ' · Time linked' : ''}</span>
+      {mode === 'heatmap' ? <label className="chart-pane-overlay-toggle"><input type="checkbox" checked={observedPriceOverlay} onChange={event => setObservedPriceOverlay(event.target.checked)} />Observed price overlay</label> : null}
       <div className="chart-pane-actions">
+        <button aria-label="Exact measurement" aria-expanded={inspectorOpen} aria-controls={`${id}-inspector`} onClick={() => { setInspectorOpen(true); setSettingsOpen(false); setExactRequest(value => value + 1); }}>Exact measurement</button>
         <button aria-label={`Link ${title} cursor`} aria-pressed={linked} onClick={onLinked} title="Link exact source time and price with other panes">Cursor</button>
         <button data-testid="view-freeze" aria-pressed={p.paused} onClick={() => update({ paused: !p.paused })}>{p.paused ? 'Resume' : 'Freeze'}</button>
         <button aria-label={`${maximized ? 'Restore' : 'Maximize'} ${title}`} onClick={onMaximize}>{maximized ? 'Restore' : 'Max'}</button>
@@ -157,7 +183,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
         <button aria-label={`${title} Inspector`} aria-controls={`${id}-inspector`} onClick={() => { setInspectorOpen(true); setSettingsOpen(false); }}>Inspector</button>
         <button data-testid="view-recenter" title="R · Price only; time and freeze unchanged" onClick={() => { centerPrice(); closeContext(); }}>Recenter price</button>
         <button title="F · Preserve displayed time width and freeze" disabled={!displayed} onClick={() => { followLatest(); closeContext(); }}>Follow latest</button>
-        <button title={`Shift+F · Fit ${p.mode === 'heatmap' || p.mode === 'ofi' ? 'retained native samples' : 'returned native flow aggregates'}, preserving price and freeze`} disabled={!fitRange} onClick={() => { fitTime(); closeContext(); }}>Fit time</button>
+        <button title={`Shift+F · Fit ${mode === 'heatmap' || mode === 'ofi' ? 'retained native samples' : 'returned native flow aggregates'}, preserving price and freeze`} disabled={!fitRange} onClick={() => { fitTime(); closeContext(); }}>Fit time</button>
         <button aria-label={`Close ${title} settings`} onClick={closeContext}>Close</button>
       </div>
       <label>Time zone<select aria-label="Chart time zone" value={p.timeZone} onChange={event => update({ timeZone: event.target.value === 'local' ? 'local' : 'UTC' })}><option value="UTC">UTC</option><option value="local">{chartTimeZoneLabel('local')}</option></select></label>
@@ -167,19 +193,21 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
       }}><option value="auto">Auto retained</option>{rangeChoice === 'pinned' && <option value="pinned" disabled>Pinned window</option>}{rangeChoice === 'custom' && <option value="custom" disabled>Custom · {Number(explicitSpan) / 1e9}s</option>}{[6, 30, 60, 180, 300, 600].map(value => <option key={value} value={value}>{value}s</option>)}</select></label>
       <label><input type="checkbox" checked={p.follow} disabled={!displayed} onChange={event => { if (event.target.checked) followLatest(); else if (displayed) changeRange({ start_ns: displayed.view.start_ns, end_ns: displayed.view.end_ns }); }} />Follow time</label>
       <label><input type="checkbox" aria-label="Link chart time ranges" checked={timeLinked} onChange={() => onTimeLinked(timeLinked ? null : currentTimeIntent())} />Link chart time ranges</label>
-      <label title="Fixed base quantity at full intensity. Incoming data never rescales historical colors.">Fixed contrast<input aria-label="Fixed contrast" aria-valuetext={`Saturates at ${p.contrast} ${view?.quantity_unit ?? 'base units'}`} type="range" min="-12" max="12" step="0.1" value={Math.log10(p.contrast)} onChange={event => update({ contrast: 10 ** Number(event.target.value) })} /></label>
+      {mode !== 'profile' ? <label title="Fixed base quantity at full intensity. Incoming data never rescales historical colors.">Fixed contrast<input aria-label="Fixed contrast" aria-valuetext={`Saturates at ${p.contrast} ${view?.quantity_unit ?? 'base units'}`} type="range" min="-12" max="12" step="0.1" value={Math.log10(p.contrast)} onChange={event => update({ contrast: 10 ** Number(event.target.value) })} /></label> : <p>Profile has its own held Fit quantity / manual ceiling above the plot. Saved resting contrast is unchanged.</p>}
       <label><input type="checkbox" checked={p.showTrades} onChange={event => update({ showTrades: event.target.checked })} />Trades</label>
       <label><input type="checkbox" checked={p.showQuotes} onChange={event => update({ showQuotes: event.target.checked })} />Quotes</label>
-      {p.mode === 'footprint' ? <label title="Show every native price row. Compact representation is explicit when exact numbers do not fit; Inspector retains exact values."><input type="checkbox" checked={p.footprintOverview} onChange={event => update({ footprintOverview: event.target.checked })} />Full native-grid overview</label> : null}
+      {mode === 'footprint' ? <label title="Show every native price row. Compact representation is explicit when exact numbers do not fit; Inspector retains exact values."><input type="checkbox" checked={p.footprintOverview} onChange={event => update({ footprintOverview: event.target.checked })} />Full native-grid overview</label> : null}
     </div>}
     </div>
     <MarketCharts view={view} receivedAtMs={views.chart.receivedAtMs ?? null} onPaint={telemetry.onPaint} onPresented={onPresented}
       interactionActive={interactionActive} interactionScope={identity}
-      loading={views.chart.loading} error={error} mode={p.mode} contrast={p.contrast} showTrades={p.showTrades} showQuotes={p.showQuotes} timeZone={p.timeZone}
+      loading={views.chart.loading} error={error} mode={mode} contrast={p.contrast} showTrades={p.showTrades} showQuotes={p.showQuotes} timeZone={p.timeZone}
+      observedPriceOverlay={observedPriceOverlay} observedPriceAdmissionReason={observedPriceAdmission(view, frame, instrument)}
       footprintOverview={p.footprintOverview} priceResetToken={`${identity}:${cropReset}`} quoteUnit={instrument?.instrument_id === view?.instrument_id ? instrument?.quote.ticker : undefined}
       crosshair={paneCursor} onCrosshair={moveCursor} onRangeChange={changeRange} onPricePan={panPrice}
       freshness={<ChartFreshness frame={frame} view={displayed?.view ?? null} receivedAtMs={displayed?.receivedAtMs ?? null} rowViewport={displayed?.rowViewport} connected={connected} frozen={p.paused} mode={displayed?.mode} />}
-      inspectorOpen={inspectorOpen} inspectorId={`${id}-inspector`} onInspectorClose={closeContext}
+      inspectorOpen={inspectorOpen} inspectorId={`${id}-inspector`} onInspectorClose={closeContext} exactRequest={exactRequest}
+      currentAdmission={frame ? `Current session ${frame.session_id} · generation ${frame.generation}${frame.replay ? ` · admission D${frame.replay.cursor.delivery_index} / event ${frame.replay.cursor.event_index}` : ' · live admission'}; not the historical sample reference` : 'Current session admission unavailable'}
       diagnostics={<details className="chart-pane-diagnostics"><summary>Paint & cursor diagnostics</summary>
       <div className="chart-timing" data-testid="chart-telemetry" data-view-id={telemetry.measurement?.view_id}>Chart draw {milliseconds(telemetry.measurement?.draw_ms)} · Chart receive→paint {milliseconds(telemetry.measurement?.receive_ms)} · Chart publish→ACK ≤ {milliseconds(telemetry.measurement?.upper_bound_ms)}</div>
       <p>CPU draw and two visible animation-frame paint opportunities; ACK is a conservative round-trip upper bound, not GPU completion or one-way latency.</p>

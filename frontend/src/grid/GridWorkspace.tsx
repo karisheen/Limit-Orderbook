@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CSSProperties, PointerEvent, ReactNode } from 'react';
 import { useNativeTerminal } from '../integration/NativeContext';
-import type { ControlRequest } from '../navigation/commands';
+import type { ChartView, ControlRequest } from '../navigation/commands';
 import { MAX_LAYOUT_NAME } from '../workspace';
 import { changeGrid, GRID_COLUMNS, GRID_MIN_ROW_HEIGHT, GRID_PRESETS, gridColumnSeam, gridPreset, gridReadingOrder, gridRowHeight, PANEL_IDS, PANEL_LABELS, resizeGridColumn } from './layout';
 import type { GridCell, GridLayout, GridOperation, GridPanelId, GridPresetId } from './layout';
@@ -10,10 +10,12 @@ import './grid.css';
 
 interface Drag { id: GridPanelId; kind: 'move' | 'resize'; pointerId: number; target: HTMLButtonElement; startX: number; startY: number; dx: number; dy: number; column: number; row: number }
 interface ColumnDrag { pointerId: number; target: HTMLButtonElement; startX: number; column: number; dx: number; layout: GridLayout }
-export function GridWorkspace({ renderPanel, toolbarHost, request }: {
+export function GridWorkspace({ renderPanel, toolbarHost, request, effectiveView, onLayoutApplied }: {
   renderPanel: (id: GridPanelId) => ReactNode;
   toolbarHost: HTMLElement | null;
   request: ControlRequest | null;
+  effectiveView?: ChartView;
+  onLayoutApplied?: () => void;
 }) {
   const { preferences, updatePreferences, workspace } = useNativeTerminal();
   const [editing, setEditing] = useState(false);
@@ -130,7 +132,7 @@ export function GridWorkspace({ renderPanel, toolbarHost, request }: {
   }, [request, preferences.layouts.length]);
   const layout = preferences.grid;
   const chartPresent = layout.cells.some(item => item.id === 'chart');
-  const nativeInspection = chartPresent && preferences.nativeView === 'book';
+  const nativeInspection = chartPresent && (effectiveView ?? preferences.nativeView) === 'book';
   const hiddenByInspection = (id: GridPanelId) => nativeInspection && (id === 'orderBook' || id === 'timeSales');
   const seam = !narrow && !nativeInspection ? gridColumnSeam(layout) : null;
   useEffect(() => { cancelDrag(); }, [layout, nativeInspection]);
@@ -196,14 +198,15 @@ export function GridWorkspace({ renderPanel, toolbarHost, request }: {
         cancelDrag();
         const nativeView = GRID_PRESETS[id].view;
         updatePreferences({ grid: gridPreset(id), nativeView, ...(nativeView === 'price' || nativeView === 'orderflow' ? { desktopView: nativeView } : {}) });
+        onLayoutApplied?.();
         setNotice(`${GRID_PRESETS[id].label} layout applied. Market selection is unchanged.`);
       }}><option value="" disabled>Choose preset</option>{Object.entries(GRID_PRESETS).map(([id, item]) => <option value={id} key={id}>{item.label}</option>)}</select></label>
       <details ref={savedLayouts} className="grid-saved"><summary title="Saved layouts and layout feedback">Saved layouts</summary><div className="grid-saved-controls">
         {!editing && <div className="grid-saved-feedback"><strong>Layout feedback</strong><p className="grid-notice">{feedbackText || 'No layout changes yet.'}</p></div>}
         <label>Saved layout<select aria-label="Saved layout" value={selectedName} onChange={event => { setSavedName(event.target.value); setName(event.target.value); }}><option value="" disabled>Choose layout</option>{preferences.layouts.map(item => <option key={item.name}>{item.name}</option>)}</select></label>
-        <button disabled={!selectedName} onClick={() => { const error = workspace.changeLayout({ kind: 'load', name: selectedName }); setNotice(error ?? `${selectedName} loaded. Market selection is unchanged.`); if (!error && savedLayouts.current) { savedLayouts.current.open = false; savedLayouts.current.querySelector('summary')?.focus(); } }}>Load layout</button>
+        <button disabled={!selectedName} onClick={() => { const error = workspace.changeLayout({ kind: 'load', name: selectedName }); setNotice(error ?? `${selectedName} loaded. Market selection is unchanged.`); if (!error) { onLayoutApplied?.(); if (savedLayouts.current) { savedLayouts.current.open = false; savedLayouts.current.querySelector('summary')?.focus(); } } }}>Load layout</button>
         <label>Name<input aria-label="Layout name" maxLength={MAX_LAYOUT_NAME} value={name} onChange={event => setName(event.target.value)} /></label>
-        <button onClick={() => { const error = workspace.changeLayout({ kind: 'save', name }); setNotice(error ?? `${name.trim()} saved.`); if (!error) setSavedName(name.trim()); }}>Save layout</button>
+        <button onClick={() => { const error = workspace.changeLayout({ kind: 'save', name, view: effectiveView }); setNotice(error ?? `${name.trim()} saved.`); if (!error) setSavedName(name.trim()); }}>Save layout</button>
         <button disabled={!selectedName} onClick={() => { const error = workspace.changeLayout({ kind: 'rename', name: selectedName, nextName: name }); setNotice(error ?? `Layout renamed to ${name.trim()}.`); if (!error) setSavedName(name.trim()); }}>Rename layout</button>
         <button disabled={!selectedName} onClick={() => { const error = workspace.changeLayout({ kind: 'delete', name: selectedName }); setNotice(error ?? `${selectedName} deleted.`); }}>Delete layout</button>
         <small>Names are unique; up to 12 layouts. Saves grid and supported chart settings, not source, instrument, cohort, replay cursor, current range/freeze, theme, or local filters.</small>

@@ -53,3 +53,89 @@
     min-height: min-content;
   }
 }
+
+/* Carriers keep one native owner while its DOM moves between grid slots. */
+.analytical-chart-slot,
+.analytical-side-slot,
+.analytical-local-side-slot { min-width: 0; min-height: 0; height: 100%; }
+.analytical-side-slot { overflow: auto; }
+.analytical-side-slot .dom-pane,
+.analytical-side-slot .tape-pane,
+.analytical-local-side-slot .dom-pane,
+.analytical-local-side-slot .tape-pane { height: 100%; min-height: 0; }
+.analytical-evidence-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 2px 6px; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--text-secondary); }
+.analytical-evidence-controls label { display: inline-flex; align-items: center; gap: 5px; }
+.analytical-evidence-controls :is(button, select) { font-size: 11px; }
+.native-chart-area[data-native-view="orderflow"][data-focused-lens="true"] .native-chart-workspace[data-maximized=""] > .native-linked-charts { grid-template-rows: minmax(min-content, 1fr); }
+.native-chart-area[data-focused-lens="true"] .chart-splitter { display: none; }
+.native-chart-area > .native-chart-tabs > button:nth-of-type(5) { margin-left: auto; border-left: 1px solid var(--border); }
+@media (max-width: 965px) {
+  .analytical-side-slot { min-height: 240px; }
+  .native-chart-area > .native-chart-tabs > button { padding-inline: 8px; }
+}
+/* Four lenses, then the two wider native routes: no hidden active tab at touch widths. */
+@media (max-width: 700px) {
+  .native-chart-area > .native-chart-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: visible; }
+  .native-chart-area > .native-chart-tabs > button { min-width: 0; padding-inline: 4px; white-space: normal; }
+  .native-chart-area > .native-chart-tabs > button:nth-of-type(n+5) { grid-column: span 2; margin-left: 0; border-left: 0; }
+}
+.native-stage-slot,
+.native-evidence-slot,
+.native-stage-slot > .placed-surface,
+.native-evidence-slot > .placed-surface,
+.analytical-local-side-slot > .placed-surface { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; flex: 1; }
+.native-evidence-slot [hidden] { display: none !important; }
+.native-evidence-slot :is(.dom-pane, .tape-pane) { display: flex; flex-direction: column; flex: 1; }
+.native-evidence-slot .dom-pane > .depth-ladder,
+.native-evidence-slot .tape-pane > .panel { flex: 1; min-height: 0; }
+.native-book-tape > .analytical-local-side-slot { height: auto; flex: 1; }
+.native-book-tape > .analytical-local-side-slot:first-child { flex: 0 0 calc(var(--tape-split, 58%) - 4px); }
+.native-chart-workspace[data-maximized]:not([data-maximized=""]) .analytical-local-side-slot { flex: 1; }
+@media (max-width: 965px) {
+  .native-book-tape > .analytical-local-side-slot:first-child { flex: 1; }
+}
+.analytical-layout-row,
+.analytical-presentation-controls { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.analytical-layout-row { margin-left: auto; }
+.analytical-presentation-controls { flex: none; }
+.analytical-side-choice { display: inline-flex; align-items: center; flex-shrink: 0; gap: 4px; color: var(--text-secondary); font-size: 11px; }
+.analytical-side-choice select { max-width: 150px; font-size: 11px; }
+.analytical-evidence-controls:empty { display: none; }
+@media (max-width: 965px) {
+  .command-header .analytical-layout-row { grid-column: 1 / -1; grid-row: 2; margin-left: 0; justify-content: space-between; gap: 3px; }
+  .analytical-layout-row .command-layout-host { margin-left: 0; }
+  .analytical-layout-row .grid-toolbar { gap: 3px; }
+  .analytical-layout-row .grid-toolbar:not([data-editing="true"]) { flex-wrap: nowrap; }
+  .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label { font-size: 0; gap: 0; }
+  .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label select { width: 70px; min-width: 0; }
+  .analytical-presentation-controls { gap: 3px; }
+  .analytical-side-choice > span { display: none; }
+  .analytical-side-choice select { width: 82px; padding-inline: 3px; }
+  .analytical-layout-row :is(button, summary, select) { font-size: 10px; padding-inline: 4px; }
+}
+.analytical-local-side-slot .dom-pane,
+.analytical-local-side-slot .tape-pane { flex: 1; }
+
+/* Keep analytical controls on the existing desktop header line. Menus remain
+   positioned by their owners; neither clipping nor a second toolbar row hides them. */
+@media (min-width: 966px) {
+  .terminal-shell .command-header { flex-wrap: nowrap; gap: 4px; padding-inline: 6px; }
+  .terminal-shell .command-header :is(button, select, .grid-saved summary, .analytical-precision > summary) { font-size: 11px; padding-inline: 5px; }
+  .terminal-shell .command-header .command-brand { font-size: 11px; }
+  .terminal-shell .command-header .analytical-layout-row { flex: none; gap: 4px; }
+  .terminal-shell .command-header .analytical-presentation-controls { gap: 4px; }
+  .terminal-shell .command-header .grid-toolbar[data-editing="false"] { flex-wrap: nowrap; gap: 4px; white-space: nowrap; font-size: 11px; }
+  .terminal-shell .command-header .grid-toolbar > label { gap: 3px; }
+  .terminal-shell .command-header select[aria-label="Layout preset"] { width: 104px; }
+  .terminal-shell .command-header .analytical-side-choice { gap: 3px; font-size: 11px; white-space: nowrap; }
+  .terminal-shell .command-header .analytical-side-choice select { width: 136px; }
+  .terminal-shell .command-header .function-directory-trigger { min-width: 0; gap: 4px; white-space: nowrap; }
+  .terminal-shell .command-header .theme-select { width: 100px; min-width: 100px; }
+}
+@media (min-width: 966px) and (max-width: 1200px) {
+  .terminal-shell .command-header .function-directory-trigger-full,
+  .terminal-shell .command-header .function-directory-trigger kbd,
+  .terminal-shell .command-header .workflow-inspector-long { display: none; }
+  .terminal-shell .command-header .function-directory-trigger-short { display: inline; }
+  .terminal-shell .command-header .workflow-inspector-label::first-letter { text-transform: uppercase; }
+}
