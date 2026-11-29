@@ -1,5 +1,13 @@
 import type { Frame } from './api';
 
+/** Presentation only: replay provenance and synthetic origin are independent. */
+export function terminalSourceLabel(source: Pick<Frame['source'], 'mode' | 'recording' | 'synthetic'> | null | undefined): string {
+  if (!source) return 'Source unavailable';
+  if (source.recording || source.mode === 'replay') return source.synthetic ? 'Synthetic replay' : 'Recorded';
+  if (source.mode === 'live') return source.synthetic ? 'Synthetic live' : 'Live';
+  return source.synthetic ? 'Synthetic demo' : 'Source unavailable';
+}
+
 /** Live source reasons describe all-provider discovery, not the selected book. */
 export function terminalDiagnosticReasons(frame: Pick<Frame, 'health' | 'source' | 'book'> | null) {
   return {
@@ -22,7 +30,7 @@ export interface TerminalIncidentInput {
   ready: boolean;
   /** Selected session/book evidence only; never all-provider discovery reasons. */
   qualityReasons: readonly string[];
-  synthetic: boolean;
+  source: Pick<Frame['source'], 'mode' | 'recording' | 'synthetic'> | null;
 }
 
 export interface TerminalIncident {
@@ -48,6 +56,6 @@ export function terminalIncidents(input: TerminalIncidentInput): TerminalInciden
   });
   if (input.catalogError) incidents.push({ id: 'catalog', severity: 'warning', message: input.catalogError, recovery: 'wait' });
   if (input.storageError) incidents.push({ id: 'storage', severity: 'warning', message: input.storageError, recovery: 'storage' });
-  if (input.synthetic) incidents.push({ id: 'synthetic', severity: 'info', message: 'Synthetic demo · not live market data. Only delivered fixture observations are shown.', recovery: 'synthetic' });
+  if (input.source?.synthetic) incidents.push({ id: 'synthetic', severity: 'info', message: `${terminalSourceLabel(input.source)} · not live market data. Only delivered fixture observations are shown.`, recovery: 'synthetic' });
   return incidents;
 }

@@ -21,6 +21,26 @@ flow** charts retain selected-primary, short-window `VisualHistory` sampling
 and piecewise clock-label projection; these overlays are not exchange-time
 ticker history and must not inherit its cursor by relabeling timestamps.
 
+PR3's four analytical entries are **Price** (accessible name **Price action**),
+**Resting**, **Executed** and **Footprint**, with **Liquidity & flow** / **Native book & tape** retained.
+Resting, Executed and the explicit **Native footprint** route focus existing
+native panes transiently; no backend scope, query owner or renderer is added.
+The Footprint tab still owns numeric display-session studies. Native visual
+floor bins and display rounded rows/global candle intervals are different
+populations; neither may be substituted for the other. See
+[lens/preference mapping](terminal-b2-pr3/lenses.md).
+
+An omitted optional `nativeView` means no analytical choice: Market recommends
+Price action, Microstructure Resting. Explicit legacy views/presets and named
+layouts preserve their underlying view and win over recommendations. The one
+**Side evidence** display/native selector is reversible; its native option is
+**Native primary only** (accessible **Native book & tape · selected primary only**).
+Automatic native recommendation requires a confirmed actual cohort containing
+only the selected primary; multi-instrument/unresolved cohorts retain Display.
+Explicit native selection overrides that recommendation without changing cohort.
+Native sides always refer to the primary. Source eligibility, not the selected
+lens or a healthy ticker response, governs available evidence.
+
 ## Historical liquidity
 
 `VisualHistory` is the replay observer and the live completed-message observer.
@@ -251,6 +271,25 @@ an incomplete window; consumers must retain the response's reasons and
 `complete_window` disclosure. Warming, unavailable history, truncation, gaps,
 and partial trailing windows remain explicit.
 
+### Same-grid observed price overlay
+
+**Observed price overlay** is a transient Heatmap/Resting control, separate from
+Trades/Quotes and from Price action's ticker history. It consumes only eligible
+`column.candle.close` values already in the same selected-primary `VisualGrid`:
+no second request, interpolation, connected path, carry-forward or back-projection.
+Source identity, generation, clock scope, admitted time bounds, native units and
+visible price bounds qualify the returned evidence. Missing/ineligible closes
+remain absent. **Observed price overlay status** says Off, Compatible or
+Unavailable with a reason. Independent disconnected points do not establish
+complete execution history and never qualify freshness for missing resting depth.
+
+Native footprint keeps SELL / BUY / unknown separate. Selection uses perimeter
+and gutter marks rather than covering figures; print/quote marks are suppressed
+in footprint cells, with eligible OHLC context restricted to its noncompact
+gutter. Compact/cropped representations remain explicit and exact strings stay
+available in inspection. Fixed resting contrast is not recalibrated by overlays,
+incoming maxima or a view change.
+
 ### Independent chart navigation and inspection
 
 Each chart owns its mode, native query, price origin/quantum, time bucket,
@@ -290,6 +329,24 @@ receive/exchange references and side provenance, rather than replacing it during
 streaming. Neither view implies individual order identity or invented executions.
 See [integrated native charts](TERMINAL.md#integrated-native-charts) for keyboard
 navigation, responsive layout, independent freezes and focus restoration.
+
+**Exact measurement** opens the existing Chart Inspector's **Exact data /
+quality** section directly. The inline sidebar resizes with the pointer/keyboard
+**Exact measurement width** separator; it is not an overlay or another chart.
+Keyboard **Exact visible price row** / **Exact sampled time** controls select
+within the drawn population. Tables and reference JSON are lazy while closed.
+The compact readout retains drawn view/mode/crop/origin, exact side quantities
+and historical sample references. Current session admission is separately
+labelled; inspection does not seek, thaw, repair an incident or invoke a mutation.
+
+The analytical **Precision** controls offer Native exact / 2 / 4 / 8 decimals for
+price and quantity readouts. They are component-local formatting, not native
+quantization or persistent schema. Rounding is visibly approximate; tiny nonzero
+values do not become exact zero. Native strings remain in exact titles and
+disclosures. Axis projection, price grouping, requests, comparisons and financial
+calculations do not consume formatted text. Display-study values remain numeric
+projections even under Native exact formatting; native monetary authority stays
+in the existing backend, not in browser studies or an actuarial interpretation.
 
 
 ## Ownership, bounds, and incremental delivery
@@ -464,6 +521,13 @@ identity and evidence ages. Cancelling scheduled work without clearing retained
 pixels does not invalidate the retained presentation. Only a successful draw
 followed by two visible animation-frame opportunities can restore the displayed
 identity and emit a paint acknowledgement; failed draws never acknowledge a view.
+The received response, successful drawn measurement snapshot and two-frame
+presented/ACK identity are distinct. Opening an inspector or changing a label
+cannot promote any of them. Sidebar resize changes canvas geometry and must earn
+a new successful presentation rather than retaining a stale pixel-linked identity.
+The display-session footprint separately snapshots visible row/candle values and
+geometry after its own successful draw; it does **not** claim this native
+visualization ACK contract.
 
 `ChartFreshness` takes that identity-fenced **presented** view and keeps three
 measurements distinct:

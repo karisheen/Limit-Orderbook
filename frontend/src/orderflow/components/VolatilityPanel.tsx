@@ -57,7 +57,7 @@ export default function VolatilityPanel() {
   const crosshairTime = useSessionStore((s) => s.crosshairTime);
   const [resolution, setResolution] = useState<Resolution>(15);
   const [window, setWindow] = useState<Window>(60);
-  const visibleRef = useRef<{ points: VolatilityPoint[]; slot: number; plotR: number }>({ points: [], slot: 0, plotR: 0 });
+  const visibleRef = useRef<{ points: VolatilityPoint[]; slot: number; plotR: number; values: number[]; resolution: number; window: number }>({ points: [], slot: 0, plotR: 0, values: [], resolution: 15, window: 60 });
 
   const yearSeconds = secondsPerYear();
   const series = useMemo(() => {
@@ -98,7 +98,7 @@ export default function VolatilityPanel() {
       const ready = series.filter((pt) => pt.value !== null);
       if (ready.length < 2) {
         drawEmpty(ctx, W, H, `Collecting ${resolution}s returns for realized volatility…`, p);
-        visibleRef.current = { points: [], slot: 0, plotR };
+        visibleRef.current = { points: [], slot: 0, plotR, values: [], resolution, window };
         return;
       }
       const capacity = Math.max(10, Math.floor(plotR / 2));
@@ -144,12 +144,12 @@ export default function VolatilityPanel() {
       ctx.fill();
       ctx.beginPath();
       vals.forEach((v, i) => (i ? ctx.lineTo(xOf(i), yOf(v)) : ctx.moveTo(xOf(i), yOf(v))));
-      ctx.strokeStyle = p.warn;
+      ctx.strokeStyle = vals.every(value => value === 0) ? p.neutral : p.warn;
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
       const last = vals[vals.length - 1]!;
-      drawAxisTag(ctx, yOf(last), plotR, W, `${last.toFixed(1)}%`, p.warn, p);
+      drawAxisTag(ctx, yOf(last), plotR, W, `${last.toFixed(1)}%`, last === 0 ? p.neutral : p.warn, p);
       if (median !== null) {
         ctx.fillStyle = p.textMuted;
         ctx.font = monoFont(9, 600);
@@ -162,9 +162,9 @@ export default function VolatilityPanel() {
         const idx = (crosshairTime - points[0]!.time) / (resolution * 1000);
         if (idx >= 0 && idx <= points.length - 1) drawCrosshairX(ctx, xOf(idx), plotT, plotB, p);
       }
-      visibleRef.current = { points, slot, plotR };
+      visibleRef.current = { points, slot, plotR, values, resolution, window };
     },
-    [series, values, median, crosshairTime, resolution]
+    [series, values, median, crosshairTime, resolution, window]
   );
 
   const { containerRef, canvasRef } = useCanvas(draw);
@@ -172,8 +172,8 @@ export default function VolatilityPanel() {
   const handleMove = (e: React.MouseEvent) => {
     const rect = containerRef.current!.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    const { points, slot, plotR } = visibleRef.current;
-    if (!points.length || x > plotR) return hideTooltip();
+    const { points, slot, plotR, values, resolution, window } = visibleRef.current;
+    if (!points.length || x < 0 || x > plotR || containerRef.current?.hasAttribute("data-canvas-failed")) return hideTooltip();
     const pt = points[Math.round(x / slot)];
     if (!pt || pt.value === null) return hideTooltip();
     const r = regime(percentileRank(values, pt.value));
@@ -182,10 +182,10 @@ export default function VolatilityPanel() {
       [
         `Time: ${formatClock(pt.time)}`,
         `Window: ${window} × ${resolution === 60 ? "1m" : `${resolution}s`} returns`,
-        `Session percentile: ${percentileRank(values, pt.value).toFixed(0)}th`,
+        `Retained computed-series percentile: ${percentileRank(values, pt.value).toFixed(0)}th`,
         `Regime: ${r.label}`,
         "",
-        "What this means: Annualized standard deviation of log returns over the window. It measures how much price is moving, independent of volume.",
+        "Display annualized root-mean-square log return (365-day year), not a native risk metric. Retained reconstructed bars can include carry-price zero-volume gap bars. Minimum 10 returns; missing is not zero.",
       ].join("\n"),
       e
     );
@@ -194,8 +194,8 @@ export default function VolatilityPanel() {
   return (
     <Panel
       title="Realized Volatility" icon={<Icon.Pulse />}
-      subtitle={`annualized · ${window} × ${resolution === 60 ? "1m" : `${resolution}s`} log returns`}
-      value={<span className={`tone-${reg.tone}`}>{current === null ? "—" : `${current.toFixed(1)}%`}</span>}
+      subtitle={`Annualized % · ${window} × ${resolution === 60 ? "1m" : `${resolution}s`}`}
+      value={<span className={`tone-${current === null || current === 0 ? "muted" : reg.tone}`}>{current === null ? "Warming" : `${current.toFixed(1)}%`}</span>}
       actions={
         <>
           <Segmented size="xs" value={resolution} onChange={setResolution} options={RESOLUTIONS} ariaLabel="Return interval" />
@@ -204,9 +204,9 @@ export default function VolatilityPanel() {
       }
       footer={
         <div className="study-stats">
-          <Stat label="Regime" value={reg.label} sub={current === null ? undefined : `p${pct.toFixed(0)}`} tone={reg.tone} />
+          <Stat label="Retained regime" value={current === null ? "Warming" : reg.label} sub={current === null ? undefined : `p${pct.toFixed(0)}`} tone={current === null ? "muted" : reg.tone} />
           <Stat
-            label={`ATR 14 · ${timeframe}`}
+            label={`ATR 14 · ${timeframe} · price`}
             value={atr === null ? "—" : formatPriceValue(atr, decimals)}
             sub={atr && lastPrice ? `${((atr / lastPrice) * 100).toFixed(2)}%` : undefined}
           />
@@ -217,10 +217,14 @@ export default function VolatilityPanel() {
             title="Live candle range relative to ATR — above 1× means the candle is already wider than average"
           />
           <Stat
-            label="Parkinson"
+            label="Parkinson · ann.%"
             value={parkinson === null ? "—" : `${parkinson.toFixed(1)}%`}
             title={`High-low volatility estimator over the last ${Math.min(30, completed.length)} ${timeframe} candles, annualized`}
           />
+          <details className="legend-hint" style={{ flex: "0 0 auto" }}>
+            <summary style={{ whiteSpace: "nowrap" }}>Scope</summary>
+            <div style={{ width: "min(360px, 70vw)", whiteSpace: "normal" }}>Display RV: RMS log returns · 365-day year · ≥10 returns · ATR price units · range/ATR unitless · retained population, not native risk.</div>
+          </details>
         </div>
       }
     >

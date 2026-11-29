@@ -178,6 +178,7 @@ export class DisplayStudies {
     bar.volume += trade.quantity;
     if (trade.side === "buy") bar.buyVolume += trade.quantity;
     else if (trade.side === "sell") bar.sellVolume += trade.quantity;
+    else if (trade.side === "unknown") bar.unknownVolume += trade.quantity;
     bar.trades += 1;
     bar.cvd += trade.side === "buy" ? trade.quantity : trade.side === "sell" ? -trade.quantity : 0;
   }

@@ -1,0 +1,1042 @@
+{
+  "schema": 1,
+  "purpose": "Representative public photographs; captioned evidence, not full collector receipts or a qualification gate",
+  "image_count": 25,
+  "image_bytes": 6659991,
+  "source_aliases": {
+    "sparse-offline-demo": "Offline synthetic demo, matched PR2 baseline and latest local PR3 sparse replay; not live-market data",
+    "dense-native-recording": "Generated native replay population, latest local PR3 dense collection; not live-market data"
+  },
+  "scope": {
+    "baseline": "Merged PR2 baseline; only sparse-pr2 images",
+    "candidate": "Retained local PR3 sparse and dense production captures predate the final keyboard-only header-focus repair, which has a separate targeted later pass. Exception: native-occupied-table.png is a supplementary final-bundle capture in an independently created disposable document, not a frame from the earlier dense collection. No stale or failed collection attempt selected.",
+    "limits": "Representative visual evidence only. Local source/instrument owners only; not release authorization, remote CI, numerical reconciliation, frame-rate or GPU-completion proof."
+  },
+  "privacy": "No raw manifest, private path, source UUID, session/view/clock-scope identifier or private reference is included. Inspected safe originals retain exact bytes. Two PNG derivatives retain original pixel scale; one table crop excludes the identity block, one summary crop excludes source/view/clock-scope blocks and masks the opaque session identifier. No app state or app pixels were synthesized to claim a successful step.",
+  "measurement": "Viewport is CSS pixels; image_pixels are physical pixels. Existing paint observations are not screenshot pixels or GPU completion. These photographs show retained pixels only; no timing metric is inferred.",
+  "captures": [
+    {
+      "file": "sparse-pr2-1280.jpg",
+      "title": "Sparse PR2 at 1280",
+      "caption": "PR2 sparse offline-demo replay, 1280-pixel CSS width, DPR1, Graphite; Coinbase BTC-USD spot, primary, balanced layout, 1m Session trades, paused generation 2 / D3485 of 6970 / event 0. Two flat 60000 candles are the real sparse source, not failed paint. Side evidence is the display book/tape. Compare only to the matching-width sparse image; this is not the dense native-recording population.",
+      "build": "merged-pr2-baseline",
+      "source": "sparse-offline-demo",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1280,
+        800
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "3485",
+        "total": "6970",
+        "event": "0"
+      },
+      "domain": "native candle history with display side evidence",
+      "image_pixels": [
+        1280,
+        800
+      ],
+      "sha256": "9e853a30ed7718691c00ea5b872ccc403501c6e292c310700ecdd7746b354f19",
+      "bytes": 189761,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "JPEG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "JFIF and standard ICC color profile; no EXIF"
+      }
+    },
+    {
+      "file": "sparse-pr2-1920.jpg",
+      "title": "Sparse PR2 at 1920",
+      "caption": "PR2 sparse offline-demo replay, 1920-pixel CSS width, DPR1, Graphite; Coinbase BTC-USD spot, primary, balanced layout, 1m Session trades, paused generation 2 / D3485 of 6970 / event 0. Two flat 60000 candles are the real sparse source, not failed paint. Side evidence is the display book/tape. Compare only to the matching-width sparse image; this is not the dense native-recording population.",
+      "build": "merged-pr2-baseline",
+      "source": "sparse-offline-demo",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "3485",
+        "total": "6970",
+        "event": "0"
+      },
+      "domain": "native candle history with display side evidence",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "6de4113f0f3e3ea6b5e1d7473b6273637c165fba834e088f0822d12fe69a3c89",
+      "bytes": 261838,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "JPEG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "JFIF and standard ICC color profile; no EXIF"
+      }
+    },
+    {
+      "file": "sparse-pr3-1280.jpg",
+      "title": "Sparse PR3 at 1280",
+      "caption": "PR3 sparse offline-demo replay, 1280-pixel CSS width, DPR1, Graphite; Coinbase BTC-USD spot, primary, balanced layout, 1m Session trades, paused generation 2 / D3485 of 6970 / event 0. Two flat 60000 candles are the real sparse source, not failed paint. Side evidence is the display book/tape. Compare only to the matching-width sparse image; this is not the dense native-recording population.",
+      "build": "latest-local-pr3-candidate",
+      "source": "sparse-offline-demo",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1280,
+        800
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "3485",
+        "total": "6970",
+        "event": "0"
+      },
+      "domain": "native candle history with display side evidence",
+      "image_pixels": [
+        1280,
+        800
+      ],
+      "sha256": "bcce00f04ad45c3b4bb8e87b352d7ff75d4bfdd5d6b502691fc4921d1d805f9c",
+      "bytes": 197014,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "JPEG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "JFIF and standard ICC color profile; no EXIF"
+      }
+    },
+    {
+      "file": "sparse-pr3-1920.jpg",
+      "title": "Sparse PR3 at 1920",
+      "caption": "PR3 sparse offline-demo replay, 1920-pixel CSS width, DPR1, Graphite; Coinbase BTC-USD spot, primary, balanced layout, 1m Session trades, paused generation 2 / D3485 of 6970 / event 0. Two flat 60000 candles are the real sparse source, not failed paint. Side evidence is the display book/tape. Compare only to the matching-width sparse image; this is not the dense native-recording population.",
+      "build": "latest-local-pr3-candidate",
+      "source": "sparse-offline-demo",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "3485",
+        "total": "6970",
+        "event": "0"
+      },
+      "domain": "native candle history with display side evidence",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "6aaeaf2bf607341001d5cf27f77fa51c39df7fae409373a01d7c00181dcccd4d",
+      "bytes": 266047,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "JPEG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "JFIF and standard ICC color profile; no EXIF"
+      }
+    },
+    {
+      "file": "dense-price.png",
+      "title": "Price, native sides and lower display studies",
+      "caption": "Dense native-recording replay at D1672: 16 one-minute candles, last OHLC 60019 / 60034 / 60019 / 60034, volume 0.072 BTC. Native touch 60031 / 60035 and both native side panels are simultaneously visible. Lower CVD and volume z-score are display studies, not native ladder quantities.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "ea38783ca9b47f85281dc29f1f64e4d929aa2edcd3bcb4880ab88cdb8656d4dd",
+      "bytes": 302213,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "executed-initial-fit.png",
+      "title": "Initial Executed entry",
+      "caption": "First Executed entry before operator adjustments: Profile, 1s, Auto 1; held Fit quantity cap 0.013 BTC. This is not the later manual 0.01 BTC profile ceiling, 5s grouping or explicit refit. A quantity fit affects profile geometry, not the resting-liquidity contrast or native amounts.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "85f0e4a3deb859fb950ad5053c62e8e32ca623ceae15e4d76dddd97501299a40",
+      "bytes": 302660,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "display-bid-ask.png",
+      "title": "Display footprint: Bid × Ask",
+      "caption": "Display projection, one-minute columns and round-row 10 USD bins. Sell (bid) × buy (ask), quantities in base BTC; unknown-side volume belongs in total and exact zero is neutral. Retained-profile POC/VA, VWAP and stacked imbalance are display-domain overlays, not native floor-bin output.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "display footprint",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "e1658af52ce0d6b99816c5cf7b449bfdc4c7e140968dc55b807faeb57bb42962",
+      "bytes": 363175,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "display-delta.png",
+      "title": "Display footprint: Delta",
+      "caption": "Same display domain, Delta mode: buy minus sell, with signed numeric labels and the retained-profile context. This is not native footprint or a market-wide total.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "display footprint",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "3cf4fcc873f4c742c3ee4c5aa3aff3d802a4cb656e5fa62ffb87e5bf6f88ed76",
+      "bytes": 350114,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "precision-price.png",
+      "title": "R3: price precision",
+      "caption": "Price set to 2 decimals, quantity still Native exact. Native book prices and historical candle readout show decimal formatting; selected historical candle closes at 60002.00, while current touch remains 60031.00 / 60035.00. Formatting is not a new observation.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "b859943d22a696b0999775838e387da5351bfa469ad2f80592bbe38a8f11ee3b",
+      "bytes": 313768,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "precision-quantity.png",
+      "title": "R3: quantity precision and original exact title",
+      "caption": "Price returned to Native exact; quantity set to 2 decimals. Visible book sizes carry ≈, and latest native tape quantity is ≈ <0.01 BTC, not zero. The retained original DOM title/readout for that exact visible latest row is text “≈ <0.01”, title “0.002”; price text/title “60034”, side unknown. That title is original read-only capture evidence, not a tooltip painted into this photograph. The native-exact 0.002 BTC latest readout is also visible in dense-price.png. This supports preservation of the original value, not exactness of a rounded label.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "b1c8d4e131310e4dcebb6734202f8c1276d6ba67252e65b2e6eff4f360faef29",
+      "bytes": 310298,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "resting-overlay-off.png",
+      "title": "R6: observed-price overlay off",
+      "caption": "Resting heatmap with Observed price overlay unchecked and readout Off. Native bucket-close/touch marks remain; turning off the optional overlay does not remove native evidence. 5s grouping, fixed contrast ceiling approximately 0.20 BTC; not profile normalization.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "50684e2e94ee22aef1e49dd4e8e381faaf29a8fe4f2dfe3a3761fdd9bbc31721",
+      "bytes": 350642,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "resting-overlay-on.png",
+      "title": "R6: observed-price overlay on",
+      "caption": "Same resting scene with checkbox checked: readout Compatible · 35 observed bucket closes · disconnected. Purple observed-close marks are optional and explicitly disconnected, not an interpolated continuous price path or additional liquidity.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "1a93d3d16fdd41e69d147a73b230aac9928ef3831af9ee47e0bdf8f7ed3e0378",
+      "bytes": 355845,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "native-independent-freezes.png",
+      "title": "Independent native side freezes",
+      "caption": "Order book and Time & sales each show Resume and Replay frozen while the main Price view remains separately inspectable. Historical candle selection is 15:22 UTC / close 60002; current native touch is 60031 / 60035 and latest retained trade is 15:24:19 UTC / 60034 / 0.002 BTC unknown. A still shows the independently owned frozen states, not motion or persistence by itself.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "46b3c0373412161b62c7cdfaedbf83d97c9a3df9b05689421c629f1024bbdee4",
+      "bytes": 306868,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "micro-resting.png",
+      "title": "Micro destination: Resting",
+      "caption": "Micro destination selected, Resting heatmap populated, native order book/OBI/tape simultaneously visible. The contrast remains fixed at approximately 0.20 BTC and 5s grouping; partial/truncated and gap context stay visible. B/A are resting quantities; executed flow is a different domain.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "bf33b6da17d5afbde895900926a415a1104cfa22c7216a9b20c4eb1567d7e045",
+      "bytes": 350886,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "positioning-hyperliquid.png",
+      "title": "Supported Hyperliquid positioning",
+      "caption": "Hyperliquid BTC perpetual, USDT price / BTC base. Supported selected-instrument positioning shows OI 1180 base, Δ +15 and funding −0.00001 fraction per 1h, projected receive time UTC. This is the supported native source, not Coinbase spot positioning. Tick unknown, tick distance unavailable and Partial remain visible; no invented tick metadata.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Hyperliquid BTC perpetual",
+      "units": {
+        "price": "USDT",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "4",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "9a2eaed62026a982957f370a24c1beea5e19bf89dc651f1263d916626fca0600",
+      "bytes": 305440,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "gap-d583-price.png",
+      "title": "D583: price and native-side gap",
+      "caption": "At D583, native touch/depth and OBI are unavailable while retained candles and tape remain. Display Last 60036 is not a substitute for unavailable best bid/ask; unknown coverage is not zero.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "6",
+        "delivery": "583",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "026ee93b2c676afe1014adc45e58d51d9adcc8695554bf991ef15f591b72336b",
+      "bytes": 262364,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "gap-d583-resting.png",
+      "title": "D583: resting gap",
+      "caption": "At D583 the selected historical column is 480000000000 ns, as-of 476000001000 ns, row 59956 USD: eligible measured bid/ask quantities are zero. The current post-gap ladder is independently unavailable; this does not invalidate the historical measured zero or make current missing depth zero. Many historical columns were sampled, with potentially off-screen positive quantities; the photograph does not establish an entirely empty historical window. Source eligibility metadata, not a fabricated liquidity history, determines this distinction.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "6",
+        "delivery": "583",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "c53ec2291aa6507b8b07f57c617a92227f9a4b966c3a1191928086686552b8f9",
+      "bytes": 271783,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "gap-d584-price.png",
+      "title": "D584: empty history after the gap",
+      "caption": "At D584 the Price panel says No candles in available history; native book unavailable, tape has no prints, lower studies warming. This empty retained-history state is distinct from the D0 unavailable source state.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "7",
+        "delivery": "584",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "6160b233bc80bff0fbcf512cd65346cc101d5bec8a349b6459604377fe35cf0c",
+      "bytes": 172717,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "gap-d584-resting.png",
+      "title": "D584: resting gap and empty tape",
+      "caption": "At D584 the selected historical column remains 480000000000 ns, as-of 476000001000 ns, row 59956 USD: eligible measured bid/ask quantities are zero. Independently, the current post-gap ladder is unavailable, current tape empty and lower studies warming. Historical sampled columns can include off-screen positive quantities; this photograph is not proof of an empty historical window or recovered current depth. Source eligibility metadata is preserved; no liquidity is fabricated.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "7",
+        "delivery": "584",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "3a00d9a295f4fc5747e0a7daaec6d23b897ab5b10f258a9d68f3f5ca51e69ca8",
+      "bytes": 179614,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "unavailable-d0-price.png",
+      "title": "D0: unavailable candle history",
+      "caption": "At D0 Price says Candle history unavailable, native touch/depth unavailable, no retained prints and warming studies. No earlier candles are inferred.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "8",
+        "delivery": "0",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "1742641c15cfd287089343b2048c2525f3f8c33daeb1f3561ad80324c403be59",
+      "bytes": 171631,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "unavailable-d0-resting.png",
+      "title": "D0: unavailable resting evidence",
+      "caption": "At D0 the hatched resting field says No eligible resting liquidity in this window; missing evidence is not zero. The readout reports clock time unavailable and resting quantities unavailable. The placeholder axis is not an observed market range.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "8",
+        "delivery": "0",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        1920,
+        1080
+      ],
+      "sha256": "e0b3395f8bbd76e1074d5cfe754d9124e2b656e796e0ac368c8af29a9bf3a5b9",
+      "bytes": 183553,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "narrow-paper-price.png",
+      "title": "Paper, narrow viewport",
+      "caption": "390×844 CSS pixels, DPR1, Paper. Populated Price and compact source/prefix footer; horizontally constrained controls/readout have scroll affordances. This is a representative narrow Price frame, not proof of all off-screen panes or all keyboard interactions.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        390,
+        844
+      ],
+      "dpr": 1,
+      "theme": "Paper",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        390,
+        844
+      ],
+      "sha256": "95aef3114caa8c1f1684d0883625bd6f0536275ad8b866357467b4c1b1202e7f",
+      "bytes": 65684,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "dense-price-dpr2.png",
+      "title": "Dense Price at DPR2",
+      "caption": "1920×1080 CSS pixels at DPR2, retained as 3840×2160 image pixels. Same dense Price/native-side composition at source resolution; this is not a 3840-CSS-pixel viewport or evidence of frame rate.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 2,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native evidence with separately labeled display studies",
+      "image_pixels": [
+        3840,
+        2160
+      ],
+      "sha256": "a68eebe42441e7d205550148b2eaabd3e242f6054fa48e7af1dcd4f690790431",
+      "bytes": 757911,
+      "derivative": {
+        "type": "byte-identical-original"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "native-exact-historical-current.png",
+      "title": "Native exact selection: historical versus current",
+      "caption": "Lossless unscaled crop with one opaque black rectangle over the session identifier only. Exact selected historical sample: bucket 1355000000000 ns, price 60005 USD, SELL 0.004 / BUY 0.002 / unknown 0.006 BTC, origin 59950, row 12, cropped rows 6–27/32, historical receive-mono sample 1351000001000 ns. Current generation 2 / admission D1672 / event 0 is explicitly not the historical sample reference. Source/view/clock-scope identity blocks lie outside this crop; no numeric measurement was reconstructed.",
+      "build": "latest-local-pr3-candidate",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native floor-binned executed footprint",
+      "image_pixels": [
+        310,
+        206
+      ],
+      "sha256": "0a76e69ac70f59d827f8f4163639d2f2f63fba2b3ebd847a21116736e04256b2",
+      "bytes": 26139,
+      "derivative": {
+        "type": "lossless-unscaled-crop-and-opaque-mask",
+        "crop": [
+          1141,
+          282,
+          1451,
+          488
+        ],
+        "opaque_masks": [
+          [
+            1147,
+            435,
+            1412,
+            454
+          ]
+        ],
+        "mask_color": "#000000",
+        "coordinate_convention": "original-image pixels, left/top inclusive, right/bottom exclusive"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    },
+    {
+      "file": "native-occupied-table.png",
+      "title": "Native floor-binned occupied table",
+      "caption": "Lossless unscaled crop of the actual occupied exact table below its identity block, from a supplementary final-bundle capture in an independently created disposable document at 1920×1080 CSS, Graphite, DPR1, generation 2 / D1672 / event 0. A genuine End-key action widened the inspector to 640 CSS pixels. All headers and the occupied row are visible: Price lower bound 60005 USD | Executed sell 0.004 | Executed buy 0.002 | Unknown side 0.006 BTC. The program explicitly selected the separate native pane's 30s window / 5s buckets / Auto 5 grouping and historical bucket 1355000000000 ns; it did not select the global 1m interval for this document. The matching native view/DTO was read before and after capture; one unrelated visualization response body was unavailable and was recorded, not accepted as evidence. Neighboring rows say No observation, not zero. This floor-binned native table is not display round-row 10 aggregation. The earlier partial-column table photograph and mapping remain private historical diagnostics; this is a supplement, not a replacement claim about the earlier dense collection. Use the unchanged companion summary for historical/current distinction.",
+      "build": "final-local-pr3-bundle-supplementary-capture",
+      "source": "dense-native-recording",
+      "instrument": "Coinbase BTC-USD spot",
+      "units": {
+        "price": "USD",
+        "quantity": "BTC"
+      },
+      "viewport_css": [
+        1920,
+        1080
+      ],
+      "dpr": 1,
+      "theme": "Graphite",
+      "prefix": {
+        "generation": "2",
+        "delivery": "1672",
+        "total": "1744",
+        "event": "0"
+      },
+      "domain": "native floor-binned executed footprint",
+      "image_pixels": [
+        622,
+        245
+      ],
+      "sha256": "b5b0a052af63e1f1470fea646c5e1be33a1974cca7558d9d2435c52dd06d2d0b",
+      "bytes": 42026,
+      "derivative": {
+        "type": "lossless-unscaled-crop",
+        "crop": [
+          821,
+          190,
+          1443,
+          435
+        ],
+        "coordinate_convention": "original-image pixels, left/top inclusive, right/bottom exclusive"
+      },
+      "metadata": {
+        "format": "PNG",
+        "mode": "RGB",
+        "exif_entries": 0,
+        "embedded_metadata": "none"
+      }
+    }
+  ]
+}

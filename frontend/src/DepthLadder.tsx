@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { GroupedLadder, GroupedLevel } from './api';
-import { label, timestamp } from './format';
-import { Details, Empty, Panel, Reasons, Value } from './WorkflowUI';
+import { formatDisplayDecimal, label, timestamp } from './format';
+import { useAnalyticalPrecision } from './integration/AnalyticalPrecision';
+import { Details, Empty, Panel, Reasons } from './WorkflowUI';
 import { decimalPadding, decimalPlaces, depthChanges, depthFraction, depthKey, depthMaximum, depthQuantity } from './depth-ladder-model';
 import type { DepthChange } from './depth-ladder-model';
 
@@ -30,16 +31,53 @@ export interface DepthLadderProps {
   extra?: ReactNode;
 }
 
-function AlignedValue({ value, places }: { value: string; places: number }) {
-  return <span className="dom-aligned"><span className="number" title={value}>{value}</span><span className="dom-decimal-padding" aria-hidden="true">{decimalPadding(value, places)}</span></span>;
+function AlignedValue({ value, display, places }: { value: string; display: string; places: number }) {
+  return <span className="dom-aligned"><span className="number" title={value}>{display}</span><span className="dom-decimal-padding" aria-hidden="true">{decimalPadding(display, places)}</span></span>;
 }
 
 export function DepthLadder({ data, loading, error, frozen, viewPaused, active = true, rows, onRows, onFreeze, crosshair, onPrice, pinned, onPin, priceStep, onPriceStep, unit, onUnit, cumulative, onCumulative, sourceMode, extra }: DepthLadderProps) {
+  const displayPrecision = useAnalyticalPrecision();
   const scroll = useRef<HTMLDivElement>(null);
   const middle = useRef<HTMLTableRowElement>(null);
   const table = useRef<HTMLTableElement>(null);
   const headerAction = useRef<HTMLButtonElement | null>(null);
   const settings = useRef<HTMLDetailsElement>(null);
+  const positionSettings = useCallback(() => {
+    const disclosure = settings.current;
+    const trigger = disclosure?.querySelector<HTMLElement>(':scope > summary');
+    const menu = disclosure?.querySelector<HTMLElement>(':scope > .dom-settings-panel');
+    if (!menu || !trigger) return;
+    if (!active || !disclosure?.open) {
+      menu.style.visibility = 'hidden';
+      return;
+    }
+    const viewport = window.visualViewport;
+    const stage = trigger.closest<HTMLElement>('.task-stage')?.getBoundingClientRect();
+    const left = Math.max(viewport?.offsetLeft ?? 0, stage?.left ?? 0) + 8;
+    const top = Math.max(viewport?.offsetTop ?? 0, stage?.top ?? 0) + 8;
+    const right = Math.min((viewport?.offsetLeft ?? 0) + (viewport?.width ?? document.documentElement.clientWidth), stage?.right ?? Infinity) - 8;
+    const bottom = Math.min((viewport?.offsetTop ?? 0) + (viewport?.height ?? document.documentElement.clientHeight), stage?.bottom ?? Infinity) - 8;
+    const anchor = trigger.getBoundingClientRect();
+    const below = Math.max(0, bottom - anchor.bottom - 4);
+    const above = Math.max(0, anchor.top - top - 4);
+    // Choose a side by available space, not the expanded content height. The
+    // menu scrolls on that side and never grows across its own trigger.
+    const placeBelow = below >= above;
+    menu.style.position = 'fixed';
+    menu.style.width = `${Math.min(340, Math.max(0, right - left))}px`;
+    menu.style.maxHeight = `${placeBelow ? below : above}px`;
+    const bounds = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(left, Math.min(anchor.right - bounds.width, right - bounds.width))}px`;
+    menu.style.top = `${placeBelow ? anchor.bottom + 4 : anchor.top - 4 - bounds.height}px`;
+    menu.style.visibility = 'visible';
+  }, [active]);
+  useLayoutEffect(() => {
+    positionSettings();
+    if (!active || !settings.current?.open) return;
+    // Placement runs in the owner's layout effect, after this child effect.
+    const frame = requestAnimationFrame(positionSettings);
+    return () => cancelAnimationFrame(frame);
+  });
   const focusedRow = useRef<HTMLTableRowElement | null>(null);
   useLayoutEffect(() => {
     if (!active) return;
@@ -56,15 +94,53 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
       if (!disclosure.open || !(event.target instanceof Node) || disclosure.contains(event.target)) return;
       const restoreFocus = event.type === 'pointerdown' && disclosure.contains(document.activeElement);
       disclosure.open = false;
+      positionSettings();
       if (restoreFocus) disclosure.querySelector<HTMLElement>(':scope > summary')?.focus({ preventScroll: true });
     };
     document.addEventListener('pointerdown', dismissOutside, true);
     document.addEventListener('focusin', dismissOutside);
+    const observer = new ResizeObserver(positionSettings);
+    observer.observe(disclosure);
+    const menu = disclosure.querySelector<HTMLElement>(':scope > .dom-settings-panel');
+    if (menu) observer.observe(menu);
+    const stage = disclosure.closest('.task-stage');
+    if (stage) observer.observe(stage);
+    const panel = disclosure.closest('.depth-ladder');
+    if (panel) observer.observe(panel);
+    const dismissWithEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== 'Escape' || !disclosure.open) return;
+      const nested = (event.target as HTMLElement).closest<HTMLDetailsElement>('details[open]');
+      if (nested && nested !== disclosure) {
+        event.preventDefault();
+        event.stopPropagation();
+        nested.open = false;
+        nested.querySelector<HTMLElement>(':scope > summary')?.focus({ preventScroll: true });
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      disclosure.open = false;
+      positionSettings();
+      disclosure.querySelector<HTMLElement>(':scope > summary')?.focus({ preventScroll: true });
+    };
+    disclosure.addEventListener('toggle', positionSettings);
+    disclosure.addEventListener('keydown', dismissWithEscape);
+    window.addEventListener('resize', positionSettings);
+    window.addEventListener('scroll', positionSettings, true);
+    window.visualViewport?.addEventListener('resize', positionSettings);
+    window.visualViewport?.addEventListener('scroll', positionSettings);
     return () => {
+      observer.disconnect();
+      disclosure.removeEventListener('toggle', positionSettings);
+      disclosure.removeEventListener('keydown', dismissWithEscape);
+      window.removeEventListener('resize', positionSettings);
+      window.removeEventListener('scroll', positionSettings, true);
+      window.visualViewport?.removeEventListener('resize', positionSettings);
+      window.visualViewport?.removeEventListener('scroll', positionSettings);
       document.removeEventListener('pointerdown', dismissOutside, true);
       document.removeEventListener('focusin', dismissOutside);
     };
-  }, [active]);
+  }, [active, positionSettings]);
   const [following, setFollowing] = useState(true);
   const follow = useRef(true);
   const expectedScroll = useRef<number | null>(null);
@@ -77,7 +153,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
     const asks = data?.rows.filter(row => row.side === 'ask').reverse() ?? [];
     return { bids, asks, all: [...asks, ...bids] };
   }, [data]);
-  const quantityUnit = unit === 'base' ? data?.unit : data?.quote_unit;
+  const quantityUnit = (unit === 'base' ? data?.unit : data?.quote_unit) || `${unit} unit unknown`;
   const diagnostic = !!error || !data?.eligible;
   const summary = diagnostic ? null : data?.summary;
   const bothSides = ordered.bids.length > 0 && ordered.asks.length > 0;
@@ -88,10 +164,10 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
   if (scale.current.denominator === null && !diagnostic && ordered.all.length) scale.current.denominator = depthMaximum(ordered.all.map(row => depthQuantity(row, unit)));
   const denominator = scale.current.denominator;
   const precision = useMemo(() => ({
-    price: Math.max(0, ...ordered.all.map(row => decimalPlaces(row.price))),
-    quantity: Math.max(0, ...ordered.all.map(row => decimalPlaces(depthQuantity(row, unit)))),
-    cumulative: Math.max(0, ...ordered.all.map(row => decimalPlaces(unit === 'base' ? row.cumulative_base : row.cumulative_quote))),
-  }), [ordered, unit]);
+    price: Math.max(0, ...ordered.all.map(row => decimalPlaces(formatDisplayDecimal(row.price, displayPrecision.price)))),
+    quantity: Math.max(0, ...ordered.all.map(row => decimalPlaces(formatDisplayDecimal(depthQuantity(row, unit), displayPrecision.quantity)))),
+    cumulative: Math.max(0, ...ordered.all.map(row => decimalPlaces(formatDisplayDecimal(unit === 'base' ? row.cumulative_base : row.cumulative_quote, displayPrecision.quantity)))),
+  }), [ordered, unit, displayPrecision.price, displayPrecision.quantity]);
 
   const suspendFollow = useCallback(() => {
     follow.current = false;
@@ -181,12 +257,12 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
       onFocus={event => { focusedRow.current = event.currentTarget; onPrice(row.price); }}
       onBlur={event => { if (event.relatedTarget) focusedRow.current = null; onPrice(null); }}>
       <td title={best ? `Bucket containing native best ${row.side}: ${nativeBest}` : undefined}>{row.side}{best && <span className="dom-best-marker" aria-label={`native best ${row.side} bucket`}> •</span>}</td>
-      <td><button type="button" className="dom-pin" aria-label={`Pin DOM price ${row.price}`} aria-pressed={pinned === row.price} title={pinned === row.price ? 'Pinned price · activate to release, or press Escape' : 'Pin this exact price across linked views'} onClick={() => onPin(pinned === row.price ? null : row.price)}><AlignedValue value={row.price} places={precision.price} /></button></td>
+      <td><button type="button" className="dom-pin" aria-label={`Pin DOM price ${row.price}`} aria-pressed={pinned === row.price} title={pinned === row.price ? 'Pinned price · activate to release, or press Escape' : 'Pin this exact price across linked views'} onClick={() => onPin(pinned === row.price ? null : row.price)}><AlignedValue value={row.price} display={formatDisplayDecimal(row.price, displayPrecision.price)} places={precision.price} /></button></td>
       <td className="dom-quantity" style={{ '--depth-width': `${(width ?? 0) * 100}%` } as CSSProperties}>
         {width !== null && <span className="dom-depth-bar" aria-hidden="true" />}
-        <AlignedValue value={quantity} places={precision.quantity} />
+        <AlignedValue value={quantity} display={formatDisplayDecimal(quantity, displayPrecision.quantity)} places={precision.quantity} />
       </td>
-      {cumulative && <td className="dom-cumulative"><AlignedValue value={unit === 'base' ? row.cumulative_base : row.cumulative_quote} places={precision.cumulative} /></td>}
+      {cumulative && <td className="dom-cumulative"><AlignedValue value={unit === 'base' ? row.cumulative_base : row.cumulative_quote} display={formatDisplayDecimal(unit === 'base' ? row.cumulative_base : row.cumulative_quote, displayPrecision.quantity)} places={precision.cumulative} /></td>}
     </tr>;
   };
   const stepOptions = data?.step_options ?? [];
@@ -213,26 +289,32 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
             <label><input type="checkbox" aria-label="Cumulative depth" checked={cumulative} onChange={event => onCumulative(event.target.checked)} />Cumulative</label>
             <label><input type="checkbox" aria-label="Follow midpoint" checked={following} onChange={event => event.target.checked ? resumeFollow() : suspendFollow()} />Follow midpoint</label>
           </div>
-          <div className="dom-scale"><button aria-label="Recenter DOM" onClick={resumeFollow}>Recenter</button><span>{diagnostic ? 'Bar scale unavailable' : <>Bar cap: <Value value={denominator} /> {quantityUnit ?? ''}</>}</span><button disabled={diagnostic || !ordered.all.length} onClick={() => setScaleRevision(value => value + 1)}>Rescale depth</button></div>
+          <div className="dom-scale"><button aria-label="Recenter DOM" onClick={resumeFollow}>Recenter</button><span>{diagnostic ? 'Bar scale unavailable' : <>Bar cap: <span className="number" title={denominator ?? '—'}>{formatDisplayDecimal(denominator, displayPrecision.quantity)}</span> {quantityUnit}</>}</span><button disabled={diagnostic || !ordered.all.length} onClick={() => setScaleRevision(value => value + 1)}>Rescale depth</button></div>
           {held && <p className="dom-notice warning">Frozen DOM snapshot{viewPaused ? ' · global view paused' : ''}</p>}
           {error && <p className="dom-notice error">DOM update unavailable · displaying retained snapshot: {error}</p>}
           <Reasons reasons={data?.reasons ?? []} />
           {summary && <dl className="dom-native-summary">
-            <dt>Midpoint</dt><dd className="number">{summary.midpoint} {data?.quote_unit}</dd>
-            <dt>Spread</dt><dd className="number">{summary.spread} {data?.quote_unit} · {summary.spread_ticks} ticks</dd>
-            <dt>Spread bps</dt><dd className="number">{summary.spread_bps}</dd>
-            <dt>Native best bid</dt><dd className="number">{summary.best_bid} {data?.quote_unit}</dd>
-            <dt>Native best ask</dt><dd className="number">{summary.best_ask} {data?.quote_unit}</dd>
+            <dt>Midpoint</dt><dd className="number" title={summary.midpoint}>{formatDisplayDecimal(summary.midpoint, displayPrecision.price)} {data?.quote_unit}</dd>
+            <dt>Spread</dt><dd className="number" title={summary.spread}>{formatDisplayDecimal(summary.spread, displayPrecision.price)} {data?.quote_unit} · {summary.spread_ticks == null ? 'Tick distance unavailable' : `${summary.spread_ticks} ticks`}</dd>
+            <dt>Spread bps</dt><dd className="number" title={summary.spread_bps}>{formatDisplayDecimal(summary.spread_bps, displayPrecision.quantity)}</dd>
+            <dt>Native best bid</dt><dd className="number" title={summary.best_bid}>{formatDisplayDecimal(summary.best_bid, displayPrecision.price)} {data?.quote_unit}</dd>
+            <dt>Native best ask</dt><dd className="number" title={summary.best_ask}>{formatDisplayDecimal(summary.best_ask, displayPrecision.price)} {data?.quote_unit}</dd>
           </dl>}
           <details className="dom-scope"><summary>Scope & provenance</summary>
             <p className="caption">Aggregated L2 resting liquidity, not individual orders or executions. DOM grouping is independent of chart grouping. Displayed row limits do not change native retained depth.</p>
-            <p className="caption">{data?.coverage?.full_depth ? 'Full-depth feed' : 'Partial / unknown outside scope'} · displayed {ordered.bids.length} bid / {ordered.asks.length} ask rows. Native mode: {data?.source_mode ?? 'unknown'} · subscribed depth: {data?.coverage?.subscribed_depth ?? 'unknown'} · retained {data?.coverage?.retained_bid_levels ?? '—'} bid / {data?.coverage?.retained_ask_levels ?? '—'} ask levels. Group step <Value value={data?.step} /> · quantity {quantityUnit ?? 'unknown'}.</p>
-            <p className="caption">Bars share a held scale; values above the cap saturate. Rescale explicitly to the current displayed maximum. Brief left/right outlines show observed size increases/decreases at the same side and price, not trades or cancellations. Missing or newly visible rows imply no change. Native best buckets are bold; their exact native prices are in evidence.</p>
-            <Details title={`${diagnostic ? 'Unavailable / diagnostic' : held ? 'Frozen grouped evidence' : 'Eligible grouped evidence'} · as of ${timestamp(data?.asof?.receive_wall_ns)}`} value={data} />
+            <p className="caption">{data?.coverage?.full_depth ? 'Full-depth feed' : 'Partial / unknown outside scope'} · displayed {ordered.bids.length} bid / {ordered.asks.length} ask rows. Native mode: {data?.source_mode ?? 'unknown'} · subscribed depth: {data?.coverage?.subscribed_depth ?? 'unknown'} · retained {data?.coverage?.retained_bid_levels ?? '—'} bid / {data?.coverage?.retained_ask_levels ?? '—'} ask levels. Group step <span className="number" title={data?.step}>{formatDisplayDecimal(data?.step, displayPrecision.price)}</span> · quantity {quantityUnit}.</p>
+            <p className="caption">Bars share a held scale; values above the cap saturate. Rescale explicitly to the current displayed maximum. Brief left/right outlines show observed size increases/decreases at the same side and price, not trades or cancellations. Missing or newly visible rows imply no change. Native best buckets are bold; ungrouped native touches are shown separately. Display precision never changes native evidence, grouping, pins or cursor prices.</p>
+            <Details lazy active={active} title={`${diagnostic ? 'Unavailable / diagnostic' : held ? 'Frozen grouped evidence' : 'Eligible grouped evidence'} · as of ${timestamp(data?.asof?.receive_wall_ns)}`} value={data} />
           </details>
         </div>
       </details>
     </div>
+    <div className="dom-touch-strip" aria-label="Ungrouped native best prices">
+      <span className="bid">Bid <strong className="number" title={summary?.best_bid}>{formatDisplayDecimal(summary?.best_bid, displayPrecision.price)}</strong></span>
+      <span className="ask">Ask <strong className="number" title={summary?.best_ask}>{formatDisplayDecimal(summary?.best_ask, displayPrecision.price)}</strong></span>
+      <span className="dom-touch-unit">{data?.quote_unit || 'quote unit unknown'} · native touch, not bucket</span>
+    </div>
+    <div className="dom-native-spread" aria-label="Native spread">{summary ? <>Spread <span className="number" title={summary.spread}>{formatDisplayDecimal(summary.spread, displayPrecision.price)}</span> {data?.quote_unit || 'quote unit unknown'} · {summary.spread_ticks == null ? 'Tick distance unavailable' : `${summary.spread_ticks} ticks`}</> : 'Spread unavailable'}</div>
     <div ref={scroll} className="scroll ladder-scroll" tabIndex={0} role="region" aria-label="Order book depth"
       onWheel={suspendFollow} onTouchStart={suspendFollow}
       onPointerDown={event => { if (event.target === event.currentTarget) suspendFollow(); }}
@@ -246,7 +328,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
       }}>
       {!ordered.all.length ? <Empty>No eligible grouped depth. Unknown coverage is not zero.</Empty> : <table ref={table} className={`ladder${diagnostic ? ' dom-diagnostic' : ''}`} data-testid="grouped-ladder"><thead><tr><th scope="col">Side</th><th scope="col" title={data?.quote_unit}>Price {data?.quote_unit ?? '—'}</th><th scope="col" title={quantityUnit}>Qty {quantityUnit ?? '—'}</th>{cumulative && <th scope="col" aria-label={`Cumulative ${quantityUnit ?? 'unit unavailable'}`} title={`Cumulative ${quantityUnit ?? 'unit unavailable'}`}>Σ {quantityUnit ?? '—'}</th>}</tr></thead><tbody>
         {ordered.asks.map(renderRow)}
-        <tr ref={middle} className="dom-spread"><td colSpan={cumulative ? 4 : 3}>{summary ? <span>Spread <span className="number">{summary.spread}</span> {data?.quote_unit} · <span className="number">{summary.spread_ticks}</span> ticks</span> : <span>Spread unavailable</span>}</td></tr>
+        <tr ref={middle} className="dom-spread" aria-hidden="true"><td colSpan={cumulative ? 4 : 3} /></tr>
         {ordered.bids.map(renderRow)}
       </tbody></table>}
     </div>

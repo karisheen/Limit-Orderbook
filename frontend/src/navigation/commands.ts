@@ -10,10 +10,11 @@ export const DESTINATIONS: readonly { id: Destination; label: string; short: str
   { id: 'system', label: 'System', short: 'System', description: 'Connection health, diagnostics and source details' },
 ];
 export type ChartView = 'footprint' | 'price' | 'orderflow' | 'book';
+export type PresentationView = ChartView | 'resting' | 'executed' | 'native-footprint';
 export type ControlRequest = { control: 'instrument' | 'presets' | 'layouts' | 'display' };
 export type ShellCommand =
   | { kind: 'destination'; destination: Destination }
-  | { kind: 'view'; view: ChartView }
+  | { kind: 'view'; view: PresentationView }
   | ({ kind: 'control' } & ControlRequest);
 
 type DirectoryAction = ShellCommand | { kind: 'help' };
@@ -44,6 +45,9 @@ const DIRECTORY: readonly DirectoryEntry[] = [
   { id: 'view-price', label: 'Price action', category: 'Chart view', description: 'Show the existing price view', aliases: ['candles', 'candlestick', 'price chart'], action: { kind: 'view', view: 'price' } },
   { id: 'view-orderflow', label: 'Liquidity & flow', category: 'Chart view', description: 'Show the existing native liquidity and flow view', aliases: ['orderflow', 'order flow', 'heatmap', 'cvd', 'ofi'], action: { kind: 'view', view: 'orderflow' } },
   { id: 'view-book', label: 'Native book & tape', category: 'Chart view', description: 'Show the existing exact book and tape view', aliases: ['dom', 'depth', 'order book', 'time sales', 'prints'], action: { kind: 'view', view: 'book' } },
+  { id: 'view-resting', label: 'Resting', category: 'Chart view', description: 'Inspect historical native resting depth', aliases: ['historical depth', 'resting flow', 'resting studies', 'resting overlay'], action: { kind: 'view', view: 'resting' } },
+  { id: 'view-executed', label: 'Executed', category: 'Chart view', description: 'Inspect admitted native executed flow', aliases: ['executed flow', 'executed studies', 'trade evidence', 'executed inspection'], action: { kind: 'view', view: 'executed' } },
+  { id: 'view-native-footprint', label: 'Native footprint', category: 'Chart view', description: 'Inspect native footprint aggregates', aliases: ['native aggregates', 'native flow', 'native studies', 'native inspection'], action: { kind: 'view', view: 'native-footprint' } },
   { id: 'control-presets', label: 'Layout presets', category: 'Control', description: 'Open the selector; choose a preset there to apply it', aliases: ['grid', 'workspace presets', 'edit layout', 'panels'], action: { kind: 'control', control: 'presets' } },
   ...Object.entries(GRID_PRESETS).map(([id, preset]): DirectoryEntry => ({
     id: `preset-${id}`, label: `${preset.label} preset`, category: 'Grid preset',

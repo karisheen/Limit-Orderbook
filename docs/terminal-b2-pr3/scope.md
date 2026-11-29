@@ -1,0 +1,14 @@
+# Scope of the outgoing range
+
+[inventory.txt](inventory.txt) is the sorted path set relative to qualified main `718afbc4d06bca50dea1cde67e286b896935f315`, including the inventory itself. It is not a list of all files that were read.
+
+| Changed area | What the change owns |
+|---|---|
+| Frontend presentation | Existing analytical stage, explicit lens commands, native component placement and disclosure, chart/axis labels, held profile scale, native/display readouts, responsive geometry and keyboard focus. The native Price/positioning hooks pause polling during pending operations without changing financial ownership. |
+| Frontend display projection | Explicitly accumulate the unknown-side quantity from native-admitted inputs alongside buy/sell through the existing display pipeline. Preserve admission, cutoff, POC/VA, imbalance, OFI, CVD and other validated financial/study definitions. Unknown is never derived by subtracting two rounded labels. |
+| Browser preferences | Use the existing optional `nativeView` to distinguish absence from an explicit or restored valid legacy view. Old named layouts keep their historical interpretation; a fresh recommendation isn't written as a user choice. No new key, destination grid store or schema version. |
+| Regression coverage | Targeted unit, real-backend Chromium and one backend test-file change. The native candle fixture adds a receive/exchange minute-boundary negative, not a production pricing change. Existing side, chart, workflow, keyboard, quality-strip and grid assertions still require observable outcomes. |
+| Evidence tools | `tools/pr3_native_population.py` writes a test-only source-schema replay into an explicit private directory. `tools/pr3_validate_population.py` independently compares ordinary native responses with verified source inputs. `tools/capture_pr3_evidence.mjs` operates the local production UI and records private observations; it does not set financial data or replace the renderer. |
+| Documentation and images | Updated terminal/visualization operator contracts and this bounded review packet. [Gallery](gallery.md) distinguishes original full frames and unscaled derivatives from the much larger private diagnostic corpus. |
+
+**Not changed:** production Python code, HTTP/WS endpoints or DTOs, recording/DB schemas, dependency versions or locks, CI workflows, hook scripts, render backends, capacity or mutation deadlines. Paper, costs/risk, accounting, live trading, Capture, event investigation, Research, System telemetry and deployment are not PR 3 implementation slices. Synthetic-recording versus memory-demo labels in shared chrome clarify provenance; they do not introduce recording or replay operations. The existing per-document providers remain above navigation. See [operator rollback](operate.md#rollback-and-next-approval-boundary) and the [separate owner handoff](handoff.md).

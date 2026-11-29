@@ -100,26 +100,27 @@ async function sameOwner(page: Page, before: Frame, mutations: number) {
 const themeControl = (page: Page) => page.getByRole('combobox', { name: 'Theme', exact: true });
 const chartTabs = (page: Page) => page.getByRole('tablist', { name: 'Chart workspace', exact: true });
 
-test('fresh Graphite keeps the existing Order flow layout and Footprint default view', async ({ page }) => {
+test('fresh Graphite opens Price while preserving the balanced layout and independent theme choice', async ({ page }) => {
   const frame = await openDemo(page);
   await expect(themeControl(page)).toHaveValue('dark-dull');
   await expect(themeControl(page).getByRole('option', { name: 'Graphite', exact: true })).toHaveAttribute('value', 'dark-dull');
-  await expect(chartTabs(page).getByRole('tab', { name: 'Footprint', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('region', { name: 'Footprint', exact: true })).toBeVisible();
+  await expect(chartTabs(page).getByRole('tab', { name: 'Price action', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('price-chart')).toBeVisible();
   for (const name of ['Chart panel', 'Order book panel', 'Book imbalance panel', 'Time & sales panel', 'Cumulative delta panel', 'Volume Z-score panel']) {
     await expect(page.getByRole('region', { name, exact: true })).toBeVisible();
   }
   await expect.poll(async () => (await preferences(page)).workspace?.preset).toBe('balanced');
   const before = layout((await preferences(page)).workspace);
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark-dull');
-  expect(before.nativeView).toBe('footprint');
+  // Recommendations do not serialize consent to a chart view.
+  expect(before.nativeView).toBeUndefined();
   const mutations = owners.get(page)!.mutations.length;
   for (const value of ['light-dull', 'dark-dull']) {
     await themeControl(page).selectOption(value);
     await expect(themeControl(page)).toHaveValue(value);
     await expect(page.locator('html')).toHaveAttribute('data-theme', value);
     expect(layout((await preferences(page)).workspace)).toEqual(before);
-    await expect(chartTabs(page).getByRole('tab', { name: 'Footprint', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(chartTabs(page).getByRole('tab', { name: 'Price action', exact: true })).toHaveAttribute('aria-selected', 'true');
     await sameOwner(page, frame, mutations);
   }
 });
@@ -129,6 +130,7 @@ test('all six saved themes restore independently of workspace layout and v3 char
   for (const [value, label] of themes) {
     await expect(themeControl(page).getByRole('option', { name: label, exact: true })).toHaveAttribute('value', value);
   }
+  await chartTabs(page).getByRole('tab', { name: 'Footprint', exact: true }).click();
   await page.getByRole('region', { name: 'Footprint', exact: true }).getByRole('radio', { name: 'Delta', exact: true }).click();
   await page.getByRole('button', { name: 'Chart layers', exact: true }).click();
   await page.getByRole('menuitemcheckbox', { name: /^Traded-volume heatmap/ }).click();
@@ -221,9 +223,12 @@ test.describe('historical v2 preferences', () => {
 
   test('hydrates saved Midnight and chart settings, migrates legacy visibility, and restores actual v3 on reload', async ({ page }) => {
     const frame = await openDemo(page);
+    // UI-only migration restores display settings, not an analytical workspace choice.
+    await expect(chartTabs(page).getByRole('tab', { name: 'Price action', exact: true })).toHaveAttribute('aria-selected', 'true');
     const assertMigrated = async () => {
       await expect(themeControl(page)).toHaveValue('dark');
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await chartTabs(page).getByRole('tab', { name: 'Footprint', exact: true }).click();
       const footprint = page.getByRole('region', { name: 'Footprint', exact: true });
       await expect(footprint.getByRole('radio', { name: 'Volume', exact: true })).toHaveAttribute('aria-checked', 'true');
       await expect(page.getByRole('region', { name: 'Order book panel', exact: true })).toHaveCount(0);

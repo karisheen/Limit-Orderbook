@@ -74,7 +74,7 @@ test('reference study modes and native charts share one session without exchange
     await choose(footprint.getByRole('radiogroup', { name: 'Footprint cell mode', exact: true }), mode);
   }
   await page.getByRole('combobox', { name: 'All candle intervals', exact: true }).selectOption('5m');
-  await expect(footprint.locator('.panel-subtitle')).toContainText('· 5M ·');
+  await expect(footprint.locator('.panel-subtitle')).toContainText(/\b5m\b/);
   await footprint.getByRole('button', { name: /^Indicators/ }).click();
   const vwap = page.getByRole('menuitemcheckbox', { name: /^Session VWAP/ });
   const before = await vwap.getAttribute('aria-checked');
@@ -133,7 +133,7 @@ test('reference study modes and native charts share one session without exchange
   await expect(page.getByTestId('chart-pane-heatmap').getByTestId('market-charts')).toHaveAttribute('data-painted-view-id', /.+/);
   await charts.getByRole('tab', { name: 'Footprint', exact: true }).click();
   await expect(footprint).toBeVisible();
-  await expect(footprint.locator('.panel-subtitle')).toContainText('· 1M ·');
+  await expect(footprint.locator('.panel-subtitle')).toContainText(/\b1M\b/);
   await expect(footprint.getByRole('radio', { name: 'Bid × Ask', exact: true })).toHaveAttribute('aria-checked', 'true');
   await page.getByRole('button', { name: 'Workflow inspector', exact: true }).click();
   await page.getByRole('tablist', { name: 'Research pane', exact: true }).getByRole('tab', { name: 'Costs & proposed risk', exact: true }).click();

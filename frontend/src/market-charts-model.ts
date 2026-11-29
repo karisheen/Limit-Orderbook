@@ -1,4 +1,4 @@
-import type { VisualGrid } from './api';
+import type { Frame, Instrument, VisualGrid } from './api';
 
 export type ChartMode = 'heatmap' | 'candles' | 'footprint' | 'profile' | 'cvd' | 'ofi';
 export type ChartCursor = { time_ns: string; price: string | null };
@@ -113,6 +113,54 @@ export function intensity(value: string | null, contrast: number): number | null
   return amount == null ? null : Math.max(0, Math.min(1, amount / saturation(contrast)));
 }
 
+export type ProfileQuantityScale = { identity: string; ceiling: number; kind: 'awaiting' | 'fit' | 'manual'; fittedViewId: string | null };
+
+/** Display magnitude only: max of the individual paintable lanes, never their sum. */
+export function profileQuantityMaximum(view: VisualGrid): number {
+  let maximum = 0;
+  for (const cell of view.profile.slice(0, CHART_LIMITS.rows)) {
+    const row = priceCellIndex(view, cell.price);
+    if (row < 0 || row >= view.rows) continue;
+    maximum = Math.max(maximum, plotNumber(cell.buy_base) ?? 0, plotNumber(cell.sell_base) ?? 0, plotNumber(cell.unknown_base) ?? 0);
+  }
+  return maximum;
+}
+
+/** One initial fit per scope. New responses, price grids and time windows cannot refit it. */
+export function profileQuantityScale(previous: ProfileQuantityScale | null, view: VisualGrid, scope: string, choice?: 'fit' | number): ProfileQuantityScale {
+  const identity = JSON.stringify([scope, view.instrument_id, view.generation, view.clock_id, view.time_axis.source_identity, view.time_axis.scope_id, view.quantity_unit]);
+  if (choice === undefined && previous?.identity === identity && previous.kind !== 'awaiting') return previous;
+  if (typeof choice === 'number' && Number.isFinite(choice) && choice > 0) {
+    return { identity, ceiling: choice, kind: 'manual', fittedViewId: null };
+  }
+  const maximum = profileQuantityMaximum(view);
+  if (maximum === 0 && choice === undefined && previous?.identity === identity && previous.kind === 'awaiting') return previous;
+  return maximum > 0
+    ? { identity, ceiling: maximum, kind: 'fit', fittedViewId: view.view_id }
+    : { identity, ceiling: 1, kind: 'awaiting', fittedViewId: null };
+}
+
+/** Measured label extents, not a fixed five-label axis; positions are left aligned. */
+export function profileQuantityTicks(ceiling: number, unit: string, width: number, measure: (label: string) => number): { label: string; left: number; fraction: number }[] {
+  for (let steps = 4; steps >= 1; steps--) {
+    const ticks: { label: string; left: number; fraction: number }[] = [];
+    let right = -10;
+    for (let index = 0; index <= steps; index++) {
+      const fraction = index / steps;
+      const label = `${Number((ceiling * fraction).toPrecision(3))} ${unit}`;
+      const extent = measure(label);
+      const left = Math.max(0, Math.min(width - extent, width * fraction - extent / 2));
+      if (extent > width || left < right + 10 || ticks.some(tick => tick.label === label)) break;
+      ticks.push({ label, left, fraction });
+      right = left + extent;
+    }
+    if (ticks.length === steps + 1) return ticks;
+  }
+  const label = `${Number(ceiling.toPrecision(3))} ${unit}`;
+  const extent = measure(label);
+  return extent <= width ? [{ label, left: width - extent, fraction: 1 }] : [];
+}
+
 /** Display-only peak coverage per physical pixel, never a sum of native quantities. */
 export function liquidityRasterRows(
   cells: readonly (readonly [string | null, string | null])[],
@@ -170,4 +218,37 @@ export function plotArea(width: number, height: number): PlotArea {
 /** Stable cache identity excludes trades, cursor and viewport time bounds. */
 export function liquidityTileKey(view: Pick<VisualGrid, 'generation' | 'grid_id' | 'price_min' | 'price_step' | 'rows'>, column: Pick<VisualGrid['columns'][number], 'segment_id' | 'liquidity_hash' | 'eligible'>, contrast: number): string {
   return JSON.stringify([view.generation, view.grid_id, view.price_min, view.price_step, view.rows, column.segment_id, column.liquidity_hash, column.eligible, saturation(contrast)]);
+}
+
+/** Overlay units come from the exact session-pinned instrument, never ticker similarity. */
+export function observedPriceAdmission(view: VisualGrid | null, frame: Pick<Frame, 'generation' | 'selection'> | null, instrument: Instrument | undefined): string | null {
+  if (!frame || !view || frame.generation !== view.generation || frame.selection.instrument_id !== view.instrument_id) return 'Selected primary or generation does not match the native view';
+  if (!instrument || instrument.instrument_id !== view.instrument_id || frame.selection.metadata_status !== 'verified'
+    || instrument.metadata_status !== 'verified' || !frame.selection.metadata_version || instrument.metadata_version !== frame.selection.metadata_version) return 'Exact session-pinned instrument metadata unavailable';
+  if (!instrument.base.asset_id || !instrument.quote.asset_id || !instrument.base.ticker || !instrument.quote.ticker) return 'Pinned base or quote identity unavailable';
+  if (view.quantity_unit !== instrument.base.asset_id) return 'Native view quantity unit does not match the pinned base asset';
+  return observedPriceUnavailable(view);
+}
+
+/** A close is already native to this grid: never map an external candle clock onto it.
+ * Book eligibility is deliberately independent of executed-candle eligibility.
+ */
+export function observedPriceUnavailable(view: VisualGrid): string | null {
+  const axis = view.time_axis;
+  if (!view.instrument_id || !view.generation || !axis.source_identity || !axis.scope_id) return 'Native source, primary, generation or clock scope unavailable';
+  if (!view.clock_id || axis.clock_id !== view.clock_id || axis.version !== '1' || axis.basis !== 'receive_mono_highwater' || axis.projection !== 'piecewise_receive_pair_v1') return 'Native receive clock is incompatible';
+  if (axis.available_start_ns === null || axis.available_end_ns === null) return 'Native admitted clock bounds unavailable';
+  return null;
+}
+
+export function observedBucketClose(view: VisualGrid, column: VisualGrid['columns'][number], viewport: ChartRowViewport): string | null {
+  if (!column.candle?.eligible || !column.segment_id || observedPriceUnavailable(view)) return null;
+  const start = BigInt(column.time_ns), end = BigInt(column.end_ns), now = BigInt(view.now_ns);
+  if (end <= start || start < BigInt(view.start_ns) || end > BigInt(view.end_ns) || end > now
+    || start < BigInt(view.time_axis.available_start_ns!) || end > BigInt(view.time_axis.available_end_ns!)) return null;
+  if (column.asof && (column.asof.clock_id !== view.clock_id || BigInt(column.asof.receive_mono_ns) > end || BigInt(column.asof.receive_mono_ns) > now)) return null;
+  const close = column.candle.close;
+  if (plotNumber(close) === null) return null;
+  const row = priceCellIndex(view, close);
+  return row >= viewport.first && row < viewport.first + viewport.count ? close : null;
 }

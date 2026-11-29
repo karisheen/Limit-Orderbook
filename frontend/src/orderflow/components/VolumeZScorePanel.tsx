@@ -58,7 +58,7 @@ export default function VolumeZScorePanel() {
   const [resolution, setResolution] = useState<Resolution>(5);
   const [window, setWindow] = useState<Window>(20);
   const [view, setView] = useState<View>("z");
-  const visibleRef = useRef<{ points: VolumeZPoint[]; slot: number; plotR: number }>({ points: [], slot: 0, plotR: 0 });
+  const visibleRef = useRef<{ points: VolumeZPoint[]; slot: number; plotR: number; resolution: number; window: number }>({ points: [], slot: 0, plotR: 0, resolution: 5, window: 20 });
 
   const series = useMemo(() => {
     const bars = liveBar ? [...flowBars, liveBar] : flowBars;
@@ -75,7 +75,7 @@ export default function VolumeZScorePanel() {
       const scored = series.filter((point) => point.z !== null);
       if (scored.length < 2) {
         drawEmpty(ctx, W, H, `Collecting ${window} × ${resolution}s bars of volume history…`, p);
-        visibleRef.current = { points: [], slot: 0, plotR };
+        visibleRef.current = { points: [], slot: 0, plotR, resolution, window };
         return;
       }
       const capacity = Math.max(10, Math.floor(plotR / BAR_SLOT_MIN));
@@ -115,7 +115,7 @@ export default function VolumeZScorePanel() {
           ctx.fill();
         });
         const last = points[points.length - 1]!.z ?? 0;
-        drawAxisTag(ctx, yOf(last), plotR, W, `${last >= 0 ? "+" : ""}${last.toFixed(2)}`, zColor(Math.max(last, 1), p), p);
+        drawAxisTag(ctx, yOf(last), plotR, W, `${last > 0 ? "+" : ""}${last.toFixed(2)}`, zColor(last, p), p);
       } else {
         const max = Math.max(...points.map((pt) => Math.max(pt.volume, (pt.mean ?? 0) + 2 * (pt.std ?? 0)))) * 1.08 || 1;
         const yOf = (v: number) => plotT + ((max - v) / max) * (plotB - plotT);
@@ -123,7 +123,8 @@ export default function VolumeZScorePanel() {
         points.forEach((pt, i) => {
           const x = xOf(i) - barW / 2;
           const yBuy = yOf(pt.buyVolume);
-          const yTotal = yOf(pt.volume);
+          const yKnown = yOf(pt.buyVolume + pt.sellVolume);
+          const yTotal = yOf(pt.buyVolume + pt.sellVolume + pt.unknownVolume);
           const spike = (pt.z ?? 0) >= 2;
           const r = Math.min(2.5, barW / 2);
           ctx.fillStyle = withAlpha(p.buy, spike ? 0.95 : 0.6);
@@ -132,8 +133,10 @@ export default function VolumeZScorePanel() {
           ctx.fill();
           ctx.fillStyle = withAlpha(p.sell, spike ? 0.95 : 0.6);
           ctx.beginPath();
-          ctx.roundRect(x, yTotal, barW, Math.max(0, yBuy - yTotal - 1), r);
+          ctx.roundRect(x, yKnown, barW, Math.max(0, yBuy - yKnown - 1), r);
           ctx.fill();
+          ctx.fillStyle = withAlpha(p.neutral, spike ? 0.95 : 0.6);
+          ctx.fillRect(x, yTotal, barW, Math.max(0, yKnown - yTotal));
           if (spike) {
             ctx.fillStyle = p.warn;
             ctx.fillRect(x, yTotal - 3, barW, 2);
@@ -166,7 +169,7 @@ export default function VolumeZScorePanel() {
         const index = (crosshairTime - first) / span;
         if (index >= 0 && index <= points.length) drawCrosshairX(ctx, xOf(Math.min(points.length - 1, index)), plotT, plotB, p);
       }
-      visibleRef.current = { points, slot, plotR };
+      visibleRef.current = { points, slot, plotR, resolution, window };
     },
     [series, view, crosshairTime, resolution, window]
   );
@@ -176,21 +179,22 @@ export default function VolumeZScorePanel() {
   const handleMove = (e: React.MouseEvent) => {
     const rect = containerRef.current!.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    const { points, slot, plotR } = visibleRef.current;
-    if (!points.length || x > plotR) return hideTooltip();
+    const { points, slot, plotR, resolution, window } = visibleRef.current;
+    if (!points.length || x < 0 || x > plotR || containerRef.current?.hasAttribute("data-canvas-failed")) return hideTooltip();
     const index = Math.floor((x - (plotR - points.length * slot)) / slot);
     const pt = points[index];
     if (!pt) return hideTooltip();
     const z = pt.z ?? 0;
     const label = z >= 3 ? "Extreme participation" : z >= 2 ? "Volume spike" : z >= 1 ? "Above average" : z <= -1 ? "Quiet" : "Normal";
     showTooltip(
-      `Volume z-score ${z >= 0 ? "+" : ""}${z.toFixed(2)}σ`,
+      `Display volume z-score ${z > 0 ? "+" : ""}${z.toFixed(2)}σ`,
       [
         `Bar: ${formatClock(pt.time)} (${resolution}s)`,
-        `Volume: ${formatCompact(pt.volume, 3)}`,
-        `Buy / Sell: ${formatCompact(pt.buyVolume, 2)} / ${formatCompact(pt.sellVolume, 2)}`,
-        `Baseline mean: ${formatCompact(pt.mean ?? 0, 3)}`,
-        `Baseline σ: ${formatCompact(pt.std ?? 0, 3)}`,
+        `Volume: ${formatCompact(pt.volume, 3)} base`,
+        `Buy / Sell: ${formatCompact(pt.buyVolume, 2)} / ${formatCompact(pt.sellVolume, 2)} base`,
+        `Unknown: ${formatCompact(pt.unknownVolume, 3)} base · neutral lane`,
+        `Baseline mean: ${pt.mean === null ? "warming" : formatCompact(pt.mean, 3)} base/bar`,
+        `Baseline σ: ${pt.std === null ? "warming" : formatCompact(pt.std, 3)} base/bar${pt.std === 0 ? " · zero variance: existing definition returns z=0" : ""}`,
         `Reading: ${label}`,
         "",
         `What this means: Compares this bar's traded volume with the previous ${window} bars. It measures participation, not price volatility.`,
@@ -204,15 +208,15 @@ export default function VolumeZScorePanel() {
   const visible = series.slice(-200).filter((pt) => pt.z !== null);
   const spikes = visible.filter((pt) => (pt.z ?? 0) >= 2).length;
   const maxZ = visible.reduce((m, pt) => Math.max(m, pt.z ?? -Infinity), -Infinity);
-  const unit = "vol";
+  const unit = "base";
 
   return (
     <Panel
       title="Volume Z-Score" icon={<Icon.Bars />}
-      subtitle={`volume vs prior ${window} × ${resolution === 60 ? "1m" : `${resolution}s`}`}
+      subtitle={`prior ${window} × ${resolution === 60 ? "1m" : `${resolution}s`} · z`}
       value={
         <span className={`tone-${zTone(lastZ)}`}>
-          {lastZ === null ? "—" : `${lastZ >= 0 ? "+" : ""}${lastZ.toFixed(2)}σ`}
+          {lastZ === null ? "Warming" : `${lastZ > 0 ? "+" : ""}${lastZ.toFixed(2)}σ`}
         </span>
       }
       actions={
@@ -224,10 +228,14 @@ export default function VolumeZScorePanel() {
       }
       footer={
         <div className="study-stats">
-          <Stat label={`μ ${unit}/bar`} value={formatCompact(last?.mean ?? 0, 2)} />
-          <Stat label="σ" value={formatCompact(last?.std ?? 0, 2)} />
-          <Stat label="≥2σ (200)" value={spikes} tone={spikes ? "warn" : undefined} />
+          <Stat label={`μ ${unit}/bar`} value={last?.mean == null ? "Warming" : formatCompact(last.mean, 2)} />
+          <Stat label="σ base/bar" value={last?.std == null ? "Warming" : formatCompact(last.std, 2)} />
+          <Stat label="≥2σ (last 200)" value={visible.length ? spikes : "—"} tone={spikes ? "warn" : undefined} />
           <Stat label="Max z" value={Number.isFinite(maxZ) ? `${maxZ.toFixed(1)}σ` : "—"} tone={zTone(Number.isFinite(maxZ) ? maxZ : null)} />
+          <details className="legend-hint" style={{ flex: "0 0 auto" }}>
+            <summary style={{ whiteSpace: "nowrap" }}>Scope</summary>
+            <div style={{ width: "min(360px, 70vw)", whiteSpace: "normal" }}>Display participation, not volatility. Z is dimensionless; buy / sell / unknown base quantities. Prior-only baseline · minimum 10 samples · zero variance → z=0 · retained flow; carry-price gap bars possible.</div>
+          </details>
         </div>
       }
     >

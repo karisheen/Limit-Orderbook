@@ -1,19 +1,22 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Analytics, CostInput, Costs, Frame, Instrument, Metric, Pair, ReplayAction } from '../api';
 import { errorMessage } from '../api';
-import { exact, label, timestamp, venueLabel } from '../format';
+import { exact, formatDisplayDecimal, label, timestamp, venueLabel } from '../format';
+import { useAnalyticalPrecision } from './AnalyticalPrecision';
 import { metadataVerified } from '../instrument-metadata';
 import type { ChartCursor } from '../MarketCharts';
 import { Freshness } from '../Freshness';
 import type { WorkspacePreferences } from '../workspace';
 import { Details, Empty, Panel, Reasons, Value } from '../WorkflowUI';
 
+const emptyTape: Readonly<Analytics['tape']> = [];
+
 function MetricRow({ metric }: { metric: Metric }) {
   return <tr><th scope="row">{label(metric.name)}</th><td><Value value={metric.value} /></td><td className="muted">{metric.unit}</td><td>
     <details><summary className={metric.eligibility.eligible ? 'positive' : 'warning'}>{metric.eligibility.eligible ? 'Available' : 'Unavailable'}</summary>
       <Reasons reasons={metric.eligibility.reasons} />
       <dl className="metadata"><dt>As of (receive UTC)</dt><dd>{timestamp(metric.asof?.receive_wall_ns)}</dd><dt>Formula</dt><dd>{metric.formula_version}</dd><dt>Exact instrument</dt><dd>{metric.instrument_id}</dd></dl>
-      <Details title="Window, quality and reproducible references" value={metric} />
+      <Details lazy title="Window, quality and reproducible references" value={metric} />
     </details>
   </td></tr>;
 }
@@ -59,15 +62,16 @@ export function ResizeHandle({ axis, value, min, max, reverse = false, proportio
     }} />;
 }
 
-export function PaneActions({ pane, linked, onLinked, maximized, onMaximize }: { pane: string; linked: boolean; onLinked: () => void; maximized: boolean; onMaximize: () => void }) {
-  return <span className="pane-actions"><button aria-label={`Link ${pane} cursor`} aria-pressed={linked} onClick={onLinked}>Cursor</button><button aria-label={`${maximized ? 'Restore' : 'Maximize'} ${pane}`} onClick={onMaximize}>{maximized ? 'Restore' : 'Max'}</button></span>;
+export function PaneActions({ pane, linked, onLinked, maximized, onMaximize }: { pane: string; linked: boolean; onLinked: () => void; maximized: boolean; onMaximize?: () => void }) {
+  return <span className="pane-actions"><button aria-label={`Link ${pane} cursor`} aria-pressed={linked} onClick={onLinked}>Cursor</button>{onMaximize && <button aria-label={`${maximized ? 'Restore' : 'Maximize'} ${pane}`} onClick={onMaximize}>{maximized ? 'Restore' : 'Max'}</button>}</span>;
 }
 
 export function Tape({ frame, connected, active = true, instrument, preferences: p, update, crosshair, onCrosshair, maximized, onMaximize }: {
   frame: Frame | null; connected: boolean; active?: boolean; instrument?: Instrument; preferences: WorkspacePreferences;
   update: (value: Partial<WorkspacePreferences>) => void; crosshair: ChartCursor | null;
-  onCrosshair: (value: ChartCursor | null) => void; maximized: boolean; onMaximize: () => void;
+  onCrosshair: (value: ChartCursor | null) => void; maximized: boolean; onMaximize?: () => void;
 }) {
+  const precision = useAnalyticalPrecision();
   const [snapshot, setSnapshot] = useState<Analytics['tape'] | null>(null);
   const [localCursor, setLocalCursor] = useState<ChartCursor | null>(null);
   const [inspected, setInspected] = useState<{ print: Analytics['tape'][number]; source: Frame['source']; trigger: HTMLButtonElement } | null>(null);
@@ -85,25 +89,31 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
       menu.style.visibility = 'hidden';
       return;
     }
-    // Fixed positioning escapes the clipped tape body; clamp to the visible
-    // viewport rather than assuming there is room above or below a short pane.
+    // Stay inside the analytical stage: shell header and session/footer bands
+    // sit above the grid's stacking context and must not cover this menu.
     const viewport = window.visualViewport;
-    const left = (viewport?.offsetLeft ?? 0) + 8;
-    const top = (viewport?.offsetTop ?? 0) + 8;
-    const width = Math.max(0, (viewport?.width ?? document.documentElement.clientWidth) - 16);
-    const height = Math.max(0, (viewport?.height ?? document.documentElement.clientHeight) - 16);
-    menu.style.width = `${Math.min(225, width)}px`;
-    menu.style.maxHeight = `${height}px`;
+    const stage = summary.closest<HTMLElement>('.task-stage')?.getBoundingClientRect();
+    const left = Math.max(viewport?.offsetLeft ?? 0, stage?.left ?? 0) + 8;
+    const top = Math.max(viewport?.offsetTop ?? 0, stage?.top ?? 0) + 8;
+    const right = Math.min((viewport?.offsetLeft ?? 0) + (viewport?.width ?? document.documentElement.clientWidth), stage?.right ?? Infinity) - 8;
+    const bottom = Math.min((viewport?.offsetTop ?? 0) + (viewport?.height ?? document.documentElement.clientHeight), stage?.bottom ?? Infinity) - 8;
     const anchor = summary.getBoundingClientRect();
+    const below = Math.max(0, bottom - anchor.bottom - 4);
+    const above = Math.max(0, anchor.top - top - 4);
+    const placeBelow = below >= above;
+    menu.style.width = `${Math.min(225, Math.max(0, right - left))}px`;
+    menu.style.maxHeight = `${placeBelow ? below : above}px`;
     const bounds = menu.getBoundingClientRect();
-    const below = anchor.bottom + 4;
-    const above = anchor.top - bounds.height - 4;
-    const preferredTop = below + bounds.height <= top + height ? below : above >= top ? above : below;
-    menu.style.left = `${Math.max(left, Math.min(anchor.right - bounds.width, left + width - bounds.width))}px`;
-    menu.style.top = `${Math.max(top, Math.min(preferredTop, top + height - bounds.height))}px`;
+    menu.style.left = `${Math.max(left, Math.min(anchor.right - bounds.width, right - bounds.width))}px`;
+    menu.style.top = `${placeBelow ? anchor.bottom + 4 : anchor.top - 4 - bounds.height}px`;
     menu.style.visibility = 'visible';
   }, [active]);
-  useLayoutEffect(positionSettings, [positionSettings, p, maximized]);
+  useLayoutEffect(() => {
+    positionSettings();
+    if (!active || !settings.current?.open) return;
+    const frame = requestAnimationFrame(positionSettings);
+    return () => cancelAnimationFrame(frame);
+  });
   useLayoutEffect(() => {
     if (!active) return;
     const disclosure = settings.current;
@@ -113,6 +123,8 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
     const observer = new ResizeObserver(positionSettings);
     observer.observe(summary);
     observer.observe(menu);
+    const stage = disclosure.closest('.task-stage');
+    if (stage) observer.observe(stage);
     const panel = disclosure.closest('.tape-panel');
     if (panel) observer.observe(panel);
     const workspace = disclosure.closest('.workstation-workspace');
@@ -165,8 +177,10 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
     if (!p.tapeFrozen) setSnapshot(null);
     else if (active && available && frame?.analytics && snapshot === null) setSnapshot(frame.analytics.tape);
   }, [active, p.tapeFrozen, available, frame?.analytics, snapshot]);
-  const tape = available ? (p.tapeFrozen ? snapshot : frame?.analytics?.tape) ?? [] : [];
-  const prints = tape.filter(item => p.tapeSide === 'all' || (p.tapeSide === 'unknown' ? !['buy', 'sell'].includes(item.trade.taker_side) : item.trade.taker_side === p.tapeSide)).slice(-p.tapeRows).reverse();
+  const tape = available ? (p.tapeFrozen ? snapshot : frame?.analytics?.tape) ?? emptyTape : emptyTape;
+  const filtered = useMemo(() => tape.filter(item => p.tapeSide === 'all' || (p.tapeSide === 'unknown' ? !['buy', 'sell'].includes(item.trade.taker_side) : item.trade.taker_side === p.tapeSide)), [tape, p.tapeSide]);
+  const prints = useMemo(() => filtered.slice(-p.tapeRows).reverse(), [filtered, p.tapeRows]);
+  const latest = prints[0];
   useLayoutEffect(() => {
     if (active && inspected && (document.activeElement === inspected.trigger || document.activeElement === document.body)) inspector.current?.focus();
   }, [active, inspected]);
@@ -179,9 +193,9 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
   });
   const closeInspector = () => {
     if (!inspected) return;
-    const target = inspected.trigger.isConnected ? inspected.trigger : headerAction.current;
+    const target = inspected.trigger.isConnected && !inspected.trigger.closest('[hidden], [inert]') && inspected.trigger.getClientRects().length ? inspected.trigger : headerAction.current;
     setInspected(null);
-    target?.focus();
+    if (active && target && !target.closest('[hidden], [inert]') && target.getClientRects().length) target.focus({ preventScroll: true });
   };
   return <Panel title="Time & sales" className="tape-panel" extra={<>
     <button ref={headerAction} aria-label={p.tapeFrozen ? 'Resume tape' : 'Freeze tape'} aria-pressed={p.tapeFrozen} onClick={() => { setSnapshot(p.tapeFrozen || !available ? null : frame?.analytics?.tape ?? null); update({ tapeFrozen: !p.tapeFrozen }); }}>{p.tapeFrozen ? 'Resume' : 'Freeze'}</button>
@@ -193,7 +207,14 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
     </div></details>
   </>}>
     <Freshness frame={frame} reference={prints[0]?.asof ?? null} connected={connected} label="Trades" frozen={p.tapeFrozen} />
-    <div className="scroll tape-scroll">{!prints.length ? <Empty>{available ? 'No public trades observed at this cursor. No past prints are invented.' : 'Stream evidence unavailable.'}</Empty> : <table>
+    <p className="tape-counts">Shown {prints.length} · filtered out {tape.length - filtered.length} · retained {tape.length}<span>Bounded native prints · not complete market history</span></p>
+    {latest && <div className="tape-latest" aria-label="Latest shown native print">
+      <span className="muted">Latest {timestamp(latest.asof.receive_wall_ns).replace(/\.\d{3}$/, '')} UTC</span>
+      <strong className="number" title={latest.trade.price}>{formatDisplayDecimal(latest.trade.price, precision.price)}</strong><span>{instrument?.quote.ticker ?? 'quote unit unknown'}</span>
+      <span className="number" title={exact(latest.base_quantity)}>{formatDisplayDecimal(latest.base_quantity, precision.quantity)}</span><span>{instrument?.base.ticker ?? 'base unit unknown'}</span>
+      <span className={latest.trade.taker_side === 'buy' ? 'bid' : latest.trade.taker_side === 'sell' ? 'ask' : 'muted'} title={latest.trade.side_provenance}>{latest.trade.taker_side}</span>
+    </div>}
+    <div className="scroll tape-scroll" role="region" tabIndex={0} aria-label="Native trades; scroll for retained prints">{!prints.length ? <Empty>{available ? filtered.length ? 'No prints in this displayed row limit.' : tape.length ? 'No retained native prints match this side filter.' : 'No public trades observed at this cursor. No past prints are invented.' : 'Stream evidence unavailable.'}</Empty> : <table>
       <thead><tr><th scope="col">TIME <span className="muted">UTC</span></th><th scope="col">PRICE <span className="muted">{instrument?.quote.ticker}</span></th><th scope="col">SIZE <span className="muted">{instrument?.base.ticker ?? 'base'}</span></th><th scope="col">SIDE</th></tr></thead>
       <tbody>{prints.map(item => <tr key={JSON.stringify([item.stream_id, item.trade.dedup_key])} className={tapeCursor?.price === item.trade.price ? 'cursor-linked' : ''}
         onFocusCapture={event => { focusedPrint.current = event.target as HTMLElement; }}
@@ -203,8 +224,8 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
           title={`Receive UTC ${timestamp(item.asof.receive_wall_ns)}; receive ns ${item.asof.receive_wall_ns}; exchange ns ${exact(item.asof.exchange_event_wall_ns)}`}
           onClick={event => { if (frame) setInspected({ print: item, source: frame.source, trigger: event.currentTarget }); }}>{timestamp(item.asof.receive_wall_ns).replace(/\.\d{3}$/, '')}</button></td>
         <td className="numeric"><button className="tape-price" aria-label={`Link trade price ${item.trade.price}`}
-          onFocus={() => setTapeCursor({ time_ns: item.asof.receive_mono_ns, price: item.trade.price })} onBlur={() => setTapeCursor(null)}>{item.trade.price}</button></td>
-        <td className="numeric">{exact(item.base_quantity)}</td>
+          title={item.trade.price} onFocus={() => setTapeCursor({ time_ns: item.asof.receive_mono_ns, price: item.trade.price })} onBlur={() => setTapeCursor(null)}>{formatDisplayDecimal(item.trade.price, precision.price)}</button></td>
+        <td className="numeric" title={exact(item.base_quantity)}>{formatDisplayDecimal(item.base_quantity, precision.quantity)}</td>
         <td className={item.trade.taker_side === 'buy' ? 'bid' : item.trade.taker_side === 'sell' ? 'ask' : 'muted'} title={item.trade.side_provenance}>
           {item.trade.taker_side}
           {item.trade.is_subscription_history && <span className="tape-origin warning">History</span>}
@@ -222,7 +243,7 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
       }}>
       <div className="tape-inspector-heading"><strong>Native print · pinned snapshot</strong><button onClick={closeInspector} aria-label="Close trade inspector">Close</button></div>
       <dl className="metadata"><dt>Receive UTC</dt><dd>{timestamp(inspected.print.asof.receive_wall_ns)}</dd><dt>Source</dt><dd>{inspected.source.label} · {inspected.source.synthetic ? 'Synthetic' : inspected.source.recording ? 'Recorded' : inspected.source.mode}</dd><dt>Origin</dt><dd>{inspected.print.trade.is_subscription_history ? 'Subscription history' : 'Observed print'}</dd><dt>Side provenance</dt><dd>{inspected.print.trade.side_provenance}</dd></dl>
-      <Details title="Exact native print, timestamps, units and source" value={{ print: inspected.print, source: inspected.source }} />
+      <Details lazy active={active} title="Exact native print, timestamps, units and source" value={{ print: inspected.print, source: inspected.source }} />
     </div>}
   </Panel>;
 }

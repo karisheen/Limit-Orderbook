@@ -28,22 +28,34 @@ exact financial workflows.
 Use Python 3.13.5, uv 0.8.4 and Node 22.22.0/npm 10.9.4:
 
 ```sh
-uv sync --locked --python 3.13.5 --group dev
-npm --prefix frontend ci
+export PATH="$PWD/.tools/node/bin:$PATH"
+export UV_PROJECT_ENVIRONMENT="$PWD/.venv-b2"
+uv sync --locked --offline --python 3.13.5 --group dev
+npm --prefix frontend ci --offline --no-audit --no-fund
 npm --prefix frontend run build
-uv run --locked --offline --no-sync python -m src.workstation.cli serve --network
+STATE_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/lob-pr3-state.XXXXXX")"
+"$UV_PROJECT_ENVIRONMENT/bin/python" -m src.workstation.cli serve \
+  --state-dir "$STATE_DIRECTORY"
 ```
 
-Open `http://127.0.0.1:8000/`. The backend serves `frontend/dist`; no production
-Node server is needed. `--network` explicitly enables public crypto discovery
-and collection and makes live the server-preferred source. Startup does not
-create a durable recording.
+Retain an already pinned external Node PATH instead if appropriate. These offline
+commands require populated local dependency caches; missing artifacts are a
+prerequisite to resolve separately, not permission for network installation.
 
-Omit `--network` for the sparse, initially paused synthetic offline demo. **Play**
-advances fixture deliveries, not real exchange orders. Use
-`serve --capture /operator/path/to/capture` to register a verified recording.
-HTTP clients select a catalog source ID, never a filesystem path. Live data
-being unavailable must not silently select demo.
+Open `http://127.0.0.1:8000/`. The backend serves `frontend/dist`; no production
+Node server is needed. This launch uses explicit disposable local state and the
+sparse, initially paused synthetic offline demo. **Play** advances fixture
+deliveries, not real exchange orders. It does not create a durable recording.
+
+For optional test-only raw-capture generation and `serve --capture` registration,
+see the [PR3 operator route](terminal-b2-pr3/operate.md). HTTP clients select the
+catalog source ID actually returned, never a filesystem path or an assumed ID.
+PR3 requires no live feed, account, credentials or network permission. Live data
+being unavailable must not silently select demo; public-network collection is a
+separate explicit operator choice, not part of this offline route.
+Do not explicitly select Venue/Ticker history during offline reproduction:
+venue OHLCV can issue public HTTP independently of `--network`. Keep Observed
+flow/session trades or offline Auto.
 
 `serve --state-dir data/workstation-state` selects durable local storage (also
 the CLI default). Keep that directory across restarts for managed recordings,
@@ -65,8 +77,8 @@ command header:
 
 | Destination | Working surface |
 | --- | --- |
-| **Market** | Your existing chart/grid workspace; no workflow dock chrome by default. Open **Workflow inspector** for chart-adjacent workflows. |
-| **Microstructure** | The same grid and chart view, initially with **Core analytics** open in the inspector gutter. Collapsing this inspector does not change Market's saved open/closed preference. |
+| **Market** | Existing chart/grid workspace, recommending **Price action** only when no analytical view was chosen. No workflow dock chrome by default; **Workflow inspector** opens chart-adjacent workflows. |
+| **Microstructure** | Same grid/session, recommending **Resting** only when no analytical view was chosen. Fresh recommendations do not force open the workflow drawer; explicitly opening it selects **Core analytics**. Restored/previously chosen views retain prior drawer behavior, and explicit drawer choice wins independently of Market. |
 | **Capture & Replay** | Inline recording scope, ownership, capture listing and explicit recording/replay-source actions. |
 | **Simulation** | Full-page **Paper** by default, with **Costs & proposed risk** and **Journal** tabs. |
 | **Research** | Full-page read-only **Research** reports by default, with **Core analytics**, **Alerts** and **Context** tabs. Alert edits remain explicit; this is not browser research execution. |
@@ -78,6 +90,11 @@ a layout explicitly there. Searching does not select a native instrument,
 start/stop a capture, move replay, submit paper orders or reconnect.
 Task navigation retains the document's session, selection, cursor and working
 drafts; it does not apply a preset. Existing saved chart/layout preferences win.
+An absent optional `nativeView` remains absent: destination recommendations are
+not saved choices. Explicit legacy views, presets and named layouts keep their
+established underlying view. Explicit choices win; Resting/Executed/native
+footprint focus is transient presentation over existing native chart owners,
+not a new backend scope. See [lens mapping and precedence](terminal-b2-pr3/lenses.md).
 
 The instrument/context strip remains below the header. The shared **session
 band** above the status footer keeps **Source / workspace**, **Watchlist**,
@@ -162,7 +179,7 @@ Escape cancels a drag. The seam edits the same saved grid geometry; it is not a
 second layout or a change of market scope. It is absent in stacked layouts and
 Native book & tape inspection.
 
-### Footprint and studies
+### Display footprint and studies
 
 Use **Bid × Ask / Delta / Volume**, **Profile**, **Executed heatmap** and
 **Indicators** to configure the footprint. Indicators include session
@@ -170,6 +187,10 @@ VWAP/deviation bands, POC/value area, high/low, imbalance ratios and stacked
 levels. Drag to pan, wheel to scroll, Ctrl/⌘+wheel to change row height and
 Alt+wheel to change candle width; **Live** or double-click restores following.
 **Executed heatmap** shows traded-volume profile intensity, not resting depth.
+This **Footprint** tab is the existing numeric display-session aggregation, not
+the exact native floor-binned footprint. **Native footprint** in its toolbar
+opens the native route; **Display Footprint · executed heatmap** returns from
+Executed/native footprint without changing the selected financial primary.
 
 Optional **Indicators → Resting liquidity** draws retained native historical
 depth behind footprint cells. **Opacity** and **Stable quantity ceiling** are
@@ -197,11 +218,20 @@ resolution/window controls are local to their panels. Primary-book mode reports
 a missing primary; it never silently substitutes a consolidated book.
 CVD (including its display variants), volume z-score, depth/imbalance and
 realized volatility use delivered native observations.
-Insufficient windows remain warming; unknown aggressors contribute total volume
-but zero directional delta, never silently sells. The status strip exposes
-coverage reasons, unknown-side and history-trade counts. Subscription-history
-prints retain provenance on the tape but are excluded from ordered studies;
-they are not evidence of continuous observed live flow.
+Insufficient windows remain warming; unknown aggressors contribute separately
+accumulated unknown base volume and total volume, but zero directional delta,
+never silently sells. Level unknown trade count is the integer total less known
+buy/sell counts. Profile, flow-bar and volume-Z projections retain that partition.
+The status strip exposes coverage reasons, unknown-side and history-trade counts.
+Subscription-history prints retain provenance on tape but are excluded from
+ordered studies; they do not establish continuous observed live flow.
+
+Display footprint measurement reads the completed display draw's row/candle
+snapshot and geometry, not a newer store update. Its numbers are plotting
+projections, not full native aggregate strings or native paint ACKs. Display CVD
+is running retained-session flow; native CVD is a rolling receive-window metric.
+Book OBI is not native event OFI. None of these displays changes native financial
+eligibility, accounting or order authority.
 
 Session/generation/source/instrument boundaries clear obsolete presentation
 history. Price Action, footprint and interval-based studies share the global
@@ -344,20 +374,70 @@ prefix. This is fail-closed recovery, not rollback or automatic retry.
 
 ## Integrated native charts
 
-The chart tabs are **Footprint**, **Price action**, **Liquidity & flow** and
-**Native book & tape**. They are views of the same source/session, not separate
-feed applications. Native charts and exact inspectors retain native units,
-quality reasons, provenance and bounded history.
-First load opens **Footprint**; an explicitly saved chart-view choice is retained.
-Desktop chart panels use the editable grid; short/narrow windows retain internal
-scrolling and stacked reading order. Normal chart views use one book/tape
-surface. **Native book & tape** owns exact inspection and suppresses duplicate
-book/tape side panels; returning to a chart restores them. Hidden native
-liquidity/flow/book/tape panes remain mounted, preserving their independently
-frozen evidence while suspending unnecessary queries/paint. Switching tabs does
-not silently thaw them; source/generation/clock fences still discard obsolete
-evidence. Bring a chart into view to resume eligible rendering and
-receive-to-paint acknowledgments.
+The four analytical tabs are **Price** (accessible name **Price action**),
+**Resting**, **Executed** and **Footprint**; **Liquidity & flow** and **Native book & tape** remain secondary
+views. Price action uses its existing candle renderer; Resting focuses native
+historical depth, Executed focuses the native executed profile, and Footprint
+retains the display-session renderer and indicators. **Native footprint** in
+that toolbar (also in Function directory) focuses the existing native flow pane.
+Modes remain available; none of these routes starts a session or changes scope.
+
+With no explicit/restored view, Market recommends Price action and Microstructure
+Resting. An explicit legacy view/preset/layout wins instead; changing destination
+does not load a preset. See [precedence](terminal-b2-pr3/lenses.md).
+
+The single visible **Side evidence** combobox selects **Display book & tape** or
+**Native primary only** (accessible name **Native book & tape · selected primary
+only**). Fresh recommended entry and focused Resting/Executed/native footprint
+recommend native sides only when the confirmed actual display cohort is exactly
+the selected primary. Multi-instrument or unresolved cohorts automatically retain
+Display in every lens; explicit native selection remains available. Restored
+legacy views retain their display-side default. The explicit side choice
+is reversible. Requested native sides, whether recommended or explicit, stay
+native in available Book/Tape slots after chart removal. The selector reflects
+actual placement: a saved hidden-side setting shows Display and disables Native
+with an explanation; the dedicated book/tape view or no side cells disables the
+side selector with an ownership/layout explanation. No cells are silently added.
+Native sides are selected-primary evidence, never the display cohort. Actual
+source eligibility governs data availability independently of this placement.
+The native ladder/tape owners move between grid side cells and the dedicated
+Native book & tape view; duplicates are suppressed. Missing cells/hidden saved
+sides are disclosed, not silently restored. Desktop side geometry can be resized
+with pointer or keyboard; narrow views retain stacked access.
+
+Hidden native panes remain mounted, preserving independent frozen evidence while
+suspending unnecessary queries/paint. Switching tabs does not thaw them.
+Source/generation/clock/prefix fences still discard obsolete evidence.
+Bring a chart into view to resume eligible rendering and paint acknowledgments.
+
+### Measurement and display precision
+
+In a native chart, select a plotted location or use **Exact measurement** to open
+the existing **Chart Inspector** and **Exact data / quality** directly.
+**Exact visible price row** and **Exact sampled time** support keyboard selection.
+The inline sidebar's **Exact measurement width** separator supports pointer and
+keyboard resize; **Close** returns the field's room without changing source,
+replay admission, freeze or price grouping. Expensive exact tables mount only
+while their disclosure is open.
+
+The compact readout and inspector identify the successfully drawn view, mode,
+row crop/origin and historical sample reference. **Current session admission** is
+separate: selecting an older observation does not seek replay or replace current
+touch. A received response is not a draw; a draw is not the two-visible-frame
+presentation ACK. **Paint & cursor diagnostics** separates CPU draw,
+receive→paint and conservative publish→ACK timing; none proves GPU completion or
+exchange-to-screen latency. Failure/clear/resize invalidates displayed identity.
+
+The analytical header's **Precision** disclosure has **Price display precision**
+and **Quantity display precision**: **Native exact**, **2 decimals**,
+**4 decimals**, **8 decimals**. These transient formatting choices do not change
+axes, grouping, requests, native values or durable preferences. Rounded values
+carry `≈`; tiny nonzero values remain nonzero rather than becoming an exact zero.
+Exact titles/disclosures remain available, including **Exact candle data** in
+Price action. **Latest**, **Historical selection** and **Selected latest**
+distinguish Price readouts; arrows inspect, Escape clears selection and Latest
+restores current/follow. Native exact formatting does not make a display-study
+number an exact native financial value.
 
 ### Price action
 
@@ -472,6 +552,14 @@ executed-trade footprint/profile and shared-core CVD/OFI. Each retains its own
 mode, interval, price grouping, viewport, freeze and inspection settings.
 **More**, settings and **Inspector** expose exact data, navigation, quality and
 paint diagnostics. Missing history and row cropping remain disclosed.
+On Resting/Heatmap, **Observed price overlay** is an optional, transient layer of
+eligible native candle **closes** from the same returned grid. Disconnected
+points are not interpolated, joined, forward-filled or replaced by ticker
+history. **Observed price overlay status** reports Off, Compatible or an
+Unavailable reason. Primary identity, generation, source clock, admitted window,
+visible price bounds and native eligibility still apply. A price overlay cannot
+make stale/missing resting evidence fresh. **Fixed contrast** remains fixed as
+data arrives; unknown coverage is not zero.
 Pixel-linked cursor/readout evidence belongs to the successfully painted view,
 mode and crop, not newer unpainted data. The closed Inspector does not construct
 its expensive tables; reopening retains disclosure preferences. A failed canvas
@@ -506,12 +594,12 @@ book cannot expand the workspace or prevent manual scrolling.
 **Scope & provenance** exposes retained/subscribed depth and native reasons.
 Invalid or unavailable evidence is not a zero-sized book.
 
-Hovering or focusing a row is a transient cursor. Activating a row's price
+Hovering or focusing a row is a transient cursor. Activating its price
 (click, Enter or Space) pins that exact price: with the DOM **Cursor** link on,
-the pin stays on linked charts after leaving the row and after switching to
-**Liquidity & flow**, which is how a ladder price is carried to charts now that
-book and charts are separate workspaces. Activate it again or press **Esc** to
-release; a source, generation or selection change clears it.
+the pin stays on linked native charts after leaving the row or changing views.
+The same ladder can sit beside the chart; the dedicated book/tape route does
+not create another owner. Activate again or press **Esc** to release; source,
+generation or selection changes clear the pin.
 
 **Time & sales** shows receive UTC, exact price, unit-bearing size and side.
 **More** contains **Rows** and **Side** filters; these do not change collection.
@@ -526,8 +614,12 @@ In Market or Microstructure, **Workflow inspector** opens the chart-adjacent
 inspector with seven tabs: **Costs & proposed risk**, **Core analytics**,
 **Alerts**, **Context**, **Paper**, **Journal** and **Research**.
 **Collapse workflow drawer** closes it without discarding drafts or creating
-another session. Market starts without this dock unless its saved preference
-opens it; Microstructure initially opens Core analytics independently.
+another session. Fresh Price/Resting recommendations do not force open this
+drawer; a saved open-drawer preference is still respected. Explicitly opening it
+in Microstructure selects **Core analytics**. Restored or previously chosen
+analytical views retain prior drawer behavior; an explicit drawer choice wins.
+This workflow drawer is separate from
+native **Exact measurement** and its chart sidebar.
 
 For more room, use **Simulation** for Paper, costs/proposed risk and Journal,
 or **Research** for reports, Core analytics, Alerts and Context. These are the

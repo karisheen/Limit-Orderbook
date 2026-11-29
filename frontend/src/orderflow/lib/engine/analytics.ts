@@ -28,6 +28,7 @@ export function createFlowBar(time: number, price: number, cvd: number): FlowBar
     volume: 0,
     buyVolume: 0,
     sellVolume: 0,
+    unknownVolume: 0,
     trades: 0,
     cvd,
   };
@@ -52,6 +53,7 @@ export function resampleBars(bars: FlowBar[], seconds: number): FlowBar[] {
     current.volume += bar.volume;
     current.buyVolume += bar.buyVolume;
     current.sellVolume += bar.sellVolume;
+    current.unknownVolume += bar.unknownVolume;
     current.trades += bar.trades;
     current.cvd = bar.cvd;
   }
@@ -71,6 +73,7 @@ export interface VolumeZPoint {
   volume: number;
   buyVolume: number;
   sellVolume: number;
+  unknownVolume: number;
   mean: number | null;
   std: number | null;
 }
@@ -100,6 +103,7 @@ export function rollingVolumeZScores(
       volume: bars[i]!.volume,
       buyVolume: bars[i]!.buyVolume,
       sellVolume: bars[i]!.sellVolume,
+      unknownVolume: bars[i]!.unknownVolume,
       mean,
       std,
     };

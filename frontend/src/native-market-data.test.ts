@@ -72,21 +72,65 @@ test('cursor drain preserves burst trades across partial delivery pages and dedu
 
 test('unknown side is volume without sell delta; history retains native provenance only on tape', () => {
   const { store, bridge } = setup();
-  const unknown = trade(1); unknown.trade = { ...unknown.trade, taker_side: 'unknown', side_provenance: 'unavailable' };
-  const history = trade(2); history.trade = { ...history.trade, taker_side: 'sell', is_subscription_history: true };
-  bridge.accept(page([trade(0), unknown, history]));
+  const buy = trade(0, { base_quantity: '2' }); buy.trade = { ...buy.trade, quantity: '2' };
+  const sell = trade(1, { base_quantity: '3' }); sell.trade = { ...sell.trade, quantity: '3', taker_side: 'sell' };
+  const unknown = trade(2, { base_quantity: '5' });
+  unknown.trade = { ...unknown.trade, quantity: '5', taker_side: 'unknown', side_provenance: 'unavailable' };
+  const history = trade(3, { base_quantity: '13' });
+  history.trade = { ...history.trade, quantity: '13', taker_side: 'sell', is_subscription_history: true };
+  bridge.accept(page([buy, sell, unknown, history]));
   const state = store.getState();
-  assert.equal(state.currentCandle?.volume, 2);
-  assert.equal(state.currentCandle?.delta, 1);
-  assert.equal(state.liveBar?.cvd, 1);
-  assert.equal(state.session?.sellVolume, 0);
-  assert.equal(state.volumeProfile?.totalVolume, 2);
-  assert.equal(state.recentTrades.length, 3);
+  const candle = state.currentCandle!;
+  const level = [...candle.levels.values()][0]!;
+  assert.equal(candle.volume, 10);
+  assert.equal(candle.unknownVolume, 5);
+  assert.equal(candle.delta, -1);
+  assert.equal(candle.cumulativeDelta, -1);
+  assert.equal(candle.tradeCount, 3);
+  assert.deepEqual([level.askVolume, level.bidVolume, level.unknownVolume, level.totalVolume], [2, 3, 5, 10]);
+  assert.equal(level.delta, -1);
+  assert.equal(level.imbalance, 'neutral');
+  assert.equal(level.tradeCount - level.buyTrades - level.sellTrades, 1);
+  assert.equal(state.liveBar?.cvd, -1);
+  assert.deepEqual([state.liveBar?.buyVolume, state.liveBar?.sellVolume, state.liveBar?.unknownVolume,
+    state.liveBar?.volume, state.liveBar?.trades], [2, 3, 5, 10, 3]);
+  assert.deepEqual([state.session?.buyVolume, state.session?.sellVolume, state.session?.volume,
+    state.session?.trades], [2, 3, 10, 3]);
+  const profile = state.volumeProfile!;
+  assert.deepEqual([profile.buyVolume, profile.sellVolume, profile.unknownVolume, profile.totalVolume], [2, 3, 5, 10]);
+  assert.equal(profile.delta, -1);
+  assert.deepEqual([profile.poc, profile.vah, profile.val], [level.price, level.price, level.price]);
+  assert.deepEqual(profile.levels.map(row => [row.askVolume, row.bidVolume, row.unknownVolume,
+    row.totalVolume, row.delta, row.tradeCount]), [[2, 3, 5, 10, -1, 3]]);
+  assert.equal(state.recentTrades.length, 4);
   assert.equal(state.recentTrades[0]?.native, history);
   assert.equal(state.recentTrades[1]?.side, 'unknown');
   assert.equal(state.displayStatus.unknownSideTrades, 1);
   assert.equal(state.displayStatus.historyTrades, 1);
   assert.ok(state.displayStatus.reasons.some(reason => reason.includes('tape-only')));
+
+  const later = trade(4, { base_quantity: '7', display_time_ns: '1700000001000000000',
+    trade: { ...unknown.trade, trade_id: '4', dedup_key: '4', quantity: '7' } });
+  bridge.accept(page([later]));
+  const bars = [...store.getState().flowBars, store.getState().liveBar!];
+  assert.deepEqual(bars.map(bar => [bar.volume, bar.unknownVolume, bar.cvd]), [[10, 5, -1], [7, 7, -1]]);
+  const resampled = resampleBars(bars, 5);
+  assert.equal(resampled.length, 1);
+  assert.deepEqual(resampled.map(bar => [bar.buyVolume, bar.sellVolume, bar.unknownVolume, bar.volume,
+    bar.trades, bar.cvd]), [[2, 3, 12, 17, 4, -1]]);
+  assert.deepEqual(rollingVolumeZScores(resampled, 5).map(point =>
+    [point.buyVolume, point.sellVolume, point.unknownVolume, point.volume]), [[2, 3, 12, 17]]);
+
+  const late = trade(5, { base_quantity: '11', display_time_ns: '1700000000500000000',
+    trade: { ...unknown.trade, trade_id: '5', dedup_key: '5', quantity: '11' } });
+  bridge.accept(page([late], { display_frontier_ns: later.display_time_ns }));
+  const amended = store.getState();
+  assert.deepEqual([amended.currentCandle?.volume, amended.currentCandle?.unknownVolume,
+    amended.currentCandle?.delta, amended.currentCandle?.cumulativeDelta], [28, 23, -1, -1]);
+  assert.deepEqual([amended.volumeProfile?.totalVolume, amended.volumeProfile?.unknownVolume,
+    amended.volumeProfile?.delta], [28, 23, -1]);
+  assert.deepEqual(amended.flowBars.map(bar => [bar.volume, bar.unknownVolume, bar.cvd]), [[21, 16, -1]]);
+  assert.equal(amended.liveBar?.cvd, -1);
 });
 
 test('display controls recompute retained inputs and selection fences clear every old cache', () => {
@@ -635,6 +679,76 @@ test('producer nanoseconds floor before conversion and never anchor to the first
   assert.equal(store.getState().currentCandle?.openTime, Date.parse('2024-03-01T00:00:00.000Z'));
 });
 
+test('receive minute boundary ignores exchange time and frontier or highwater cannot invent future prints', () => {
+  // Separate test-only boundary negative; the dense PR3 capture has no such crossing.
+  const { store, bridge } = setup();
+  store.getState().setTimeframe('1m'); bridge.configure();
+  const edge = BigInt(Date.parse('2024-03-01T00:00:00.000Z')) * 1_000_000n;
+  const minute = 60_000_000_000n;
+  const row = (event: number, receive: bigint, exchange: bigint, price: string, quantity: string) =>
+    trade(event, {
+      cursor: { delivery: String(event + 1), event: 0 },
+      display_time_ns: String(receive),
+      base_quantity: quantity,
+      quote_notional: String(BigInt(price) * BigInt(quantity)),
+      trade: { ...trade(event).trade, price, quantity },
+      asof: { ...trade(event).asof, ingest_ordinal: String(event + 1), event_index: '0',
+        receive_wall_ns: String(receive), receive_mono_ns: String(receive - edge + minute),
+        exchange_event_wall_ns: String(exchange) },
+    });
+  const before = row(0, edge - 1n, edge - 2n, '99', '2');
+  const onEdge = row(1, edge, edge - 1n, '101', '3');
+  const after = row(2, edge + 1n, edge - 1n, '103', '5');
+  const future = row(3, edge + minute, edge - 1n, '999', '7');
+  const open = Number(edge / 1_000_000n);
+  // A later advertised source highwater is not delivery of its trade payload.
+  bridge.accept(page([before], { highwater: '4' }));
+  assert.equal(store.getState().currentCandle?.openTime, open - 60_000);
+  assert.equal(store.getState().currentCandle?.volume, 2);
+  assert.equal(store.getState().candles.length, 0);
+  assert.equal(store.getState().recentTrades.length, 1);
+  bridge.accept(page([onEdge, after], { highwater: '4' }));
+  const assertPrefix = () => {
+    const state = store.getState();
+    const candles = [...state.candles, ...(state.currentCandle ? [state.currentCandle] : [])];
+    assert.deepEqual(candles.map(candle => [candle.openTime, candle.open, candle.high, candle.low,
+      candle.close, candle.volume, candle.delta]), [
+      [open - 60_000, 99, 99, 99, 99, 2, 2],
+      [open, 101, 103, 101, 103, 8, 8],
+    ]);
+    assert.deepEqual(candles.map(candle => [...candle.levels.values()].map(level =>
+      [level.price, level.totalVolume, level.askVolume, level.bidVolume, level.unknownVolume])),
+    [[[99, 2, 2, 0, 0]], [[101, 3, 3, 0, 0], [103, 5, 5, 0, 0]]]);
+    assert.equal(state.volumeProfile?.totalVolume, 10);
+    assert.equal(state.session?.trades, 3);
+    assert.equal(state.session?.volume, 10);
+    assert.equal(state.liveBar?.cvd, 10);
+    assert.deepEqual(state.recentTrades.map(item => item.native), [after, onEdge, before]);
+  };
+  assertPrefix();
+  for (const native of [before, onEdge, after, future]) {
+    const exchange = BigInt(native.asof.exchange_event_wall_ns!);
+    assert.equal(exchange / minute, (edge - 1n) / minute);
+  }
+  assert.equal(store.getState().recentTrades[1]?.timestamp, open);
+  assert.equal(store.getState().candles[0]?.complete, true);
+
+  // Source-time closure cannot synthesize future OHLC/levels from an old exchange
+  // timestamp or from the advertised highwater; only delivered rows contribute.
+  bridge.accept(page([], { cursor: after.cursor, highwater: '4',
+    display_frontier_ns: String(edge + 2n * minute) }));
+  assertPrefix();
+  assert.equal(store.getState().currentCandle, null);
+  assert.ok(store.getState().candles.every(candle => candle.complete));
+  bridge.accept(page([future], { highwater: '4', display_frontier_ns: String(edge + 2n * minute) }));
+  assert.deepEqual(store.getState().candles.map(candle => [candle.openTime, candle.volume]),
+    [[open - 60_000, 2], [open, 8], [open + 60_000, 7]]);
+  assert.equal(store.getState().volumeProfile?.totalVolume, 17);
+
+  bridge.accept(page([before, onEdge, after], { gap: true, highwater: '4' }));
+  assertPrefix();
+});
+
 test('late boundary prints amend their original footprint and flow bucket in native delivery order', () => {
   for (const split of [false, true]) {
     const { store, bridge } = setup();
@@ -780,7 +894,8 @@ test('retention rebuild preserves CVD, volume Z, realized volatility and footpri
   const rows = Array.from({ length: 20 }, (_, event) => trade(event, {
     display_time_ns: String(1_700_000_000_000_000_000n + BigInt(event) * 1_000_000_000n),
     base_quantity: String(event % 4 + 1),
-    trade: { ...trade(event).trade, price: String(100 + event % 3), taker_side: event % 2 ? 'sell' : 'buy' },
+    trade: { ...trade(event).trade, price: String(100 + event % 3),
+      taker_side: event % 3 === 0 ? 'unknown' : event % 3 === 1 ? 'buy' : 'sell' },
   }));
   live.bridge.accept(page(rows));
   live.bridge.accept(page([], { cursor: rows.at(-1)!.cursor,
@@ -801,7 +916,7 @@ test('retention rebuild preserves CVD, volume Z, realized volatility and footpri
   assert.ok(z.some(item => item.z !== null));
   assert.ok(rv.some(item => item.value !== null && item.value > 0));
   assert.equal(actual.liveBar?.cvd, rows.slice(5).reduce((sum, row) =>
-    sum + Number(row.base_quantity) * (row.trade.taker_side === 'buy' ? 1 : -1), 0));
+    sum + Number(row.base_quantity) * (row.trade.taker_side === 'buy' ? 1 : row.trade.taker_side === 'sell' ? -1 : 0), 0));
 });
 
 test('late flow fills replace empty carry prices and advance later CVD without inventing volume', () => {

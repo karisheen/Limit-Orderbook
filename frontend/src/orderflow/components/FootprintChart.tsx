@@ -1,6 +1,6 @@
 // Adapted from zadescoxp/order-flow-screener (Apache-2.0), revision 2b451b5. Modified for Limit Orderbook: Vite integration, strict typing and local workspace.
 
-import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSessionStore } from "@/lib/session/SessionContext";
 import { useUIStore, type FootprintMode, type IndicatorSettings } from "@/lib/store/uiStore";
 import { useCanvas, withAlpha, monoFont, type Palette } from "@/hooks/useCanvas";
@@ -13,6 +13,8 @@ import IndicatorsMenu from "./IndicatorsMenu";
 import type { FootprintCandle, FootprintLevel, VolumeProfile } from "@/lib/types/market";
 import { FootprintLiquidity, useFootprintLiquidity, useFootprintLayerHost } from "../../FootprintLiquidity";
 import { footprintTimeSlices, retainedLargePrints, suppressPrintCollisions, printInspection, type PrintBadge } from "../../footprint-layers";
+import { CANVAS_FAILURE_EVENT, type CanvasFailure } from "@/lib/session/canvasScheduler";
+import { layoutFootprintAxis, type FootprintAxisLabel } from "../../footprint-axis";
 
 // ─── Footprint Chart ─────────────────────────────────────────────
 // Price × time × executed volume. Each column is one candle; each row is
@@ -59,6 +61,48 @@ interface Layout {
   yPrice: (y: number) => number;
 }
 
+interface DrawnFootprint {
+  layout: Layout;
+  candles: Map<number, FootprintCandle>;
+  colW: number;
+  rowH: number;
+  decimals: number;
+  mode: FootprintMode;
+  ratio: number;
+  scope: string;
+}
+
+interface DisplayMeasurement {
+  summary: string;
+  details: string;
+}
+
+// Compact plotting values are never promoted to exact native quantities.
+function displayQuantity(value: number, signed = false) {
+  if (value === 0) return "0";
+  if (Math.abs(value) < 0.001) return `${value < 0 ? "−" : signed ? "+" : ""}${Math.abs(value).toExponential(1)}`;
+  return signed ? formatSigned(value, 3) : formatCompact(value, 3);
+}
+
+function directionColor(value: number, p: Palette) {
+  return value > 0 ? p.buy : value < 0 ? p.sell : p.neutral;
+}
+
+function measurement(frame: DrawnFootprint, candle: FootprintCandle, level: FootprintLevel): DisplayMeasurement {
+  const unknownTrades = level.tradeCount - level.buyTrades - level.sellTrades;
+  return {
+    summary: `Display · Sell ${displayQuantity(level.bidVolume)} × Buy ${displayQuantity(level.askVolume)} · Δ ${displayQuantity(level.delta, true)} · Total ${displayQuantity(level.totalVolume)} · Unknown ${displayQuantity(level.unknownVolume)} base`,
+    details: [
+      `Display projection · ${frame.mode === "bidask" ? "Bid × Ask" : frame.mode === "delta" ? "Delta" : "Volume"} · ${frame.scope}`,
+      `${formatHM(candle.openTime)}–${formatHM(candle.closeTime)} · ${candle.complete ? "closed bucket" : "partial bucket"} · rounded row ${formatPriceValue(level.price, frame.decimals)}`,
+      `Sell (bid) ${displayQuantity(level.bidVolume)} × Buy (ask) ${displayQuantity(level.askVolume)} base`,
+      `Delta ${displayQuantity(level.delta, true)} · Total ${displayQuantity(level.totalVolume)} base · ${level.tradeCount} trades`,
+      `Unknown aggressor ${displayQuantity(level.unknownVolume)} base · ${unknownTrades} trades; included in total, excluded from delta`,
+      `Native footprint has exact floor bins and its own time window; not the same bins or window.`,
+    ].join("\n"),
+  };
+}
+
 function heatColor(t: number): [number, number, number] {
   const stops: [number, number, number][] = [
     [12, 34, 64], [20, 104, 160], [64, 190, 210], [250, 236, 160], [250, 160, 40], [230, 60, 40],
@@ -75,7 +119,7 @@ function heatColor(t: number): [number, number, number] {
   ];
 }
 
-export default function FootprintChart({ active = true }: { active?: boolean }) {
+export default function FootprintChart({ active = true, onOpenNativeFootprint }: { active?: boolean; onOpenNativeFootprint?: () => void }) {
   const candles = useSessionStore((s) => s.candles);
   const currentCandle = useSessionStore((s) => s.currentCandle);
   const tickSize = useSessionStore((s) => s.tickSize);
@@ -85,6 +129,7 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
   const symbol = useSessionStore((s) => s.symbol);
   const timeframe = useSessionStore((s) => s.timeframe);
   const venue = useSessionStore((s) => s.venue);
+  const displayStatus = useSessionStore((s) => s.displayStatus);
   const ind = useUIStore((s) => s.indicators);
   const setCrosshair = useSessionStore((s) => s.setCrosshair);
   const mode = useUIStore((s) => s.footprintMode);
@@ -107,7 +152,12 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
   const viewRef = useRef<View>({ scrollX: 0, scrollY: 0, rowH: 18, colW: 112, followX: true, followY: true });
   const mouseRef = useRef<{ x: number; y: number } | null>(null);
   const dragRef = useRef<{ x: number; y: number; scrollX: number; scrollY: number } | null>(null);
-  const layoutRef = useRef<Layout | null>(null);
+  const drawnRef = useRef<DrawnFootprint | null>(null);
+  const selectedRef = useRef<{ index: number; price: number; openTime: number; scope: string } | null>(null);
+  const [selection, setSelection] = useState<DisplayMeasurement | null>(null);
+  const [inspectPrints, setInspectPrints] = useState(false);
+  const [axisKey, setAxisKey] = useState({ text: "", overflow: 0 });
+  const scope = `${symbol} · ${venueLabel(venue)} · ${displayStatus.primaryInstrumentId ?? "no primary"} · global ${timeframe} · ${displayStatus.lagObservation} · ${displayStatus.gap ? "gapped" : "retained coverage"} · ${displayStatus.retainedTradeInstrumentIds.length}/${displayStatus.instrumentIds.length} sources${displayStatus.reasons.length ? ` · ${displayStatus.reasons.join("; ")}` : ""}`;
 
   const decimals = priceDecimals(tickSize, ticker?.price);
 
@@ -116,9 +166,10 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
       const view = viewRef.current;
       ctx.fillStyle = p.bgPanel;
       ctx.fillRect(0, 0, W, H);
-      layoutRef.current = null;
+      const previous = drawnRef.current;
+      drawnRef.current = null;
       badgeRef.current = [];
-      if (allCandles.length === 0) return;
+      if (!active || allCandles.length === 0) { setSelection(null); setAxisKey(current => current.text ? { text: "", overflow: 0 } : current); return; }
 
       // ── Price ladder bounds ──
       const tick = tickSize;
@@ -130,12 +181,19 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
         if (prices[prices.length - 1]! > maxPrice) maxPrice = prices[prices.length - 1]!;
         if (prices[0]! < minPrice) minPrice = prices[0]!;
       }
-      if (!Number.isFinite(maxPrice)) return;
+      if (!Number.isFinite(maxPrice)) { setSelection(null); setAxisKey(current => current.text ? { text: "", overflow: 0 } : current); return; }
       const rows = Math.round((maxPrice - minPrice) / tick) + 1;
+      const lastPrice = ticker?.price ?? allCandles[allCandles.length - 1]!.close;
+      // Reserve measured CSS-pixel space, not a fixed digit count. Unusually long
+      // display prices use the disclosed key rather than squeezing or clipping.
+      ctx.font = monoFont(10, 700);
+      const axisPrices = [maxPrice, minPrice, lastPrice, session?.vwap, volumeProfile?.poc, volumeProfile?.vah, volumeProfile?.val, selectedRef.current?.price];
+      const priceWidth = Math.max(...axisPrices.filter((price): price is number => price !== undefined).map(price => ctx.measureText(formatPriceValue(price, decimals)).width));
+      const axisW = Math.min(W * 0.4, Math.max(AXIS_W, Math.ceil(priceWidth + 28)));
 
       const profileW = showProfile ? Math.round(Math.min(150, Math.max(78, W * 0.12))) : 0;
       const plotL = profileW;
-      const plotR = W - AXIS_W;
+      const plotR = W - axisW;
       const plotT = HEADER_H;
       const summaryH = ind.summaryRows ? SUMMARY_H : 0;
       const plotB = H - summaryH;
@@ -151,7 +209,6 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
       const maxScrollX = Math.max(0, contentW - plotW + 40);
       if (view.followX) view.scrollX = 0;
       view.scrollX = Math.min(Math.max(0, view.scrollX), maxScrollX);
-      const lastPrice = ticker?.price ?? allCandles[allCandles.length - 1]!.close;
       if (view.followY) {
         view.scrollY = totalH <= plotH
           ? (totalH - plotH) / 2
@@ -159,10 +216,13 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
       }
       view.scrollY = Math.min(Math.max(view.scrollY, -plotH / 2), Math.max(totalH - plotH / 2, -plotH / 2));
 
-      const colX = (index: number) => plotR - RIGHT_PAD - (allCandles.length - index) * colW + view.scrollX;
-      const priceY = (price: number) => plotT + ((maxPrice - price) / tick) * rowH - view.scrollY;
-      const yPrice = (y: number) => maxPrice - Math.floor((y - plotT + view.scrollY) / rowH) * tick;
-      layoutRef.current = { W, H, profileW, plotL, plotR, plotT, plotB, maxPrice, minPrice, tick, rows, colX, priceY, yPrice };
+      // Capture geometry by value: pending pan/zoom must not move an already drawn measurement.
+      const { scrollX, scrollY } = view;
+      const candleCount = allCandles.length;
+      const colX = (index: number) => plotR - RIGHT_PAD - (candleCount - index) * colW + scrollX;
+      const priceY = (price: number) => plotT + ((maxPrice - price) / tick) * rowH - scrollY;
+      const yPrice = (y: number) => maxPrice - Math.floor((y - plotT + scrollY) / rowH) * tick;
+      const layout = { W, H, profileW, plotL, plotR, plotT, plotB, maxPrice, minPrice, tick, rows, colX, priceY, yPrice };
 
       const firstRow = Math.max(0, Math.floor(view.scrollY / rowH));
       const lastRow = Math.min(rows - 1, Math.ceil((view.scrollY + plotH) / rowH));
@@ -234,7 +294,7 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
 
       // ── Candle columns ──
       const startIndex = Math.max(0, Math.floor((plotL - colX(0)) / colW) - 1);
-      const showText = rowH >= 11 && colW >= 58;
+      const showText = rowH >= 14 && colW >= 88;
       const fontSize = Math.max(9, Math.min(11, rowH * 0.6));
       ctx.font = monoFont(fontSize);
       ctx.textBaseline = "middle";
@@ -244,7 +304,7 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
         const x = colX(ci);
         if (x > plotR) break;
         if (x + colW < plotL || candle.tradeCount === 0) continue;
-        drawCandleColumn(ctx, candle, x, colW, rowH, priceY, plotT, plotB, mode, showText, showHeatmap, p, ind, pocColor);
+        drawCandleColumn(ctx, candle, x, colW, rowH, priceY, plotT, plotB, mode, showHeatmap, p, ind, pocColor);
 
         // Stacked imbalances — vertical bars at the column edge.
         if (ind.stackedImbalances) {
@@ -313,9 +373,9 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
 
       // ── Last price line ──
       const lastY = priceY(lastPrice) + rowH / 2;
-      const up = lastPrice >= (allCandles[allCandles.length - 1]!.open || lastPrice);
+      const priceDirection = lastPrice - (allCandles[allCandles.length - 1]!.open || lastPrice);
       if (ind.lastPrice) {
-        ctx.strokeStyle = withAlpha(up ? p.buy : p.sell, 0.8);
+        ctx.strokeStyle = withAlpha(directionColor(priceDirection, p), 0.8);
         ctx.setLineDash([2, 3]);
         ctx.beginPath();
         ctx.moveTo(plotL, Math.round(lastY) + 0.5);
@@ -364,12 +424,23 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
         ctx.strokeStyle = withAlpha(p.textSecondary, 0.45);
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
-        ctx.moveTo(plotL, Math.round(mouse.y) + 0.5);
-        ctx.lineTo(plotR, Math.round(mouse.y) + 0.5);
-        ctx.moveTo(Math.round(mouse.x) + 0.5, plotT);
-        ctx.lineTo(Math.round(mouse.x) + 0.5, plotB);
+        const edgeY = priceY(yPrice(mouse.y));
+        const edgeX = colX(Math.floor((mouse.x - colX(0)) / colW));
+        ctx.moveTo(plotL, Math.round(edgeY) + 0.5);
+        ctx.lineTo(plotR, Math.round(edgeY) + 0.5);
+        ctx.moveTo(Math.round(edgeX) + 0.5, plotT);
+        ctx.lineTo(Math.round(edgeX) + 0.5, plotB);
         ctx.stroke();
         ctx.setLineDash([]);
+      }
+      // Paint bounded figures last, with an opaque backing: no path, print or cursor strikes through them.
+      if (showText) {
+        for (let ci = startIndex; ci < allCandles.length; ci++) {
+          const x = colX(ci);
+          if (x > plotR) break;
+          if (x + colW < plotL) continue;
+          drawCandleText(ctx, allCandles[ci]!, x, colW, rowH, priceY, plotT, plotB, mode, p, ind);
+        }
       }
       ctx.restore();
 
@@ -404,9 +475,9 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
       // ── Summary labels (axis column) ──
       if (ind.summaryRows) {
         ctx.fillStyle = p.bgPanel;
-        ctx.fillRect(plotR, plotB, AXIS_W, summaryH);
+        ctx.fillRect(plotR, plotB, axisW, summaryH);
         ctx.fillStyle = p.borderMuted;
-        ctx.fillRect(plotL, plotB, plotW + AXIS_W, 1);
+        ctx.fillRect(plotL, plotB, plotW + axisW, 1);
         ctx.font = monoFont(9, 600);
         ctx.textAlign = "left";
         SUMMARY_ROWS.forEach((label, i) => {
@@ -418,74 +489,159 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
       // ── Attached session profile ──
       if (showProfile) drawProfile(ctx, volumeProfile, profileW, plotT, plotB, summaryH, rowH, priceY, p, pocColor);
 
-      // ── Price axis ──
+      // ── Collision-aware price axis ──
+      // The gutter alone carries leaders; neither leaders nor badges enter cells.
       ctx.fillStyle = p.bgPanel;
-      ctx.fillRect(plotR, 0, AXIS_W, plotB);
+      ctx.fillRect(plotR, 0, axisW, plotB);
+      const labelLeft = plotR + 14;
+      const labelWidth = Math.max(0, axisW - 20);
+      type AxisEntry = FootprintAxisLabel & { marker: string; price: number; value: string; color: string };
+      const axisEntries: AxisEntry[] = [];
+      const addBadge = (id: string, marker: string, price: number, color: string, priority: number) => {
+        const value = formatPriceValue(price, decimals);
+        ctx.font = monoFont(10, 700);
+        const width = ctx.measureText(value).width;
+        ctx.font = monoFont(9, 700);
+        axisEntries.push({ id, marker, price, value, color, priority, observationY: priceY(price) + rowH / 2,
+          width: Math.max(width, ctx.measureText(marker).width) + 8, height: 30, movable: true });
+      };
+      const selectedAxis = selectedRef.current;
+      const selectedAxisCandle = selectedAxis && selectedAxis.scope === scope ? allCandles[selectedAxis.index] : undefined;
+      const selectedAxisLevel = selectedAxis && selectedAxisCandle && selectedAxisCandle.openTime === selectedAxis.openTime
+        ? findLevel(selectedAxisCandle, selectedAxis.price, tick) : undefined;
+      if (selectedAxisLevel) addBadge("selected", "SELECTED", selectedAxisLevel.price, p.text, 0);
+      else if (inPlot && mouse) addBadge("cursor", "CURSOR", yPrice(mouse.y), p.text, 0);
+      if (ind.lastPrice) addBadge("last", "LAST", lastPrice, directionColor(priceDirection, p), 1);
+      if (ind.vwap && session) addBadge("vwap", "VWAP", session.vwap, vwapColor, 2);
+      if (volumeProfile && volumeProfile.levels.length > 2) {
+        if (ind.sessionPoc) addBadge("poc", "POC", volumeProfile.poc, pocColor, 3);
+        if (ind.valueArea) {
+          addBadge("vah", "VAH", volumeProfile.vah, pocColor, 4);
+          addBadge("val", "VAL", volumeProfile.val, pocColor, 4);
+        }
+      }
       const labelEvery = Math.max(1, Math.ceil(16 / rowH));
       ctx.font = monoFont(10);
-      ctx.textAlign = "right";
-      ctx.fillStyle = p.textMuted;
       for (let r = firstRow; r <= lastRow; r++) {
         const price = maxPrice - r * tick;
-        const index = Math.round(price / tick);
-        if (index % labelEvery) continue;
-        const y = plotT + r * rowH - view.scrollY + rowH / 2;
-        if (y < plotT + 6 || y > plotB - 6) continue;
-        ctx.fillText(formatPriceValue(price, decimals), W - 8, y + 1);
+        if (Math.round(price / tick) % labelEvery) continue;
+        const value = formatPriceValue(price, decimals);
+        axisEntries.push({ id: `tick-${r}`, marker: "Tick", price, value, color: p.textMuted, priority: 10,
+          observationY: priceY(price) + rowH / 2, width: ctx.measureText(value).width + 8, height: 14, movable: false });
       }
-
-      const tag = (price: number, color: string, label?: string, textColor = p.light ? "#ffffff" : p.bgBase) => {
-        const y = Math.round(priceY(price) + rowH / 2);
-        if (y < plotT || y > plotB) return;
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.roundRect(plotR + 4, y - 9, AXIS_W - 8, 18, 9);
-        ctx.fill();
-        ctx.fillStyle = textColor;
-        ctx.font = monoFont(10, 700);
-        ctx.textAlign = "center";
-        ctx.fillText(formatPriceValue(price, decimals), plotR + AXIS_W / 2, y + 1);
-        if (label) {
-          // Small label pill just inside the plot, left of the axis.
-          ctx.font = monoFont(8, 700);
-          const w = ctx.measureText(label).width + 10;
-          ctx.fillStyle = color;
+      const placements = layoutFootprintAxis(axisEntries, plotT, plotB, labelWidth);
+      const entriesById = new Map(axisEntries.map(entry => [entry.id, entry]));
+      const keyLines = [`Display price axis · rounded labels, not native exact prices. Tick ${formatPriceValue(tick, priceDecimals(tick))} (observed ${String(tick)}).`,
+        "Leaders mark observed rows; displaced badges do not move prices. Labels that cannot fit remain here."];
+      let overflow = 0;
+      for (const placement of placements) {
+        const entry = entriesById.get(placement.label.id)!;
+        const { labelY, overflow: reason } = placement;
+        const location = reason === "outside" ? "outside visible ladder" : reason ? "axis key only" : labelY !== entry.observationY ? "displaced badge" : "on axis";
+        keyLines.push(`${entry.marker}: ${entry.value} · observed display number ${String(entry.price)} · ${location}`);
+        if (reason) overflow++;
+        if (labelY === null) continue;
+        if (entry.movable) {
+          ctx.strokeStyle = entry.color;
+          ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.roundRect(plotR - w - 2, y - 7, w, 14, 7);
-          ctx.fill();
-          ctx.fillStyle = textColor;
-          ctx.fillText(label, plotR - w / 2 - 2, y + 1);
+          ctx.moveTo(plotR + 1, entry.observationY);
+          ctx.lineTo(plotR + 7, entry.observationY);
+          ctx.lineTo(plotR + 7, labelY);
+          ctx.lineTo(labelLeft - 2, labelY);
+          ctx.stroke();
+          ctx.fillStyle = p.bgPanel;
+          ctx.fillRect(labelLeft, labelY - 15, labelWidth, 30);
+          ctx.strokeStyle = withAlpha(entry.color, 0.7);
+          ctx.strokeRect(labelLeft + 0.5, labelY - 14.5, labelWidth - 1, 29);
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = entry.color;
+          ctx.font = monoFont(9, 700);
+          ctx.fillText(entry.marker, labelLeft + labelWidth / 2, labelY - 7);
+          ctx.fillStyle = p.text;
+          ctx.font = monoFont(10, 700);
+          ctx.fillText(entry.value, labelLeft + labelWidth / 2, labelY + 6);
+        } else {
+          ctx.font = monoFont(10);
+          ctx.textAlign = "right";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = p.textMuted;
+          ctx.fillText(entry.value, W - 10, labelY);
         }
-      };
-      if (ind.sessionPoc && volumeProfile && volumeProfile.levels.length > 2) tag(volumeProfile.poc, withAlpha(pocColor, 0.9), "POC");
-      if (ind.vwap && session) tag(session.vwap, withAlpha(vwapColor, 0.9), "VWAP");
-      tag(lastPrice, up ? p.buy : p.sell);
-
-      if (inPlot && mouse) {
-        const price = yPrice(mouse.y);
-        ctx.fillStyle = p.text;
-        ctx.beginPath();
-        ctx.roundRect(plotR + 4, mouse.y - 9, AXIS_W - 8, 18, 9);
-        ctx.fill();
-        ctx.fillStyle = p.bgBase;
-        ctx.font = monoFont(10, 700);
-        ctx.textAlign = "center";
-        ctx.fillText(formatPriceValue(price, decimals), plotR + AXIS_W / 2, mouse.y + 1);
       }
+      const keyText = keyLines.join("\n");
+      setAxisKey(current => current.text === keyText && current.overflow === overflow ? current : { text: keyText, overflow });
 
       // ── Corner (axis header) ──
       ctx.fillStyle = p.bgPanel;
-      ctx.fillRect(plotR, 0, AXIS_W, HEADER_H);
+      ctx.fillRect(plotR, 0, axisW, HEADER_H);
       ctx.fillStyle = p.textMuted;
       ctx.font = monoFont(9, 600);
       ctx.textAlign = "center";
-      ctx.fillText(`TICK ${formatPriceValue(tick, priceDecimals(tick))}`, plotR + AXIS_W / 2, HEADER_H / 2 + 1);
+      const tickLabel = `TICK ${formatPriceValue(tick, priceDecimals(tick))}`;
+      const axisHeader = ctx.measureText(tickLabel).width <= axisW - 8 ? tickLabel : "AXIS KEY";
+      if (ctx.measureText(axisHeader).width <= axisW - 8) ctx.fillText(axisHeader, plotR + axisW / 2, HEADER_H / 2 + 1);
+      const drawnCandles = new Map<number, FootprintCandle>();
+      for (let ci = startIndex; ci < allCandles.length; ci++) {
+        if (colX(ci) > plotR) break;
+        const candle = allCandles[ci]!;
+        if (colX(ci) + colW < plotL || !candle.tradeCount) continue;
+        const old = previous?.scope === scope ? previous.candles.get(ci) : undefined;
+        let reuse = old?.openTime === candle.openTime;
+        let visibleLevels = 0;
+        // Validate scalar contents, not just object identity: live levels can mutate in place.
+        for (const price of candle.sortedPrices) {
+          if (priceY(price) + rowH < plotT || priceY(price) > plotB) continue;
+          visibleLevels++;
+          const level = candle.levels.get(price)!;
+          const prior = old?.levels.get(price);
+          if (!prior) { reuse = false; continue; }
+          for (const key in level) {
+            const field = key as keyof FootprintLevel;
+            if (level[field] !== prior[field]) { reuse = false; break; }
+          }
+        }
+        reuse = reuse && old?.levels.size === visibleLevels;
+        const levels = reuse ? old!.levels : new Map<number, FootprintLevel>();
+        const sortedPrices = reuse ? old!.sortedPrices : [];
+        if (!reuse) {
+          for (const price of candle.sortedPrices) {
+            if (priceY(price) + rowH < plotT || priceY(price) > plotB) continue;
+            levels.set(price, { ...candle.levels.get(price)! });
+            sortedPrices.push(price);
+          }
+        }
+        drawnCandles.set(ci, { ...candle, levels, sortedPrices, venueVolumes: { ...candle.venueVolumes } });
+      }
+      const frame = { layout, candles: drawnCandles, colW, rowH, decimals, mode, ratio: ind.imbalanceRatio, scope };
+      drawnRef.current = frame;
+      const selected = selectedRef.current;
+      const selectedCandle = selected ? drawnCandles.get(selected.index) : undefined;
+      const selectedLevel = selectedCandle && selected && selected.openTime === selectedCandle.openTime && selected.scope === scope ? findLevel(selectedCandle, selected.price, tick) : undefined;
+      const nextSelection = selectedCandle && selectedLevel ? measurement(frame, selectedCandle, selectedLevel) : null;
+      setSelection(current => current?.summary === nextSelection?.summary && current?.details === nextSelection?.details ? current : nextSelection);
     },
-    [allCandles, tickSize, volumeProfile, session, ticker, mode, showProfile, showHeatmap, ind, decimals, liquidity.active, liquidity.tiles, prints]
+    [active, allCandles, tickSize, volumeProfile, session, ticker, mode, showProfile, showHeatmap, ind, decimals, liquidity.active, liquidity.tiles, prints, scope]
   );
 
   const { containerRef, canvasRef, redraw } = useCanvas(draw);
   const { observeHost } = liquidity;
+  useEffect(() => {
+    const panel = containerRef.current?.closest("[data-canvas-panel]");
+    const failed = (event: Event) => {
+      const { host, message } = (event as CustomEvent<CanvasFailure>).detail;
+      if (host !== containerRef.current || message === null) return;
+      drawnRef.current = null;
+      badgeRef.current = [];
+      selectedRef.current = null;
+      setSelection(null);
+      setAxisKey(current => current.text ? { text: "", overflow: 0 } : current);
+      hideTooltip();
+    };
+    panel?.addEventListener(CANVAS_FAILURE_EVENT, failed);
+    return () => panel?.removeEventListener(CANVAS_FAILURE_EVENT, failed);
+  }, [containerRef]);
   // Task hides retain viewport refs, but detach overlay observation and native requests.
   const observeLayerHost = useCallback((host: HTMLElement | null) => {
     observeHost(active ? host : null);
@@ -496,6 +652,11 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
     mouseRef.current = null;
     dragRef.current = null;
     hideTooltip();
+    drawnRef.current = null;
+    selectedRef.current = null;
+    setSelection(null);
+    setAxisKey(current => current.text ? { text: "", overflow: 0 } : current);
+    setInspectPrints(false);
     setCrosshair(null, null);
   }, [active, setCrosshair]);
 
@@ -545,20 +706,20 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
       redraw();
       return;
     }
-    redraw();
-    const layout = layoutRef.current;
-    if (!layout) return hideTooltip();
-    const badge = ind.largePrints ? badgeRef.current.find(item => Math.abs(x - item.x) <= item.width / 2 && Math.abs(y - item.y) <= Math.max(6, item.radius)) : undefined;
+    const frame = drawnRef.current;
+    if (!frame || containerRef.current?.hasAttribute("data-canvas-failed")) return hideTooltip();
+    const { layout, decimals } = frame;
+    const badge = badgeRef.current.find(item => Math.abs(x - item.x) <= item.width / 2 && Math.abs(y - item.y) <= Math.max(6, item.radius));
     if (badge) {
       setCrosshair(badge.print.time, badge.print.price);
       showTooltip(`${venueLabel(badge.print.venue)} · individual native trade`, printInspection(badge.print).join("\n"), e);
       return;
     }
     const { plotL, plotR, plotT, plotB, colX } = layout;
-    const colW = viewRef.current.colW;
+    const { colW } = frame;
     const first = colX(0);
     const index = Math.floor((x - first) / colW);
-    const candle = allCandles[index];
+    const candle = frame.candles.get(index);
     if (!candle || x < plotL || x > plotR) {
       hideTooltip();
       return;
@@ -569,15 +730,15 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
         .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
         .map(([v, vol]) => `${venueLabel(v)}: ${formatCompact(vol ?? 0)} (${(((vol ?? 0) / candle.volume) * 100).toFixed(0)}%)`);
       showTooltip(
-        `Candle ${formatHM(candle.openTime)}`,
+        `Display candle ${formatHM(candle.openTime)} · ${candle.complete ? "closed" : "partial"}`,
         [
           `Open: ${formatPriceValue(candle.open, decimals)}`,
           `High: ${formatPriceValue(candle.high, decimals)}`,
           `Low: ${formatPriceValue(candle.low, decimals)}`,
           `Close: ${formatPriceValue(candle.close, decimals)}`,
-          `Volume: ${formatCompact(candle.volume, 2)}`,
-          `Delta: ${formatSigned(candle.delta, 2)} (${candle.volume ? ((candle.delta / candle.volume) * 100).toFixed(1) : "0"}%)`,
-          `CVD: ${formatSigned(candle.cumulativeDelta, 2)}`,
+          `Volume: ${displayQuantity(candle.volume)} base · unknown ${displayQuantity(candle.unknownVolume)} base`,
+          `Delta: ${displayQuantity(candle.delta, true)} base (known sides only)`,
+          `Session CVD: ${displayQuantity(candle.cumulativeDelta, true)} base`,
           `Trades: ${candle.tradeCount.toLocaleString()}`,
           ...(venues.length > 1 ? ["", ...venues] : []),
         ].join("\n"),
@@ -592,18 +753,13 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
     if (!level) return hideTooltip();
     const share = candle.volume ? (level.totalVolume / candle.volume) * 100 : 0;
     showTooltip(
-      `${formatPriceValue(price, decimals)} · ${formatHM(candle.openTime)}`,
-      [
-        `Sell (bid): ${formatCompact(level.bidVolume, 3)}`,
-        `Buy (ask): ${formatCompact(level.askVolume, 3)}`,
-        `Total: ${formatCompact(level.totalVolume, 3)} (${share.toFixed(1)}% of candle)`,
-        `Delta: ${formatSigned(level.delta, 3)}`,
-        `Trades: ${level.buyTrades} buy / ${level.sellTrades} sell`,
-        `Largest print: ${formatCompact(level.maxTradeSize, 3)}`,
-        `Imbalance: ${(() => { const dir = imbalanceOf(level, ind.imbalanceRatio); return dir ? `${dir} ≥ ${ind.imbalanceRatio}×` : "none"; })()}`,
-      ].join("\n"),
+      `Display row ${formatPriceValue(price, decimals)} · ${formatHM(candle.openTime)}`,
+      measurement(frame, candle, level).details + `\n${share.toFixed(1)}% of candle · Horizontal imbalance: ${(() => { const dir = imbalanceOf(level, frame.ratio); return dir ? `${dir} ≥ ${frame.ratio}×` : "none"; })()}`,
       e
     );
+    selectedRef.current = { index, price: level.price, openTime: candle.openTime, scope: frame.scope };
+    setSelection(measurement(frame, candle, level));
+    redraw();
   };
 
   const handleMouseLeave = () => {
@@ -614,22 +770,50 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
     redraw();
   };
 
-  const tf = timeframe.toUpperCase();
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    const frame = drawnRef.current;
+    if (!active || !frame || containerRef.current?.hasAttribute("data-canvas-failed")) return;
+    event.preventDefault();
+    const indices = [...frame.candles.keys()];
+    if (!indices.length) return;
+    let index = selectedRef.current?.index ?? indices[indices.length - 1]!;
+    let position = Math.max(0, indices.indexOf(index));
+    if (event.key === "ArrowLeft") position = Math.max(0, position - 1);
+    if (event.key === "ArrowRight") position = Math.min(indices.length - 1, position + 1);
+    if (event.key === "Home") position = 0;
+    if (event.key === "End") position = indices.length - 1;
+    index = indices[position]!;
+    const candle = frame.candles.get(index)!;
+    const prices = candle.sortedPrices;
+    if (!prices.length) return;
+    let row = Math.max(0, prices.indexOf(selectedRef.current?.price ?? prices[0]!));
+    if (event.key === "ArrowUp") row = Math.min(prices.length - 1, row + 1);
+    if (event.key === "ArrowDown") row = Math.max(0, row - 1);
+    const level = candle.levels.get(prices[row]!)!;
+    selectedRef.current = { index, price: level.price, openTime: candle.openTime, scope: frame.scope };
+    setSelection(measurement(frame, candle, level));
+    mouseRef.current = { x: frame.layout.colX(index) + frame.colW / 2, y: frame.layout.priceY(level.price) + frame.rowH / 2 };
+    redraw();
+    setCrosshair(candle.openTime, level.price);
+  };
+
 
   return (
     <Panel
       title="Footprint" icon={<Icon.Footprint />}
-      subtitle={`${symbol} · ${tf} · ${venueLabel(venue)}`}
+      subtitle={`${symbol} · ${timeframe} · ${venueLabel(venue)} · display projection`}
       className="footprint-panel"
       actions={
         <>
           <Segmented size="xs" value={mode} options={MODES} onChange={setMode} ariaLabel="Footprint cell mode" />
+          {onOpenNativeFootprint && <Button className="chip" onClick={onOpenNativeFootprint}>Native footprint</Button>}
           <span className="actions-divider" />
           <IndicatorsMenu />
           <Button
             className={`chip ${showProfile ? "is-active" : ""}`}
             onClick={() => setPanelVisible("volumeProfile", !showProfile)}
-            title="Session volume profile attached to the price ladder"
+            title="Retained-candle display volume profile attached to the rounded price ladder"
           >
             Profile
           </Button>
@@ -647,25 +831,47 @@ export default function FootprintChart({ active = true }: { active?: boolean }) 
       }
       footer={
         <div className="footprint-legend">
+          <span>Display base · sell (bid) × buy (ask) · Δ buy−sell · unknown in total · exact zero neutral</span>
+          <details>
+            <summary>Rounded row {formatPriceValue(tickSize, priceDecimals(tickSize))} · global {timeframe} · {displayStatus.lagObservation} · {displayStatus.gap ? "gapped / partial" : "retained coverage"}</summary>
+            <div>{scope} · not complete history. Unknown aggressor: {displayStatus.unknownSideTrades} retained study trades, neutral quantity included in totals, not assigned a side. Profile uses retained candles, not native visible-window profile.</div>
+            <div>Compact overview at low zoom; select a drawn row for display quantities. Stage’s Native footprint provides exact floor bins in a different time window. Tiny nonzero projections can include floating-point residue; they are not exact native delta.</div>
+          </details>
+          <details data-testid="footprint-axis-key" style={{ minWidth: 0, maxWidth: "100%" }}>
+            <summary>Axis key{axisKey.overflow ? ` · ${axisKey.overflow} labels in key only` : " · all price labels"}</summary>
+            <output aria-label="Footprint axis prices" tabIndex={active ? 0 : -1} style={{ display: "block", maxHeight: 160, overflow: "auto", whiteSpace: "pre-line", overflowWrap: "anywhere" }}>
+              {axisKey.text || "No drawn display axis."}
+            </output>
+          </details>
           {ind.vwap && <span><i className="lg" style={{ background: ind.vwapColor ?? "var(--vwap)" }} />VWAP{ind.vwapBands ? " ±1σ ±2σ" : ""}</span>}
-          {(ind.sessionPoc || ind.valueArea) && <span><i className="lg" style={{ background: ind.pocColor ?? "var(--poc)" }} />POC / VA {Math.round(ind.valueAreaPct * 100)}%</span>}
+          {(ind.sessionPoc || ind.valueArea) && <span><i className="lg" style={{ background: ind.pocColor ?? "var(--poc)" }} />Retained-profile POC / VA {Math.round(ind.valueAreaPct * 100)}%</span>}
           {ind.stackedImbalances && <span><i className="lg lg-stack-buy" /><i className="lg lg-stack-sell" />Stacked ≥{ind.stackedLevels} @ {ind.imbalanceRatio}×</span>}
-          {showHeatmap && <span>Executed volume · session price profile (not resting depth)</span>}
+          {showHeatmap && <span>Executed volume · retained price profile (not resting depth)</span>}
           {ind.restingLiquidity && <FootprintLiquidity state={liquidity} ceiling={ind.restingCeiling} opacity={ind.restingOpacity} />}
           {ind.largePrints && <span data-testid="footprint-print-status">Large prints ≥{ind.largePrintMinimum} base · retained individual trades · overlapping badges suppressed · no liquidation feed{prints.length === 0 ? " · No matching retained native trades" : ` · ${prints.length} candidates (up to 200)`}</span>}
-          {ind.largePrints && prints.length > 0 && <details>
+          {ind.largePrints && prints.length > 0 && <details onToggle={event => setInspectPrints(event.currentTarget.open)}>
             <summary>Inspect retained large prints</summary>
-            <ul style={{ maxHeight: 160, overflow: "auto", color: "var(--text)", background: "var(--bg-panel)", padding: 12 }}>
+            {active && inspectPrints && <ul style={{ maxHeight: 160, overflow: "auto", color: "var(--text)", background: "var(--bg-panel)", padding: 12 }}>
               {prints.map(print => <li key={print.id} style={{ whiteSpace: "pre-wrap", marginBottom: 8 }}>{printInspection(print).join("\n")}</li>)}
-            </ul>
+            </ul>}
           </details>}
           <span className="legend-hint">Drag to pan · Wheel scroll · ⌘/Ctrl+wheel row zoom · Alt+wheel column width · Double-click to follow</span>
+          <details style={{ width: "100%", minWidth: 0 }}>
+            <summary aria-label="Selected display quantities" style={{ height: 22, lineHeight: "22px", whiteSpace: "nowrap", overflowX: "auto" }}>
+              {selection?.summary ?? "Display measurement · select a row with pointer or arrow keys"} · Details
+            </summary>
+            <output tabIndex={active ? 0 : -1} aria-label="Full selected display quantities" aria-live="polite" style={{ display: "block", height: 120, overflow: "auto", whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{selection?.details ?? "Focus the chart and use arrows, or point to a drawn row. Display quantities only; exact evidence is in Native footprint."}</output>
+          </details>
         </div>
       }
     >
       <div
         ref={containerRef}
         className="canvas-host"
+        role="group"
+        aria-label="Display footprint measurement"
+        tabIndex={active ? 0 : -1}
+        onKeyDown={handleKeyDown}
         onMouseDown={(e) => {
           const rect = containerRef.current!.getBoundingClientRect();
           dragRef.current = {
@@ -747,7 +953,6 @@ function drawCandleColumn(
   plotT: number,
   plotB: number,
   mode: FootprintMode,
-  showText: boolean,
   heatmapOn: boolean,
   p: Palette,
   ind: IndicatorSettings,
@@ -769,40 +974,23 @@ function drawCandleColumn(
     if (mode === "bidask") {
       // Split cell: sell side (left) and buy side (right), each shaded by its own share.
       const half = cellW / 2;
-      ctx.fillStyle = withAlpha(p.sell, (0.07 + 0.55 * (level.bidVolume / maxVol)) * bgScale);
+      ctx.fillStyle = withAlpha(level.bidVolume === 0 ? p.neutral : p.sell, (0.07 + 0.55 * (level.bidVolume / maxVol)) * bgScale);
       cell(ctx, cellX, y, half - 1, h);
-      ctx.fillStyle = withAlpha(p.buy, (0.07 + 0.55 * (level.askVolume / maxVol)) * bgScale);
+      ctx.fillStyle = withAlpha(level.askVolume === 0 ? p.neutral : p.buy, (0.07 + 0.55 * (level.askVolume / maxVol)) * bgScale);
       cell(ctx, cellX + half + 1, y, half - 1, h);
     } else if (mode === "delta") {
       const t = maxAbsDelta ? Math.abs(level.delta) / maxAbsDelta : 0;
-      ctx.fillStyle = withAlpha(level.delta >= 0 ? p.buy : p.sell, (0.07 + 0.6 * t) * bgScale);
+      ctx.fillStyle = withAlpha(directionColor(level.delta, p), (0.07 + 0.6 * t) * bgScale);
       cell(ctx, cellX, y, cellW, h);
     } else {
       ctx.fillStyle = withAlpha(p.accent, (0.05 + 0.55 * intensity) * bgScale);
       cell(ctx, cellX, y, cellW, h);
     }
-
-    const imb = ind.imbalances ? imbalanceOf(level, ind.imbalanceRatio) : null;
-    if (showText) {
-      const ty = y + rowH / 2 + 0.5;
-      if (mode === "bidask") {
-        const mid = cellX + cellW / 2;
-        ctx.textAlign = "right";
-        ctx.fillStyle = imb === "sell" ? p.sell : p.textSecondary;
-        ctx.font = monoFont(Math.max(9, Math.min(11, rowH * 0.6)), imb === "sell" ? 700 : 400);
-        ctx.fillText(formatCompact(level.bidVolume), mid - 4, ty);
-        ctx.textAlign = "left";
-        ctx.fillStyle = imb === "buy" ? p.buy : p.textSecondary;
-        ctx.font = monoFont(Math.max(9, Math.min(11, rowH * 0.6)), imb === "buy" ? 700 : 400);
-        ctx.fillText(formatCompact(level.askVolume), mid + 4, ty);
-      } else {
-        const value = mode === "delta" ? level.delta : level.totalVolume;
-        ctx.textAlign = "center";
-        ctx.fillStyle = intensity > 0.7 ? p.text : p.textSecondary;
-        ctx.font = monoFont(Math.max(9, Math.min(11, rowH * 0.6)), intensity > 0.7 ? 600 : 400);
-        ctx.fillText(mode === "delta" ? formatSigned(value) : formatCompact(value), cellX + cellW / 2, ty);
-      }
+    if (level.unknownVolume > 0) {
+      ctx.fillStyle = p.neutral;
+      ctx.fillRect(cellX + cellW - 2, y + 1, 2, Math.max(1, h - 2));
     }
+
 
     if (ind.candlePoc && level.totalVolume === candle.maxVolumeAtLevel && level.totalVolume > 0) {
       ctx.strokeStyle = pocColor;
@@ -815,7 +1003,7 @@ function drawCandleColumn(
 
   // OHLC strip
   if (ind.ohlcStrip && Number.isFinite(candle.high) && Number.isFinite(candle.low)) {
-    const color = candle.close >= candle.open ? p.buy : p.sell;
+    const color = directionColor(candle.close - candle.open, p);
     const cx = x + 2 + STRIP_W / 2;
     const yHigh = priceY(candle.high);
     const yLow = priceY(candle.low) + rowH;
@@ -830,17 +1018,43 @@ function drawCandleColumn(
   }
 }
 
+function drawCandleText(ctx: CanvasRenderingContext2D, candle: FootprintCandle, x: number, colW: number, rowH: number, priceY: (price: number) => number, plotT: number, plotB: number, mode: FootprintMode, p: Palette, ind: IndicatorSettings) {
+  const left = x + STRIP_W + 3;
+  const width = colW - STRIP_W - 8;
+  const font = Math.max(9, Math.min(11, rowH * 0.6));
+  for (const level of candle.levels.values()) {
+    const y = priceY(level.price);
+    if (y < plotT || y + rowH > plotB) continue;
+    const imbalance = ind.imbalances ? imbalanceOf(level, ind.imbalanceRatio) : null;
+    const labels = mode === "bidask"
+      ? [{ value: displayQuantity(level.bidVolume), x: left + width / 4, width: width / 2 - 6, color: level.bidVolume === 0 ? p.neutral : imbalance === "sell" ? p.sell : p.text },
+        { value: displayQuantity(level.askVolume), x: left + width * 3 / 4, width: width / 2 - 6, color: level.askVolume === 0 ? p.neutral : imbalance === "buy" ? p.buy : p.text }]
+      : [{ value: displayQuantity(mode === "delta" ? level.delta : level.totalVolume, mode === "delta"), x: left + width / 2, width: width - 8, color: mode === "delta" ? directionColor(level.delta, p) : p.text }];
+    ctx.font = monoFont(font, 500);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const label of labels) {
+      const measured = ctx.measureText(label.value).width;
+      if (measured > label.width) continue; // Overview, never crushed or overlapping digits.
+      ctx.fillStyle = p.bgPanel;
+      ctx.fillRect(label.x - measured / 2 - 2, y + rowH / 2 - font / 2 - 1, measured + 4, font + 2);
+      ctx.fillStyle = label.color;
+      ctx.fillText(label.value, label.x, y + rowH / 2 + 0.5);
+    }
+  }
+}
+
 function drawSummary(ctx: CanvasRenderingContext2D, candle: FootprintCandle, x: number, colW: number, top: number, p: Palette) {
   const pad = 6;
   const deltaPct = candle.volume ? candle.delta / candle.volume : 0;
   const rows: { text: string; color: string; bg?: string }[] = [
-    { text: formatCompact(candle.volume), color: p.textSecondary },
+    { text: displayQuantity(candle.volume), color: p.textSecondary },
     {
-      text: formatSigned(candle.delta),
-      color: candle.delta >= 0 ? p.buy : p.sell,
-      bg: withAlpha(candle.delta >= 0 ? p.buy : p.sell, 0.08 + Math.min(0.35, Math.abs(deltaPct))),
+      text: displayQuantity(candle.delta, true),
+      color: directionColor(candle.delta, p),
+      bg: withAlpha(directionColor(candle.delta, p), 0.08 + Math.min(0.35, Math.abs(deltaPct))),
     },
-    { text: formatSigned(candle.cumulativeDelta), color: candle.cumulativeDelta >= 0 ? p.buy : p.sell },
+    { text: displayQuantity(candle.cumulativeDelta, true), color: directionColor(candle.cumulativeDelta, p) },
     { text: candle.tradeCount.toLocaleString(), color: p.textMuted },
   ];
   ctx.font = monoFont(10, 500);
@@ -852,7 +1066,7 @@ function drawSummary(ctx: CanvasRenderingContext2D, candle: FootprintCandle, x: 
       cell(ctx, x + 3, y + 1, colW - 6, SUMMARY_ROW_H - 2);
     }
     ctx.fillStyle = row.color;
-    ctx.fillText(row.text, x + colW - pad, y + SUMMARY_ROW_H / 2);
+    if (ctx.measureText(row.text).width <= colW - pad * 2) ctx.fillText(row.text, x + colW - pad, y + SUMMARY_ROW_H / 2);
   });
 }
 
@@ -875,7 +1089,7 @@ function drawProfile(
   ctx.font = monoFont(9, 600);
   ctx.textAlign = "left";
   ctx.fillStyle = p.textMuted;
-  ctx.fillText("SESSION VP", 8, HEADER_H / 2 + 1);
+  ctx.fillText("RETAINED VP", 8, HEADER_H / 2 + 1);
   if (!profile || !profile.levels.length) return;
 
   const max = Math.max(...profile.levels.map((l) => l.totalVolume)) || 1;
@@ -892,14 +1106,17 @@ function drawProfile(
     const h = Math.max(1, rowH - (rowH > 6 ? 1 : 0));
     const sellW = (level.bidVolume / max) * barMax;
     const buyW = (level.askVolume / max) * barMax;
+    const unknownW = (level.unknownVolume / max) * barMax;
     if (level.isPOC) {
       ctx.fillStyle = pocColor;
-      cell(ctx, 6, y, sellW + buyW, h);
+      cell(ctx, 6, y, sellW + buyW + unknownW, h);
     } else {
       ctx.fillStyle = withAlpha(p.sell, alpha);
       cell(ctx, 6, y, sellW, h);
       ctx.fillStyle = withAlpha(p.buy, alpha);
       cell(ctx, 6 + sellW + 1, y, buyW, h);
+      ctx.fillStyle = withAlpha(p.neutral, alpha);
+      cell(ctx, 6 + sellW + buyW + 1, y, unknownW, h);
     }
   }
   ctx.restore();
@@ -908,6 +1125,8 @@ function drawProfile(
   if (summaryH < 40) return;
   const total = profile.totalVolume || 1;
   const buyShare = profile.buyVolume / total;
+  const sellShare = profile.sellVolume / total;
+  const unknownShare = profile.unknownVolume / total;
   const y = plotB + 4;
   ctx.font = monoFont(9, 600);
   ctx.fillStyle = p.textMuted;
@@ -915,13 +1134,15 @@ function drawProfile(
   ctx.fillStyle = withAlpha(p.buy, 0.9);
   cell(ctx, 8, y + 14, Math.max(0, (width - 16) * buyShare - 1), 5);
   ctx.fillStyle = withAlpha(p.sell, 0.9);
-  cell(ctx, 8 + (width - 16) * buyShare + 1, y + 14, Math.max(0, (width - 16) * (1 - buyShare) - 1), 5);
+  cell(ctx, 8 + (width - 16) * buyShare + 1, y + 14, Math.max(0, (width - 16) * sellShare - 1), 5);
+  ctx.fillStyle = withAlpha(p.neutral, 0.9);
+  cell(ctx, 8 + (width - 16) * (buyShare + sellShare) + 1, y + 14, Math.max(0, (width - 16) * unknownShare - 1), 5);
   ctx.font = monoFont(10, 600);
-  ctx.fillStyle = p.buy;
+  ctx.fillStyle = profile.buyVolume === 0 ? p.neutral : p.buy;
   ctx.fillText(`${(buyShare * 100).toFixed(0)}%`, 8, y + 32);
   ctx.textAlign = "right";
-  ctx.fillStyle = p.sell;
-  ctx.fillText(`${((1 - buyShare) * 100).toFixed(0)}%`, width - 8, y + 32);
+  ctx.fillStyle = profile.sellVolume === 0 ? p.neutral : p.sell;
+  ctx.fillText(`${(sellShare * 100).toFixed(0)}%`, width - 8, y + 32);
   ctx.textAlign = "left";
   ctx.fillStyle = p.textSecondary;
   ctx.fillText(formatCompact(profile.totalVolume), 8, y + 48);

@@ -65,6 +65,7 @@ export interface FootprintLevel {
   price: number;
   bidVolume: number;
   askVolume: number;
+  unknownVolume: number; // native unknown aggressor, display base units
   totalVolume: number;
   delta: number;
   tradeCount: number;
@@ -87,6 +88,7 @@ export interface FootprintCandle {
   low: number;
   close: number;
   volume: number;
+  unknownVolume: number; // native unknown aggressor, display base units
   delta: number;
   cumulativeDelta: number;
   levels: Map<number, FootprintLevel>; // price -> level
@@ -107,6 +109,7 @@ export interface VolumeProfileLevel {
   totalVolume: number;
   bidVolume: number;
   askVolume: number;
+  unknownVolume: number;
   delta: number;
   tradeCount: number;
   isPOC: boolean;
@@ -122,6 +125,7 @@ export interface VolumeProfile {
   totalVolume: number;
   buyVolume: number;
   sellVolume: number;
+  unknownVolume: number;
   delta: number;
 }
 
@@ -180,6 +184,7 @@ export interface FlowBar {
   volume: number;
   buyVolume: number;
   sellVolume: number;
+  unknownVolume: number;
   trades: number;
   cvd: number; // session cumulative delta at bar close
 }

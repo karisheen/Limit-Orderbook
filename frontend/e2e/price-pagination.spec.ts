@@ -214,7 +214,7 @@ test('real renderer retains exact candles and detached viewport across two preci
       const samples = await sampleViewport(page, plot, price, retained);
       await expectReadout(price, samples.at(-1)!.bar, displayUnit);
       gates[prepend]!.resolve();
-      await expect(price.locator('.price-chart__table-nav')).toContainText(`${(prepend + 2) * pageSize} loaded bars`);
+      await expect(price.locator('.price-chart__source-summary')).toContainText(`${(prepend + 2) * pageSize} loaded bars`);
       await expectReadout(price, samples.at(-1)!.bar, displayUnit);
       await expectViewport(page, price, samples, displayUnit);
       await expect(price.locator('.price-chart__empty')).toHaveCount(0);
@@ -244,7 +244,7 @@ test('real renderer retains exact candles and detached viewport across two preci
     const rollover = { ...fixtureBar(120), close: '100.988' };
     newest = [...bars.slice(81, 119), closed, rollover];
     revision = 2;
-    await expect(price.locator('.price-chart__table-nav')).toContainText('121 loaded bars', { timeout: 15_000 });
+    await expect(price.locator('.price-chart__source-summary')).toContainText('121 loaded bars', { timeout: 15_000 });
     await expectViewport(page, price, beforeRollover, displayUnit);
     await expect(price.getByRole('button', { name: 'Latest', exact: true })).toHaveAttribute('aria-pressed', 'false');
     await expectExactTable(price, [...bars.slice(0, 119), closed, rollover]);

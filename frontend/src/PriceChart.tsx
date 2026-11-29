@@ -5,10 +5,12 @@ import type { IChartApi, ISeriesApi, LineData, HistogramData, LogicalRange, Mous
 import type { Frame, Instrument } from './api';
 import { useCandleHistory } from './candle-api';
 import { candleAtTime, candleDate } from './candle-model';
-import type { CandleSource, PriceCandle } from './candle-model';
-import { venueLabel } from './format';
+import type { CandleHistory, CandleSource, PriceCandle } from './candle-model';
+import { formatDisplayDecimal, venueLabel } from './format';
+import { useAnalyticalPrecision } from './integration/AnalyticalPrecision';
 import { usePositioningHistory } from './positioning-api';
 import { fundingIntervalLabel } from './positioning-model';
+import type { PositioningHistory, PositioningSeries } from './positioning-model';
 import { anchorLogicalRange, chartTime, exactPlotScale, latestLogicalRange, pixelAnchoredRange, priceSeriesData, seriesUpdate } from './price-series';
 import type { ExactPlotScale, PriceSeriesData } from './price-series';
 import { THEMES, type Theme, type ThemeTokens } from './orderflow/lib/theme';
@@ -17,6 +19,7 @@ import './price-chart.css';
 
 export interface PriceChartProps {
   frame: Frame | null; instrument?: Instrument; connected: boolean; active: boolean;
+  queryEnabled?: boolean;
   interval: string;
   instrumentIds: readonly string[]; cohortReady: boolean;
   maximized: boolean; onMaximize: () => void;
@@ -28,10 +31,17 @@ interface ContextPlot {
   interestScale: ExactPlotScale; fundingScale: ExactPlotScale;
 }
 interface Surface {
-  chart: IChartApi; price: ISeriesApi<'Candlestick'>; volume: ISeriesApi<'Histogram'>;
+  identity: string; chart: IChartApi; price: ISeriesApi<'Candlestick'>; volume: ISeriesApi<'Histogram'>;
   interest?: ISeriesApi<'Line'>; funding?: ISeriesApi<'Histogram'>;
   data?: PriceSeriesData; context?: ContextPlot; times: number[]; changing: boolean; navigating: boolean;
   viewport?: { from: number; barSpacing: number };
+}
+interface AppliedReadout {
+  identity: string; series: PriceSeriesData; history: CandleHistory;
+  positioning: PositioningHistory | null; positioningSeries: PositioningSeries | undefined;
+}
+function signedNative(value: string | null | undefined): string | null | undefined {
+  return value && !/^[+-]/.test(value) && /[1-9]/.test(value) ? `+${value}` : value;
 }
 const EMPTY_CANDLES: PriceCandle[] = [];
 function themeColors(node: HTMLElement): Colors {
@@ -47,19 +57,39 @@ function themeColors(node: HTMLElement): Colors {
   };
 }
 
-export function PriceChart({ frame, instrument, connected, active, interval, instrumentIds, cohortReady, maximized, onMaximize, preferences, onPreferencesChange }: PriceChartProps): ReactNode {
+// Edge controls remain outside the scrollport, including after a child receives focus.
+// Native swiping and keyboard scrolling share the same single set of row contents.
+function ChartStrip({ children, className, label, as: Tag = 'div', live }: {
+  children: ReactNode; className: string; label: string; as?: 'div' | 'dl'; live?: 'polite' | 'off';
+}): ReactNode {
+  const row = useRef<HTMLDivElement & HTMLDListElement>(null);
+  const id = useId();
+  const scroll = (direction: number) => {
+    const node = row.current;
+    if (node) node.scrollBy({ left: direction * node.clientWidth * 0.75, behavior: 'instant' });
+  };
+  return <div className="price-chart__strip">
+    <button type="button" className="price-chart__scroll" aria-label={`Scroll ${label} left`} aria-controls={id} onClick={() => scroll(-1)}>← Scroll</button>
+    <Tag ref={row} id={id} className={className} role={Tag === 'div' ? 'group' : undefined} tabIndex={0} aria-label={label} aria-live={live} aria-atomic={live ? true : undefined}>{children}</Tag>
+    <button type="button" className="price-chart__scroll" aria-label={`Scroll ${label} right`} aria-controls={id} onClick={() => scroll(1)}>Scroll →</button>
+  </div>;
+}
+
+export function PriceChart({ frame, instrument, connected, active, queryEnabled = true, interval, instrumentIds, cohortReady, maximized, onMaximize, preferences, onPreferencesChange }: PriceChartProps): ReactNode {
+  const precision = useAnalyticalPrecision();
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
   const [intersecting, setIntersecting] = useState(false);
   const [pixelRatio, setPixelRatio] = useState(() => window.devicePixelRatio || 1);
   const presenting = active && visible && intersecting;
   const plotOffscreen = active && visible && !intersecting;
   const source: CandleSource = preferences.source === 'auto' ? frame?.source.mode === 'live' ? 'venue_ohlcv' : 'session_trades' : preferences.source;
-  const query = useCandleHistory(frame, interval, presenting, connected, instrumentIds, cohortReady, source);
+  const query = useCandleHistory(frame, interval, presenting && queryEnabled, connected, instrumentIds, cohortReady, source);
   const data = query.data;
   const candles = data?.candles ?? EMPTY_CANDLES;
   const showPositioning = source === 'session_trades' && preferences.positioning;
-  const positioning = usePositioningHistory(frame, interval, presenting && showPositioning && query.usable && !query.paused,
-    data?.source === 'session_trades' ? data.source_identity : null);
+  // Busy pauses requests, not the positioning identity or the mounted chart.
+  const positioning = usePositioningHistory(frame, interval, presenting && showPositioning && query.usable,
+    data?.source === 'session_trades' ? data.source_identity : null, queryEnabled);
   const positioningSeries = positioning.data?.series.find(series => series.relation === 'selected' && series.bars.length)
     ?? positioning.data?.series.find(series => series.bars.length);
   const plot = useRef<HTMLDivElement>(null);
@@ -74,6 +104,9 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
   const retainedCursor = useRef(cursor);
   retainedCursor.current = cursor;
   const [tablePage, setTablePage] = useState(0);
+  const [tableOpen, setTableOpen] = useState(false);
+  const [provenanceOpen, setProvenanceOpen] = useState(false);
+  const [applied, setApplied] = useState<AppliedReadout | null>(null);
   const callbacks = useRef({ loadOlder: query.loadOlder, hasMore: query.hasMore, olderLoading: query.olderLoading, rightOffset: preferences.rightOffset });
   callbacks.current = { loadOlder: query.loadOlder, hasMore: query.hasMore, olderLoading: query.olderLoading, rightOffset: preferences.rightOffset };
   const savedViewport = useRef<{ identity: string; times: number[]; range: { from: number; to: number }; barSpacing: number; follow: boolean;
@@ -164,7 +197,7 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
     const volume = chart.addSeries(HistogramSeries, { title: 'Volume', lastValueVisible: false, priceLineVisible: false }, 1);
     chart.panes()[0]!.setStretchFactor(5);
     chart.panes()[1]!.setStretchFactor(1);
-    const current: Surface = { chart, price, volume, times: [], changing: false, navigating: false };
+    const current: Surface = { identity: query.identity, chart, price, volume, times: [], changing: false, navigating: false };
     surface.current = current;
     const rangeChanged = (range: LogicalRange | null) => {
       if (!range || current.changing || !current.times.length) return;
@@ -274,6 +307,7 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
       if (current.interest) { chart.removeSeries(current.interest); current.interest = undefined; }
       if (current.funding) { chart.removeSeries(current.funding); current.funding = undefined; }
       current.data = undefined; current.context = undefined; current.times = []; current.changing = false;
+      setApplied(null);
       plot.current?.setAttribute('data-chart-pane-count', String(chart.panes().length));
       plot.current?.setAttribute('data-positioning-pane-count', String(Math.max(0, chart.panes().length - 2)));
       return;
@@ -340,13 +374,15 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
       chart.panes().forEach((pane, index) => { if (saved.stretches[index] !== undefined) pane.setStretchFactor(saved.stretches[index]); });
     }
     current.data = next; current.context = nextContext ?? undefined; previousData.current = { identity: query.identity, data: next };
+    if (data) setApplied({ identity: query.identity, series: next, history: data,
+      positioning: nextContext ? positioning.data : null, positioningSeries: nextContext ? positioningSeries : undefined });
     plot.current?.setAttribute('data-chart-pane-count', String(chart.panes().length));
     plot.current?.setAttribute('data-positioning-pane-count', String(Math.max(0, chart.panes().length - 2)));
     const selectedCursor = retainedCursor.current;
     const selected = selectedCursor?.identity === query.identity ? next.exact.get(selectedCursor.time) : undefined;
     if (selected && selectedCursor) chart.setCrosshairPosition(next.priceScale.coordinate(selected.close), selectedCursor.time as UTCTimestamp, price);
     current.changing = false;
-  }, [prepared, context, colors, preferences.scale, preferences.autoScale, preferences.rightOffset, presenting, query.identity, positioningSeries?.open_interest_unit, pixelRatio]);
+  }, [prepared, context, colors, preferences.scale, preferences.autoScale, preferences.rightOffset, presenting, query.identity, data, positioning.data, positioningSeries, pixelRatio]);
 
   const fit = () => {
     const current = surface.current;
@@ -374,11 +410,22 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
     current.chart.timeScale().setVisibleLogicalRange({ from: middle - half, to: middle + half });
   };
   const currentCursor = cursor?.identity === query.identity ? cursor : null;
-  const inspected = currentCursor ? prepared.value?.exact.get(currentCursor.time) : candles[candles.length - 1];
-  const inspectedPositioning = inspected && positioningSeries ? positioningSeries.bars[candleAtTime(positioningSeries.bars, BigInt(inspected.start_ns))] : undefined;
+  const readout = applied?.identity === query.identity ? applied : null;
+  const readoutHistory = prepared.error ? data : readout?.history;
+  const readoutCandles = readoutHistory?.candles ?? EMPTY_CANDLES;
+  const lastCandle = readoutCandles[readoutCandles.length - 1];
+  const inspected = currentCursor
+    ? prepared.error ? readoutCandles.find(bar => bar.start_ns === (BigInt(currentCursor.time) * 1_000_000_000n).toString()) : readout?.series.exact.get(currentCursor.time)
+    : lastCandle;
+  const readoutPositioning = readout?.positioningSeries;
+  const inspectedPositioning = inspected && readoutPositioning
+    ? readoutPositioning.bars[candleAtTime(readoutPositioning.bars, BigInt(inspected.start_ns))] : undefined;
+  const inspection = !currentCursor ? 'latest' : !inspected ? 'gap' : inspected.start_ns === lastCandle?.start_ns ? 'selected-latest' : 'historical';
+  const direction = inspected && readout && readout.series.exact.get(currentCursor?.time ?? readout.series.times[readout.series.times.length - 1]!) === inspected
+    ? readout.series.priceScale.coordinate(inspected.close) >= readout.series.priceScale.coordinate(inspected.open) ? 'up' : 'down' : 'neutral';
   const keyboard = (event: KeyboardEvent<HTMLDivElement>) => {
     const current = surface.current;
-    if (event.ctrlKey || event.metaKey || event.altKey || !current || !candles.length || !current.data) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || !current || current.identity !== query.identity || !current.data?.exact.size) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault();
       const direction = event.key === 'ArrowLeft' ? -1 : 1;
@@ -390,9 +437,16 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
         current.chart.timeScale().setVisibleLogicalRange({ from: range.from + delta, to: range.to + delta });
         return;
       }
-      const selected = inspected ? candles.indexOf(inspected) : candles.length - 1;
-      const bar = candles[Math.max(0, Math.min(candles.length - 1, selected + direction))]!;
-      const time = chartTime(bar.start_ns);
+      // Navigate only bars actually applied to this surface, skipping whitespace gaps.
+      const points = current.data.prices;
+      let selected = currentCursor ? points.findIndex(point => point.time === currentCursor.time) : points.length - 1;
+      if (selected < 0) selected = points.length - 1;
+      let nextIndex = selected + direction;
+      while (nextIndex >= 0 && nextIndex < points.length && !current.data.exact.has(points[nextIndex]!.time)) nextIndex += direction;
+      const point = points[nextIndex >= 0 && nextIndex < points.length ? nextIndex : selected]!;
+      const time = point.time;
+      const bar = current.data.exact.get(time);
+      if (!bar) return;
       current.chart.setCrosshairPosition(current.data.priceScale.coordinate(bar.close), time, current.price);
       setCursor({ identity: query.identity, time, keyboard: true });
       const index = current.times.indexOf(time);
@@ -417,13 +471,17 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
     : query.historyLimitReached ? 'History cap · growth paused' : query.loading ? 'Refreshing'
       : data?.status === 'ready' ? 'Polling · 5s' : data?.status === 'unavailable' ? 'Unavailable' : data?.status === 'empty' ? 'Empty history' : 'Waiting';
   const reasons = data?.reasons.map(reason => reason.replace(/_/g, ' ')).join(' · ');
-  const volumeUnit = data?.volume_unit === 'base' ? instrument?.base.ticker ?? 'base' : data?.volume_unit ?? '';
+  const volumeUnit = readoutHistory?.volume_unit === 'base' ? instrument?.base.ticker ?? 'base' : readoutHistory?.volume_unit ?? data?.volume_unit ?? '';
+  const quoteAssets = readoutHistory?.quote_asset_ids ?? [];
+  const quoteLabel = quoteAssets.length > 1 ? `Indicative · ${quoteAssets.join(' + ')} · no conversion`
+    : quoteAssets.length === 1 ? `Native ${instrument && quoteAssets[0] === instrument.quote.asset_id ? instrument.quote.ticker : quoteAssets[0]}`
+      : 'Quote unit unavailable';
   const pageCount = Math.max(1, Math.ceil(candles.length / 50));
   const currentPage = Math.min(tablePage, pageCount - 1);
-  const tableCandles = candles.slice(Math.max(0, candles.length - (currentPage + 1) * 50), candles.length - currentPage * 50);
+  const tableCandles = tableOpen ? candles.slice(Math.max(0, candles.length - (currentPage + 1) * 50), candles.length - currentPage * 50) : EMPTY_CANDLES;
   const sourceLabel = source === 'session_trades' ? 'Observed flow · partial retained trades' : 'Ticker history · primary instrument';
-  return <section className={`price-chart${maximized ? ' price-chart--maximized' : ''}`} data-testid="price-chart" data-pane="price" data-presentation-active={presenting} data-interval={interval} data-source={source} data-presented-source={data?.source ?? ''} data-presented-scope={data?.scope ?? ''} data-presented-interval={data?.interval ?? ''} data-presented-generation={data?.generation ?? ''} data-positioning={!showPositioning ? 'off' : positioning.data?.status ?? (positioning.error ? 'error' : 'loading')} data-positioning-instrument={positioningSeries?.instrument_id ?? ''} hidden={!active} aria-label="Price action">
-    <div className="price-chart__toolbar">
+  return <section className={`price-chart${maximized ? ' price-chart--maximized' : ''}`} data-testid="price-chart" data-pane="price" data-presentation-active={presenting} data-interval={interval} data-source={source} data-presented-source={data?.source ?? ''} data-presented-scope={data?.scope ?? ''} data-presented-interval={data?.interval ?? ''} data-presented-generation={data?.generation ?? ''} data-positioning={!showPositioning ? 'off' : positioning.data?.status ?? (positioning.error ? 'error' : 'loading')} data-positioning-instrument={positioningSeries?.instrument_id ?? ''} data-inspection={inspection} data-inspected-start-ns={inspected?.start_ns ?? ''} hidden={!active} aria-label="Price action">
+    <ChartStrip className="price-chart__toolbar" label="Price controls">
       <strong className="price-chart__identity">{instrument?.native_symbol ?? 'Market'} · {interval}</strong>
       {plotOffscreen && <button type="button" className="price-chart__reveal" aria-controls={plotId} title="Scroll to the plot. Updates resume only while the chart is visible." onClick={() => {
         plot.current?.scrollIntoView({ block: 'center', inline: 'nearest' });
@@ -444,7 +502,7 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
       </div>
       <span className={`price-chart__status${query.stale ? ' is-stale' : ''}`} role="status">{status}</span>
       <button type="button" onClick={onMaximize} aria-label={maximized ? 'Restore price chart' : 'Maximize price chart'}>{maximized ? 'Restore' : 'Expand'}</button>
-    </div>
+    </ChartStrip>
     {source === 'venue_ohlcv' && frame && frame.source.mode !== 'live' && <div className="price-chart__warning" role="status">Current external venue history is not replay evidence. Exchange-time ticker history is separate from replay receive-time flow.</div>}
     <div className="price-chart__plot-frame">
       <div className="price-chart__plot" id={plotId} ref={plot} tabIndex={0} role="group" aria-label="Price action chart" aria-describedby={helpId} onKeyDown={keyboard}
@@ -455,16 +513,16 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
       {(!candles.length || prepared.error) && <div className="price-chart__empty" role="status"><h3>{stateTitle}</h3><p>{prepared.error ?? query.blockedReason ?? query.error ?? (reasons || 'No synthetic candles or substituted venue history.')}</p>{prepared.error ? <p>Exact values remain available in the table below.{preferences.scale === 'log' && <button type="button" onClick={() => onPreferencesChange({ scale: 'linear' })}>Use Linear</button>}</p> : !query.loading && query.usable && <button type="button" onClick={query.retry}>Retry candles</button>}</div>}
       {query.olderLoading && <span className="price-chart__loading" role="status">Loading older history…</span>}
     </div>
-    <div className="price-chart__legend" role="group" tabIndex={0} aria-label="Exact candle readout; scroll horizontally for all values" aria-live={currentCursor?.keyboard ? 'polite' : 'off'} aria-atomic="true">
-      {inspected ? <><span className="price-chart__bar-time">{candleDate(inspected.start_ns, true)}</span><dl>{(['open', 'high', 'low', 'close'] as const).map(field => <div key={field}><dt>{field[0]!.toUpperCase()}</dt><dd title={inspected[field]}>{inspected[field]}</dd></div>)}<div><dt>Vol</dt><dd title={`${inspected.volume} ${volumeUnit}`}>{inspected.volume} <small>{volumeUnit}</small></dd></div></dl><span className={`price-chart__bar-state${inspected.closed ? '' : ' is-active'}`} title="Closed means the bucket ended, not guaranteed complete coverage">{inspected.closed ? 'Closed bar' : 'Active bar'}</span></> : <span>{currentCursor ? 'No candle at this timestamp · gaps stay empty' : 'Exact OHLC and volume from the selected source'}</span>}
-    </div>
-    {showPositioning && <dl className="price-chart__positioning" tabIndex={0} aria-label="Open interest and funding at the inspected time">
-      <div><dt>OI</dt><dd title={inspectedPositioning?.open_interest ? `O ${inspectedPositioning.open_interest.open} · H ${inspectedPositioning.open_interest.high} · L ${inspectedPositioning.open_interest.low} · C ${inspectedPositioning.open_interest.close}` : undefined}>{inspectedPositioning?.open_interest?.close ?? '—'} <small>{positioningSeries?.open_interest_unit}</small>{inspectedPositioning?.open_interest && <small> Δ {inspectedPositioning.open_interest.change}</small>}</dd></div>
-      <div><dt>Funding</dt><dd title={inspectedPositioning?.funding_interval_ns ? `Interval ${inspectedPositioning.funding_interval_ns} ns` : 'Funding interval unknown'}>{inspectedPositioning?.funding_rate ?? '—'} <small>{positioningSeries ? fundingIntervalLabel(positioningSeries.bars) : ''}</small></dd></div>
-      <div><dt>Source</dt><dd>{positioningSeries ? `${venueLabel(positioningSeries.venue)} ${positioningSeries.native_symbol} · ${positioningSeries.relation === 'selected' ? 'selected instrument' : 'related perpetual, not the selected instrument'} · projected receive time UTC` : positioning.error ?? (positioning.data ? 'No observed positioning for this selection' : 'Waiting for observed context')}</dd></div>
+    <ChartStrip className={`price-chart__legend price-chart__legend--${direction}`} label="Exact candle readout; scroll horizontally for all values" live={currentCursor?.keyboard ? 'polite' : 'off'}>
+      {inspected ? <><strong className="price-chart__inspection">{inspection === 'latest' ? 'Latest' : inspection === 'historical' ? 'Historical selection' : 'Selected latest'}</strong><span className="price-chart__bar-time" title={`Exact bucket [${inspected.start_ns}, ${inspected.end_ns}) ns`}>{candleDate(inspected.start_ns, true)}</span><span className="price-chart__quote">{quoteLabel}</span><dl>{(['open', 'high', 'low', 'close'] as const).map(field => <div key={field} className={`price-chart__value price-chart__value--${field}`}><dt>{field[0]!.toUpperCase()}</dt><dd title={inspected[field]}>{formatDisplayDecimal(inspected[field], precision.price)}</dd></div>)}<div className="price-chart__volume"><dt>Vol</dt><dd title={`${inspected.volume} ${volumeUnit}`}>{formatDisplayDecimal(inspected.volume, precision.quantity)} <small>{volumeUnit}</small></dd></div></dl><span className={`price-chart__bar-state${inspected.closed ? '' : ' is-active'}`} title="Closed means the bucket ended, not guaranteed complete coverage">{inspected.closed ? 'Closed bar' : 'Active bar'}</span></> : <span>{currentCursor ? 'No candle at this timestamp · gaps stay empty' : 'Exact OHLC and volume from the selected source'}</span>}
+    </ChartStrip>
+    {showPositioning && <ChartStrip as="dl" className="price-chart__positioning" label="Open interest and funding at the inspected time">
+      <div className="price-chart__interest"><dt>OI</dt><dd title={inspectedPositioning?.open_interest ? `O ${inspectedPositioning.open_interest.open} · H ${inspectedPositioning.open_interest.high} · L ${inspectedPositioning.open_interest.low} · C ${inspectedPositioning.open_interest.close}` : undefined}>{formatDisplayDecimal(inspectedPositioning?.open_interest?.close, precision.quantity)} <small>{readoutPositioning?.open_interest_unit}</small>{inspectedPositioning?.open_interest && <small title={`Exact change ${inspectedPositioning.open_interest.change}`}> Δ {formatDisplayDecimal(signedNative(inspectedPositioning.open_interest.change), precision.quantity)}</small>}</dd></div>
+      <div className="price-chart__funding"><dt>Funding</dt><dd title={inspectedPositioning?.funding_interval_ns ? `Interval ${inspectedPositioning.funding_interval_ns} ns · exact rate ${inspectedPositioning.funding_rate}` : 'Funding interval unknown'}>{signedNative(inspectedPositioning?.funding_rate) ?? '—'} <small>{inspectedPositioning ? fundingIntervalLabel([inspectedPositioning]) : 'not observed'}</small></dd></div>
+      <div><dt>Source</dt><dd>{readoutPositioning ? `${venueLabel(readoutPositioning.venue)} ${readoutPositioning.native_symbol} · ${readoutPositioning.relation === 'selected' ? 'selected instrument' : 'related perpetual, not the selected instrument'} · projected receive time UTC` : positioning.error ?? (positioning.data ? 'No observed positioning for this selection' : 'Waiting for observed context')}</dd></div>
       {(!context.value?.interest.length || !context.value.funding.length) && <div><dd>{!context.value?.interest.length && 'OI not observed. '}{!context.value?.funding.length && 'Funding not observed. '}No empty panes reserved.</dd></div>}
       {context.error && <div><dd>{context.error}</dd></div>}
-    </dl>}
+    </ChartStrip>}
     {query.stale && <div className="price-chart__warning" role="status"><span>{query.error ? `Refresh failed · retained candles are stale. ${query.error}` : !connected ? 'Market connection interrupted · retained candles are stale.' : !query.usable ? 'Session evidence unavailable · retained candles are stale.' : `No successful refresh for ${query.ageSeconds}s · retained candles are stale.`}</span><button type="button" onClick={query.retry}>Retry candles</button></div>}
     {query.olderError && <div className="price-chart__warning" role="status"><span>Older history request failed · {query.olderError}</span><button type="button" onClick={query.loadOlder}>Retry older history</button></div>}
     <footer className="price-chart__footer">
@@ -474,17 +532,27 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
         {!data && <span role="status">Awaiting source coverage</span>}
         {data?.partial && <span className="price-chart__coverage" role="status">Partial coverage</span>}
         {candles.length > 0 && candles.length < 20 && <span className="price-chart__coverage" role="status">Sparse · {candles.length} buckets</span>}
+        {candles.length >= 20 && <span role="status">{candles.length} loaded bars</span>}
         {data?.history && <span role="status">History: {data.history.state.replace(/_/g, ' ')}{data.history.pagination === 'recent_only' && ' · recent only'}</span>}
         {query.historyLimitReached && <span className="price-chart__coverage" role="status">10,000-bar cap · growth paused</span>}
       </div>
-      <span id={helpId}>← → inspect · Shift + ← → pan · + / − zoom · F fit · L latest. Scroll readouts for exact values.</span>
+      <span id={helpId}>←/→ inspect · Shift pan · +/− zoom · F fit · L latest</span>
       {query.hasMore && <button type="button" onClick={query.loadOlder} disabled={query.olderLoading}>{query.olderLoading ? 'Loading older history…' : 'Load older history'}</button>}
       {query.historyLimitReached && <button type="button" onClick={latest} title="Discards loaded history and requests a recent page">Latest / reset</button>}
-      <details className="price-chart__details"><summary>Exact candle data</summary>
-        <div className="price-chart__table-nav"><button type="button" disabled={currentPage === pageCount - 1} onClick={() => setTablePage(currentPage + 1)}>Older rows</button><span>Page {currentPage + 1} / {pageCount} · {candles.length} loaded bars</span><button type="button" disabled={currentPage === 0} onClick={() => setTablePage(currentPage - 1)}>Newer rows</button></div>
-        <div className="price-chart__table-scroll"><table><caption>{sourceLabel} · exact original decimal strings and nanosecond boundaries</caption><thead><tr>{['Start ns (UTC)', 'End ns', 'Open', 'High', 'Low', 'Close', `Volume (${volumeUnit})`, 'Bucket'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead><tbody>{tableCandles.map(bar => <tr key={bar.start_ns}><th scope="row" title={candleDate(bar.start_ns, true)}>{bar.start_ns}</th><td>{bar.end_ns}</td><td>{bar.open}</td><td>{bar.high}</td><td>{bar.low}</td><td>{bar.close}</td><td>{bar.volume}</td><td>{bar.closed ? 'Closed' : 'Forming'}</td></tr>)}</tbody></table></div>
+      <details className="price-chart__details" onToggle={event => setTableOpen(event.currentTarget.open)}><summary>Exact candle data</summary>
+        {tableOpen && <><div className="price-chart__table-nav"><button type="button" disabled={currentPage === pageCount - 1} onClick={() => setTablePage(currentPage + 1)}>Older rows</button><span>Page {currentPage + 1} / {pageCount} · {candles.length} loaded bars</span><button type="button" disabled={currentPage === 0} onClick={() => setTablePage(currentPage - 1)}>Newer rows</button></div>
+        <div className="price-chart__table-scroll"><table><caption>{sourceLabel} · exact original decimal strings and nanosecond boundaries</caption><thead><tr>{['Start ns (UTC)', 'End ns', 'Open', 'High', 'Low', 'Close', `Volume (${data?.volume_unit === 'base' ? instrument?.base.ticker ?? 'base' : data?.volume_unit ?? ''})`, 'Bucket'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead><tbody>{tableCandles.map(bar => <tr key={bar.start_ns}><th scope="row" title={candleDate(bar.start_ns, true)}>{bar.start_ns}</th><td>{bar.end_ns}</td><td>{bar.open}</td><td>{bar.high}</td><td>{bar.low}</td><td>{bar.close}</td><td>{bar.volume}</td><td>{bar.closed ? 'Closed' : 'Forming'}</td></tr>)}</tbody></table></div></>}
       </details>
-      <details className="price-chart__details"><summary>Chart help &amp; provenance</summary>
+      <details className="price-chart__details" onToggle={event => setProvenanceOpen(event.currentTarget.open)}><summary>Chart help &amp; provenance</summary>
+        {provenanceOpen && <>
+        {inspected && readoutHistory && <div className="price-chart__selected-evidence">
+          <strong>{inspection === 'latest' ? 'Latest' : 'Selected'} exact evidence</strong>
+          <p>Close {inspected.close} · {quoteLabel}. O {inspected.open} · H {inspected.high} · L {inspected.low}. Volume {inspected.volume} {volumeUnit}.</p>
+          <p>Bucket [{inspected.start_ns}, {inspected.end_ns}) ns · {readoutHistory.time_basis} · {readoutHistory.interval} · {inspected.closed ? 'closed, not guaranteed complete' : 'forming'}.</p>
+          <p>Cohort {readoutHistory.instrument_ids.join(', ')} · {readoutHistory.scope}. Source {readoutHistory.source_identity} · session {readoutHistory.session_id} · generation {readoutHistory.generation}.</p>
+          <p>Coverage {readoutHistory.coverage_start_ns ?? 'unknown'} — {readoutHistory.coverage_end_ns ?? 'unknown'} ns · {readoutHistory.partial ? 'partial' : 'no partial flag'}{readoutHistory.highwater !== undefined && ` · admitted source highwater ${readoutHistory.highwater}`}.</p>
+          {readout?.positioning && <p>Positioning source {readout.positioning.source_identity} · admitted highwater {readout.positioning.highwater} · independently queried; not an atomic candle snapshot.{inspectedPositioning && ` Inspected interval [${inspectedPositioning.start_ns}, ${inspectedPositioning.end_ns}) ns; funding ${signedNative(inspectedPositioning.funding_rate) ?? 'not observed'} per ${inspectedPositioning.funding_interval_ns ?? 'unknown'} ns; OI ${inspectedPositioning.open_interest?.close ?? 'not observed'} ${readoutPositioning?.open_interest_unit ?? 'unit unavailable'}.`}</p>}
+        </div>}
         {data && <p>{data.scope === 'aggregate' ? 'Aggregate' : 'Primary'} · {data.venue_label.split(' + ').map(venueLabel).join(' + ')} · {data.instrument_ids.length} instrument(s).</p>}
         {candles.length > 0 && candles.length < 20 && <p className="price-chart__coverage">Sparse coverage · {candles.length} observed buckets. Gaps are not filled; bar widths are bounded.</p>}
         {data?.partial && <p className="price-chart__coverage">Partial coverage · closed bars do not guarantee complete history.</p>}
@@ -499,8 +567,10 @@ export function PriceChart({ frame, instrument, connected, active, interval, ins
         {data?.retention && <p>Session retention: {data.retention.retained_trades} / {data.retention.max_trades} trades; {data.retention.retained_bytes} / {data.retention.max_bytes} bytes. {data.retention.truncated ? 'Older history retired; bars can contain only retained trades.' : 'Bounded observations, not complete venue history.'}</p>}
         {showPositioning && positioning.data && <p>Positioning is venue-reported context, not executable or paper-funding evidence. Points are discrete observations, not carried forward. Drag pane separators to resize. {positioningSeries && `Retained ${positioningSeries.retention.retained_minutes} / ${positioningSeries.retention.max_minutes} one-minute observations; OI units: ${positioningSeries.open_interest_unit_provenance.replace(/_/g, ' ')}.`} {positioning.data.reasons.join(' · ')}</p>}
         <p>Drag / pinch / wheel to navigate · drag price scale (Auto off) · ← → inspect · Shift + ← → pan · + / − zoom · F fit · L latest · Esc clear. Exchange-time price cursors are separate from observed liquidity cursors.</p>
+        <p>Precision is display-only; native values stay in titles and exact disclosures.</p>
         <p>Detached history keeps candle pixel spacing when price or volume labels resize an axis; the right edge may show fewer bars. Keyboard inspection stays on its selected timestamp through resize and theme changes; moving the pointer takes over inspection. Exact OHLCV remains unchanged; axis labels are not shortened to stabilize layout.</p>
         <p>Chart drawing and history requests pause when the plot is offscreen or the document is hidden. Use View chart to scroll to the plot and resume visible updates; the selected source, viewport, pane sizes and exact readout are retained.</p>
+        </>}
       </details>
       <a className="price-chart__attribution" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">Charts by TradingView</a>
     </footer>

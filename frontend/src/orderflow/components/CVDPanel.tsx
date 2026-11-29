@@ -26,6 +26,12 @@ import type { FlowBar } from "@/lib/types/market";
 
 type Resolution = (typeof RESOLUTIONS)[number]["value"];
 
+function signedBase(value: number) {
+  if (value === 0) return "0";
+  if (Math.abs(value) < 0.001) return `${value < 0 ? "−" : "+"}${Math.abs(value).toExponential(1)}`;
+  return formatSigned(value, 3);
+}
+
 export default function CVDPanel() {
   const flowBars = useSessionStore((s) => s.flowBars);
   const liveBar = useSessionStore((s) => s.liveBar);
@@ -33,7 +39,7 @@ export default function CVDPanel() {
   const crosshairTime = useSessionStore((s) => s.crosshairTime);
   const [resolution, setResolution] = useState<Resolution>(5);
   const [showPrice, setShowPrice] = useState(true);
-  const visibleRef = useRef<{ points: FlowBar[]; slot: number; plotR: number }>({ points: [], slot: 0, plotR: 0 });
+  const visibleRef = useRef<{ points: FlowBar[]; slot: number; plotR: number; decimals: number }>({ points: [], slot: 0, plotR: 0, decimals: 0 });
 
   const bars = useMemo(
     () => resampleBars(liveBar ? [...flowBars, liveBar] : flowBars, resolution),
@@ -50,7 +56,7 @@ export default function CVDPanel() {
       const plotB = H - STUDY_TIME_H;
       if (bars.length < 2) {
         drawEmpty(ctx, W, H, "Waiting for executed flow…", p);
-        visibleRef.current = { points: [], slot: 0, plotR };
+        visibleRef.current = { points: [], slot: 0, plotR, decimals };
         return;
       }
       const points = bars.slice(-Math.max(10, Math.floor(plotR / 2)));
@@ -90,6 +96,16 @@ export default function CVDPanel() {
         ctx.stroke();
         ctx.restore();
       }
+      // A flat exact-zero segment has no aggressive direction.
+      ctx.beginPath();
+      for (let i = 1; i < cvds.length; i++) {
+        if (cvds[i - 1] !== 0 || cvds[i] !== 0) continue;
+        ctx.moveTo(xOf(i - 1), y0);
+        ctx.lineTo(xOf(i), y0);
+      }
+      ctx.strokeStyle = p.neutral;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
       // Price overlay on its own scale
       if (showPrice) {
@@ -112,13 +128,13 @@ export default function CVDPanel() {
       }
 
       const last = cvds[cvds.length - 1]!;
-      drawAxisTag(ctx, yOf(last), plotR, W, formatCompact(last), last >= 0 ? p.buy : p.sell, p);
+      drawAxisTag(ctx, yOf(last), plotR, W, signedBase(last), last > 0 ? p.buy : last < 0 ? p.sell : p.neutral, p);
       drawTimeAxis(ctx, points.map((b) => b.time), xOf, plotB, W, p, resolution < 60);
       if (crosshairTime !== null) {
         const idx = (crosshairTime - points[0]!.time) / (resolution * 1000);
         if (idx >= 0 && idx <= points.length - 1) drawCrosshairX(ctx, xOf(idx), plotT, plotB, p);
       }
-      visibleRef.current = { points, slot, plotR };
+      visibleRef.current = { points: points.map(point => ({ ...point })), slot, plotR, decimals };
     },
     [bars, showPrice, crosshairTime, resolution, decimals]
   );
@@ -128,19 +144,19 @@ export default function CVDPanel() {
   const handleMove = (e: React.MouseEvent) => {
     const rect = containerRef.current!.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    const { points, slot, plotR } = visibleRef.current;
-    if (!points.length || x > plotR) return hideTooltip();
+    const { points, slot, plotR, decimals } = visibleRef.current;
+    if (!points.length || x < 0 || x > plotR || containerRef.current?.hasAttribute("data-canvas-failed")) return hideTooltip();
     const bar = points[Math.round(x / slot)];
     if (!bar) return hideTooltip();
     showTooltip(
-      `CVD ${formatSigned(bar.cvd, 2)}`,
+      `Display session CVD ${signedBase(bar.cvd)} base`,
       [
         `Time: ${formatClock(bar.time)}`,
-        `Price: ${formatPriceValue(bar.close, decimals)}`,
-        `Bar delta: ${formatSigned(bar.buyVolume - bar.sellVolume, 3)}`,
-        `Bar volume: ${formatCompact(bar.volume, 3)}`,
+        `Price: ${formatPriceValue(bar.close, decimals)} · independent overlay scale`,
+        `Bar delta: ${signedBase(bar.buyVolume - bar.sellVolume)} base`,
+        `Bar volume: ${formatCompact(bar.volume, 3)} base · unknown ${formatCompact(bar.unknownVolume, 3)} base`,
         "",
-        "What this means: Rising CVD with falling price (or the reverse) is a divergence: aggressive flow is not moving price, which often signals absorption.",
+        "Running display buy−sell over reconstructed study inputs; unknown excluded from delta. Not native rolling-window CVD. Flow/price direction comparison is descriptive, not an absorption or trading signal.",
       ].join("\n"),
       e
     );
@@ -152,12 +168,14 @@ export default function CVDPanel() {
   const slope = last && minuteAgo ? last.cvd - minuteAgo.cvd : 0;
   const priceMove = last && minuteAgo ? last.close - minuteAgo.close : 0;
   const divergence = Math.sign(slope) !== 0 && Math.sign(priceMove) !== 0 && Math.sign(slope) !== Math.sign(priceMove);
+  const elapsed = last && minuteAgo ? Math.max(0, (last.time - minuteAgo.time) / 1000) : 0;
+  const enough = elapsed >= 60;
 
   return (
     <Panel
       title="Cumulative Delta" icon={<Icon.Delta />}
-      subtitle="aggressive buy − sell, session"
-      value={<span className={last && last.cvd >= 0 ? "tone-buy" : "tone-sell"}>{last ? formatSigned(last.cvd) : "—"}</span>}
+      subtitle={`Running session · base · ${resolution}s`}
+      value={<span className={!last || last.cvd === 0 ? "tone-muted" : last.cvd > 0 ? "tone-buy" : "tone-sell"}>{last ? `${signedBase(last.cvd)} base` : "Warming"}</span>}
       actions={
         <>
           <button type="button" className={`ui-button chip ${showPrice ? "is-active" : ""}`} onClick={() => setShowPrice((v) => !v)}>
@@ -168,14 +186,18 @@ export default function CVDPanel() {
       }
       footer={
         <div className="study-stats">
-          <Stat label="Δ 1 min" value={formatSigned(slope)} tone={slope >= 0 ? "buy" : "sell"} />
-          <Stat label="Price 1 min" value={formatSigned(priceMove, 2)} tone={priceMove >= 0 ? "buy" : "sell"} />
+          <Stat label={`Δ ~1m · ${elapsed}s`} value={!enough ? "Warming" : `${signedBase(slope)} base`} tone={!enough || slope === 0 ? "muted" : slope > 0 ? "buy" : "sell"} />
+          <Stat label="Price span" value={!enough ? "—" : priceMove === 0 ? "0" : formatSigned(priceMove, 2)} tone={!enough || priceMove === 0 ? "muted" : priceMove > 0 ? "buy" : "sell"} />
           <Stat
-            label="Flow vs price"
-            value={divergence ? "Divergent" : "Aligned"}
-            tone={divergence ? "warn" : "muted"}
-            title="Compares the sign of the 1-minute CVD change with the 1-minute price change"
+            label="Flow / price"
+            value={!enough ? "Warming" : slope === 0 || priceMove === 0 ? "Flat" : divergence ? "Divergent" : "Aligned"}
+            tone={enough && divergence ? "warn" : "muted"}
+            title="Bar-index lookback, not an exact rolling minute; sparse gaps may extend elapsed coverage. Display comparison only."
           />
+          <details className="legend-hint" style={{ flex: "0 0 auto" }}>
+            <summary style={{ whiteSpace: "nowrap" }}>Scope</summary>
+            <div style={{ width: "min(360px, 70vw)", whiteSpace: "normal" }}>Display running-session base CVD, not native rolling-window CVD. Reconstructed retained flow · gaps ≤120s may contain carry-price zero-volume bars · unknown excluded from CVD · tiny nonzero values may include floating-point residue, not exact native delta. Flat means at least one comparison has no direction.</div>
+          </details>
         </div>
       }
     >

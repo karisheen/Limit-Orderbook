@@ -310,6 +310,7 @@ class NativeFeed:
         *,
         product=0,
         wall=None,
+        exchange_ns=None,
         historical=False,
         dedup=None,
         payload=None,
@@ -333,6 +334,7 @@ class NativeFeed:
             ordinal=ordinal,
             mono_ns=mono,
             receive_wall_ns=START + mono if wall is None else wall,
+            exchange_event_wall_ns=exchange_ns,
             epoch=epoch,
             segment_id=segment_id,
             clock_id=clock_id,
@@ -437,6 +439,76 @@ def test_receive_projection_anchors_clock_corrections_and_resets_unrelated_clock
     assert len(result["candles"]) == 1 and result["candles"][0]["open"] == "200"
     feed.history.reset()
     assert session_candles(feed.history, instrument(), "1h", 300)["candles"] == []
+
+
+def test_receive_minute_boundary_excludes_exchange_time_and_future_prefix(monkeypatch):
+    # Separate test-only boundary negative, not evidence from the dense PR3 capture.
+    feed = NativeFeed()
+    minute = 60 * SECOND
+    edge = START + minute
+    before = feed.deliver(minute - 1, "99", "2", exchange_ns=edge - 2)
+    prefix = session_candles(feed.history, instrument(), "1m", 300)
+    assert prefix["highwater"] == "1"
+    assert prefix["coverage_end_ns"] == str(edge - 1)
+    assert len(prefix["candles"]) == 1
+    assert prefix["candles"][0]["volume"] == "2"
+    assert prefix["candles"][0]["closed"] is False
+
+    on_edge = feed.deliver(minute, "101", "3", exchange_ns=edge - 1)
+    after = feed.deliver(minute + 1, "103", "5", exchange_ns=edge - 1)
+    observed = session_candles(feed.history, instrument(), "1m", 300)
+    assert observed["time_basis"] == "receive_utc"
+    assert observed["highwater"] == "3"
+    assert observed["coverage_end_ns"] == str(edge + 1)
+    assert [
+        (
+            bar["start_ns"],
+            bar["end_ns"],
+            bar["open"],
+            bar["high"],
+            bar["low"],
+            bar["close"],
+            bar["volume"],
+            bar["closed"],
+        )
+        for bar in observed["candles"]
+    ] == [
+        (str(START), str(edge), "99", "99", "99", "99", "2", True),
+        (str(edge), str(edge + minute), "101", "103", "101", "103", "8", False),
+    ]
+    # All exchange timestamps are in the first minute; receive admission splits it.
+    for event in (before, on_edge, after):
+        assert module.session_bucket(event.exchange_event_wall_ns, "1m")[0] == START
+        assert feed.history.display_time(event) == event.receive_wall_ns
+    assert module.session_bucket(feed.history.display_time(on_edge), "1m")[0] == edge
+    prefix_state = feed.history.checkpoint()
+
+    future = feed.deliver(2 * minute, "999", "7", exchange_ns=edge - 1)
+    complete = session_candles(feed.history, instrument(), "1m", 300)
+    assert complete["highwater"] == "4"
+    assert len(complete["candles"]) == 3
+    assert complete["candles"][-1]["start_ns"] == str(edge + minute)
+    assert complete["candles"][-1]["volume"] == "7"
+    assert future.exchange_event_wall_ns < edge
+
+    # Exercise the two defensive cutoffs independently over genuinely admitted
+    # NativeFeed rows. These test-only horizons are not a production rewind.
+    for field, cutoff in (("highwater", 3), ("frontier", minute + 1)):
+        with monkeypatch.context() as scoped:
+            scoped.setattr(feed.history, field, cutoff)
+            fenced = session_candles(feed.history, instrument(), "1m", 300)
+        assert "future_trades_excluded" in fenced["reasons"]
+        assert fenced["coverage_end_ns"] == str(edge + 1)
+        assert [
+            (bar["start_ns"], bar["open"], bar["close"], bar["volume"])
+            for bar in fenced["candles"]
+        ] == [
+            (str(START), "99", "99", "2"),
+            (str(edge), "101", "103", "8"),
+        ]
+
+    feed.history.restore(prefix_state)
+    assert session_candles(feed.history, instrument(), "1m", 300) == observed
 
 
 @pytest.mark.parametrize("interval", module.LOCAL_INTERVALS)

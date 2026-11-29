@@ -4,11 +4,12 @@ import type { VisualGrid } from './api';
 import { chartTimeZoneLabel, formatChartDateContext, formatChartTime, projectReceiveTime } from './chart-time';
 import type { ChartTimeZone } from './chart-time';
 import { timestamp } from './format';
-import { CHART_LIMITS, chartRowViewport, columnAt, footprintCenterRow, plotArea, priceCellIndex, priceRowProjector, rowAt, saturation, shiftedRange, timeAt, zoomedRange } from './market-charts-model';
-import type { ChartCursor, ChartMode, ChartRange, ChartRowViewport } from './market-charts-model';
+import { CHART_LIMITS, chartRowViewport, columnAt, footprintCenterRow, observedBucketClose, observedPriceUnavailable, plotArea, priceCellIndex, priceRowProjector, profileQuantityScale, rowAt, saturation, shiftedRange, timeAt, zoomedRange } from './market-charts-model';
+import type { ChartCursor, ChartMode, ChartRange, ChartRowViewport, ProfileQuantityScale } from './market-charts-model';
 export type { ChartCursor } from './market-charts-model';
 import { MarketRenderer } from './market-charts-renderer';
 import type { RenderReport } from './market-charts-renderer';
+import { ResizeHandle } from './integration/NativeWidgets';
 import './market-charts.css';
 
 export interface MarketChartsProps {
@@ -21,6 +22,8 @@ export interface MarketChartsProps {
   showQuotes: boolean;
   timeZone: ChartTimeZone;
   footprintOverview?: boolean;
+  observedPriceOverlay?: boolean;
+  observedPriceAdmissionReason?: string | null;
   interactionActive?: boolean;
   interactionScope?: string;
   priceResetToken?: string;
@@ -38,14 +41,17 @@ export interface MarketChartsProps {
   inspectorId?: string;
   onInspectorClose?: () => void;
   diagnostics?: ReactNode;
+  exactRequest?: number;
+  currentAdmission?: string;
 }
 
 const MODE_LABEL: Record<ChartMode, string> = {
   heatmap: 'Resting liquidity', candles: 'Executed-trade candles', footprint: 'Executed-volume footprint',
-  profile: 'Visible-window executed profile', cvd: 'Cumulative volume delta', ofi: 'Order-flow imbalance',
+  profile: 'Visible-window executed profile', cvd: 'Native rolling CVD', ofi: 'Native event OFI (not OBI)',
 };
+const EMPTY_ROW_VIEWPORT: ChartRowViewport = { first: 0, count: 1 };
 
-type DrawnChart = { view: VisualGrid; mode: ChartMode; rowViewport: ChartRowViewport; timeZone: ChartTimeZone; identity: string };
+type DrawnChart = { view: VisualGrid; mode: ChartMode; rowViewport: ChartRowViewport; timeZone: ChartTimeZone; identity: string; quoteUnit?: string; observedPriceOverlay: boolean; observedPriceAdmissionReason: string | null; profileScale: ProfileQuantityScale | null };
 
 /** Keep native disclosure state while unmounting its expensive closed body. */
 function InspectorDisclosure({ active, className, summary, children }: {
@@ -63,7 +69,7 @@ function ExactJson({ value }: { value: unknown }) {
 }
 
 export function MarketCharts(props: MarketChartsProps): ReactNode {
-  const { view: requestedView, loading, error, mode: requestedMode, contrast, showTrades, showQuotes, timeZone: requestedTimeZone, crosshair, receivedAtMs, onCrosshair, onRangeChange, onPricePan } = props;
+  const { view: requestedView, loading, error, mode: requestedMode, contrast, showTrades, showQuotes, timeZone: requestedTimeZone, crosshair: linkedCursor, receivedAtMs, onCrosshair, onRangeChange, onPricePan } = props;
   const id = useId();
   const host = useRef<HTMLDivElement>(null);
   const base = useRef<HTMLCanvasElement>(null);
@@ -84,10 +90,25 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
   const drawnRef = useRef<DrawnChart | null>(null);
   const [drawnChart, setDrawnChart] = useState<DrawnChart | null>(null);
   const [exactOpen, setExactOpen] = useState(false);
+  const [inspectorWidth, setInspectorWidth] = useState<number | null>(null);
+  const [selection, setSelection] = useState<{ identity: string; value: ChartCursor } | null>(null);
+  const inspectorMaximum = Math.max(80, Math.min(640, Math.floor((host.current?.parentElement?.clientWidth ?? 1334) * 0.48)));
+  const inspectorMinimum = Math.min(96, inspectorMaximum);
+  const initialInspectorWidth = inspectorMaximum < 360 ? Math.round((inspectorMinimum + inspectorMaximum) / 2) : 360;
+  const detailWidth = Math.max(inspectorMinimum, Math.min(inspectorWidth ?? initialInspectorWidth, inspectorMaximum));
   const [metricOpen, setMetricOpen] = useState(false);
   const [sampleOpen, setSampleOpen] = useState(false);
   const identity = requestedView ? JSON.stringify([props.interactionScope, requestedView.instrument_id, requestedView.generation, requestedView.clock_id, requestedView.time_axis.source_identity, requestedView.time_axis.scope_id]) : '';
+  const [heldProfileScale, setHeldProfileScale] = useState<ProfileQuantityScale | null>(null);
+  const profileScale = requestedMode === 'profile' && requestedView && !error
+    ? profileQuantityScale(heldProfileScale, requestedView, props.interactionScope ?? '') : null;
+  // Resolve before the first draw, rather than briefly painting with resting contrast.
+  if (profileScale && profileScale !== heldProfileScale) setHeldProfileScale(profileScale);
   const presented = drawnChart?.identity === identity && !error ? drawnChart : null;
+  const crosshair = linkedCursor ?? (selection?.identity === identity ? selection.value : null);
+  const scopedCursor = useRef<{ identity: string; value: ChartCursor | null }>({ identity, value: crosshair });
+  useLayoutEffect(() => { scopedCursor.current = { identity, value: crosshair }; }, [identity, crosshair]);
+  const selectCursor = useCallback((value: ChartCursor) => { setSelection({ identity, value }); onCrosshair(value); }, [identity, onCrosshair]);
   const view = presented?.view ?? null;
   const mode = presented?.mode ?? requestedMode;
   const timeZone = presented?.timeZone ?? requestedTimeZone;
@@ -102,8 +123,8 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     }
   }, [requestedView, requestedMode, activeCenter, centerIdentity, occupiedCenter]);
   const centerRow = requestedView && activeCenter ? priceRowProjector(requestedView.price_min, requestedView.price_step)(activeCenter.origin) + activeCenter.row : occupiedCenter;
-  const requestedRowViewport = useMemo(() => requestedView ? chartRowViewport(requestedView, requestedMode, plotArea(size.width, size.height).height, centerRow, props.footprintOverview ?? false) : { first: 0, count: 1 }, [requestedView, requestedMode, size, centerRow, props.footprintOverview]);
-  const rowViewport = presented?.rowViewport ?? { first: 0, count: 1 };
+  const requestedRowViewport = useMemo(() => requestedView ? chartRowViewport(requestedView, requestedMode, plotArea(size.width, size.height).height, centerRow, props.footprintOverview ?? false) : EMPTY_ROW_VIEWPORT, [requestedView, requestedMode, size, centerRow, props.footprintOverview]);
+  const rowViewport = presented?.rowViewport ?? EMPTY_ROW_VIEWPORT;
   const panPrice = useCallback((rows: number) => {
     if (requestedMode === 'cvd' || requestedMode === 'ofi') return;
     if (!requestedView || requestedMode !== 'footprint') { onPricePan(rows); return; }
@@ -121,6 +142,14 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
   useEffect(() => {
     if (props.inspectorOpen) inspectorClose.current?.focus();
   }, [props.inspectorOpen]);
+  useEffect(() => {
+    if (props.exactRequest) setExactOpen(true);
+  }, [props.exactRequest]);
+  useEffect(() => {
+    const clearSelection = () => setSelection(null);
+    window.addEventListener('terminal-clear-cursor', clearSelection);
+    return () => window.removeEventListener('terminal-clear-cursor', clearSelection);
+  }, []);
   const clearPresentation = useCallback(() => {
     setReport(null); setPaintMs(null); setPaintedViewId(null);
     drawnRef.current = null; setDrawnChart(null);
@@ -194,9 +223,9 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
         performance.clearMarks(`lob:chart-start:${id}`);
         performance.clearMarks(`lob:chart-end:${id}`);
         performance.mark(`lob:chart-start:${id}`);
-        const drawn = instance.render(requestedView, { mode: requestedMode, contrast, showTrades, showQuotes, timeZone: requestedTimeZone, rowViewport: requestedRowViewport, quoteUnit: props.quoteUnit });
-        instance.drawCursor(requestedView, latest.current.crosshair, requestedMode, requestedRowViewport);
-        const tuple = { view: requestedView, mode: requestedMode, rowViewport: requestedRowViewport, timeZone: requestedTimeZone, identity };
+        const drawn = instance.render(requestedView, { mode: requestedMode, contrast, profileQuantityCeiling: profileScale?.kind === 'awaiting' ? undefined : profileScale?.ceiling, showTrades, showQuotes, timeZone: requestedTimeZone, rowViewport: requestedRowViewport, quoteUnit: props.quoteUnit, observedPriceOverlay: props.observedPriceOverlay, observedPriceAdmissionReason: props.observedPriceAdmissionReason });
+        instance.drawCursor(requestedView, scopedCursor.current.identity === identity ? scopedCursor.current.value : null, requestedMode, requestedRowViewport);
+        const tuple = { view: requestedView, mode: requestedMode, rowViewport: requestedRowViewport, timeZone: requestedTimeZone, identity, quoteUnit: props.quoteUnit, observedPriceOverlay: props.observedPriceOverlay ?? false, observedPriceAdmissionReason: props.observedPriceAdmissionReason === undefined ? 'Exact session-pinned instrument metadata unavailable' : props.observedPriceAdmissionReason, profileScale };
         drawnRef.current = tuple;
         setDrawnChart(tuple);
         performance.mark(`lob:chart-end:${id}`);
@@ -223,7 +252,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
       }
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); cancelAnimationFrame(paintFrame); cancelAnimationFrame(acknowledgeFrame); };
-  }, [requestedView, requestedMode, contrast, showTrades, showQuotes, requestedTimeZone, requestedRowViewport, props.quoteUnit, size, visibilityRevision, themeRevision, receivedAtMs, id, identity, error, clearPresentation]);
+  }, [requestedView, requestedMode, contrast, profileScale, showTrades, showQuotes, requestedTimeZone, requestedRowViewport, props.quoteUnit, props.observedPriceOverlay, props.observedPriceAdmissionReason, size, visibilityRevision, themeRevision, receivedAtMs, id, identity, error, clearPresentation]);
 
   useEffect(() => {
     if (document.visibilityState !== 'visible' || !visible.current || !presented) return;
@@ -243,6 +272,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     let wheelDelta = 0;
     let wheelAnchor = 0.5;
     let drag: { x: number; y: number; pointer: number; range: ChartRange; rows: number; width: number; height: number } | null = null;
+    let selectedPointer: number | null = null;
     const pointerMove = (event: PointerEvent) => {
       const current = drawnRef.current;
       if (!current || document.visibilityState !== 'visible' || !visible.current || drag && drag.pointer !== event.pointerId || !event.isPrimary) return;
@@ -259,11 +289,23 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     };
     const pointerDown = (event: PointerEvent) => {
       const current = drawnRef.current;
-      if (event.button !== 0 || !event.isPrimary || drag || latest.current.interactionActive === false || !visible.current) return;
+      if (event.button !== 0 || !event.isPrimary || drag || latest.current.interactionActive === false || !visible.current || document.visibilityState !== 'visible') return;
       element.focus({ preventScroll: true });
       if (!current) return;
       const bounds = element.getBoundingClientRect();
       const area = plotArea(bounds.width, bounds.height);
+      const px = event.clientX - bounds.left - area.x, py = event.clientY - bounds.top - area.y;
+      if (px < 0 || px >= area.width || py < 0 || py >= area.height) return;
+      const value: ChartCursor = {
+        time_ns: current.mode === 'profile' ? latest.current.crosshair?.time_ns ?? current.view.columns.at(-1)?.time_ns ?? current.view.start_ns : timeAt(px / area.width, current.view.start_ns, current.view.end_ns),
+        price: current.mode === 'cvd' || current.mode === 'ofi' ? null : current.view.prices[current.rowViewport.first + rowAt(py / area.height, current.rowViewport.count)] ?? null,
+      };
+      // A direct touch has no prior hover. Publish the hit so a linked pin cannot
+      // mask the local selection; cancel any older queued hover publication.
+      cancelAnimationFrame(cursorFrame); cursorFrame = 0; pending = null;
+      setSelection({ identity: current.identity, value });
+      selectedPointer = event.pointerId;
+      latest.current.onCrosshair(value);
       drag = { x: event.clientX, y: event.clientY, pointer: event.pointerId, range: { start_ns: current.view.start_ns, end_ns: current.view.end_ns }, rows: current.rowViewport.count, width: area.width, height: area.height };
       element.setPointerCapture(event.pointerId);
       element.dataset.dragging = 'true';
@@ -281,12 +323,16 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
       if (!drag || event && drag.pointer !== event.pointerId) return;
       const pointer = drag.pointer;
       drag = null; delete element.dataset.dragging;
+      selectedPointer = null;
       if (element.hasPointerCapture(pointer)) element.releasePointerCapture(pointer);
       cancelAnimationFrame(cursorFrame); cursorFrame = 0;
       latest.current.onCrosshair(null);
     };
     const pointerLeave = (event: PointerEvent) => {
       if (event.relatedTarget instanceof Node && element.contains(event.relatedTarget)) return;
+      // Touch/pen lift is not a hover exit: retain its explicit hit until another
+      // selection. Cancellation still clears the transient cursor without panning.
+      if (event.pointerType !== 'mouse' && selectedPointer === event.pointerId) return;
       // Clear before React's delegated pointer-enter publishes another pane's
       // cursor. Native pointerleave fires after that publication and erases it.
       if (!drag) { cancelAnimationFrame(cursorFrame); cursorFrame = 0; latest.current.onCrosshair(null); }
@@ -340,12 +386,19 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     };
   }, [props.interactionScope, identity, requestedMode]);
 
-  const column = view ? crosshair ? columnAt(view, crosshair.time_ns) : view.columns.at(-1) : undefined;
+  const visibleColumns = useMemo(() => view?.columns.slice(-CHART_LIMITS.columns).filter(item => BigInt(item.time_ns) < BigInt(view.end_ns) && BigInt(item.end_ns) > BigInt(view.start_ns)) ?? [], [view]);
+  const cursorOnscreen = !!view && (!crosshair || BigInt(crosshair.time_ns) >= BigInt(view.start_ns) && BigInt(crosshair.time_ns) < BigInt(view.end_ns));
+  const candidate = view && cursorOnscreen ? crosshair ? columnAt(view, crosshair.time_ns) : visibleColumns.at(-1) : undefined;
+  const column = candidate && visibleColumns.includes(candidate) ? candidate : undefined;
+  const observedPrices = useMemo(() => view && mode === 'heatmap' ? visibleColumns.reduce((count, item) => count + (observedBucketClose(view, item, rowViewport) === null ? 0 : 1), 0) : 0, [view, mode, visibleColumns, rowViewport]);
+  const overlayUnavailable = presented?.observedPriceAdmissionReason ?? (view ? observedPriceUnavailable(view) : 'No successfully drawn native view')
+    ?? (observedPrices === 0 ? 'No eligible observed bucket closes within the admitted time and visible price bounds' : null);
+  const overlayStatus = !props.observedPriceOverlay ? 'Off · native bucket closes only' : !presented?.observedPriceOverlay ? 'Unavailable · awaiting native overlay draw' : overlayUnavailable ? `Unavailable · ${overlayUnavailable}` : `Compatible · ${observedPrices} observed bucket closes · disconnected points`;
   const clockContextTime = view && view.time_axis.available_start_ns !== null && BigInt(view.time_axis.available_start_ns) > BigInt(view.start_ns)
     ? view.time_axis.available_start_ns : view?.start_ns;
   const clockContext = view && clockContextTime !== undefined && BigInt(clockContextTime) <= BigInt(view.end_ns)
     ? formatChartDateContext(view, clockContextTime, timeZone) : `Clock time unavailable · ${chartTimeZoneLabel(timeZone)}`;
-  const nativeRow = view ? crosshair?.price ? priceCellIndex(view, crosshair.price) : rowViewport.first + Math.floor(rowViewport.count / 2) : -1;
+  const nativeRow = view && mode !== 'cvd' && mode !== 'ofi' ? crosshair?.price ? priceCellIndex(view, crosshair.price) : rowViewport.first + Math.floor(rowViewport.count / 2) : -1;
   const row = nativeRow >= rowViewport.first && nativeRow < rowViewport.first + rowViewport.count ? nativeRow : -1;
   const price = view?.prices[row];
   const cell = column?.cells[row];
@@ -356,26 +409,58 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
   const footprintIndex = useMemo(() => new Map(mode === 'footprint' ? view?.footprints.slice(-CHART_LIMITS.footprints).map(item => [`${item.time_ns}:${item.price}`, item]) : []), [view, mode]);
   const profileIndex = useMemo(() => new Map(mode === 'profile' ? view?.profile.slice(0, CHART_LIMITS.rows).map(item => [item.price, item]) : []), [view, mode]);
   const priceOptions = useMemo(() => exactActive ? view?.prices.slice(rowViewport.first, rowViewport.first + rowViewport.count).map(value => <option key={value} value={value}>{value}</option>) : null, [exactActive, view, rowViewport.first, rowViewport.count]);
-  const timeOptions = useMemo(() => exactActive ? view?.columns.slice(-CHART_LIMITS.columns).map(item => <option key={item.id} value={item.time_ns}>{item.time_ns} ns · {item.eligible ? 'eligible' : 'ineligible'}</option>) : null, [exactActive, view]);
+  const timeOptions = useMemo(() => exactActive ? visibleColumns.map(item => <option key={item.id} value={item.time_ns}>{item.time_ns} ns · {item.eligible ? 'eligible' : 'ineligible'}</option>) : null, [exactActive, visibleColumns]);
   const footprint = footprintIndex.get(`${column?.time_ns}:${price}`);
   const profile = price == null ? undefined : profileIndex.get(price);
   const rowStart = Math.max(rowViewport.first, row - 8);
-  const reasons = [...new Set([...(view?.reasons ?? []), ...(view?.time_axis.reasons ?? []), ...(column?.reasons ?? []), ...(metric?.eligibility.reasons ?? []), ...(mode === 'candles' ? column?.candle?.reasons ?? [] : [])])];
+  const reasons = [...new Set([...(view?.reasons ?? []), ...(view?.time_axis.reasons ?? []), ...(column?.reasons ?? []), ...(metric?.eligibility.reasons ?? []), ...(mode === 'candles' || mode === 'heatmap' && presented?.observedPriceOverlay ? column?.candle?.reasons ?? [] : [])])];
   const available = view && (mode === 'profile' ? view.profile.length > 0 : mode === 'footprint' ? view.footprints.length > 0 : mode === 'candles' ? view.columns.some(item => item.candle?.eligible) : mode === 'cvd' || mode === 'ofi' ? view.columns.some(item => item[mode]?.eligibility.eligible && item[mode]?.value != null) : view.columns.some(item => item.eligible));
   const denseFootprint = mode === 'footprint' && report?.compactFootprint;
   const displayCapped = !!view && (view.columns.length > CHART_LIMITS.columns || (report?.omittedTrades ?? 0) > 0 || (report?.omittedCells ?? 0) > 0);
   const windowQuality = !view ? 'Unavailable' : !available ? `${view.complete_window ? '' : 'Partial · '}Ineligible` : view.complete_window ? 'Complete' : 'Partial';
   const qualityDetails = `${view ? `${view.complete_window ? 'Complete window' : 'Partial window'}${view.truncated ? ' · truncated' : ''}${!available ? ' · no eligible evidence for this chart mode' : ''}` : 'Awaiting source evidence'}${displayCapped ? ' · display capped; native collection unchanged' : ''}${reasons.length ? ` · ${reasons.length} quality reasons: ${reasons.join('; ')}` : ''}`;
+  const selectedAmounts = mode === 'profile' ? profile : footprint;
+  const measurement = !view ? 'Measurement unavailable · no drawn native view' : [
+    `${MODE_LABEL[mode]} · ${crosshair ? `selected ${crosshair.time_ns} ns` : 'latest bucket / center row'} · bucket ${column?.time_ns ?? 'unavailable / offscreen'} ns`,
+    mode === 'cvd' || mode === 'ofi' ? `${metric?.name ?? mode}: ${metric?.eligibility.eligible ? metric.value ?? 'unavailable' : 'ineligible'} ${metric?.unit ?? ''}`
+      : `row ${row < 0 ? 'offscreen' : row + 1} · price ${price ?? 'unavailable'} ${presented?.quoteUnit ?? ''}${crosshair?.price ? ` · cursor price ${crosshair.price}` : ''} · ${mode === 'heatmap' ? `bid ${column?.eligible ? cell?.[0] ?? 'unknown' : 'ineligible'} / ask ${column?.eligible ? cell?.[1] ?? 'unknown' : 'ineligible'} ${view.quantity_unit}`
+        : mode === 'candles' ? `O ${column?.candle?.open ?? '—'} H ${column?.candle?.high ?? '—'} L ${column?.candle?.low ?? '—'} C ${column?.candle?.close ?? '—'} · ${column?.candle?.eligible ? 'eligible' : 'ineligible'}`
+          : `sell ${selectedAmounts?.sell_base ?? 'unavailable'} / buy ${selectedAmounts?.buy_base ?? 'unavailable'} / unknown ${selectedAmounts?.unknown_base ?? 'unavailable'} ${view.quantity_unit}`}`,
+    `crop ${rowViewport.first + 1}–${rowViewport.first + rowViewport.count}/${view.rows} · origin ${view.price_min}`,
+    `historical sample receive mono ${column?.asof?.receive_mono_ns ?? 'unavailable'} ns`,
+  ].join(' · ');
+  const compactMeasurement = !view ? 'Measurement unavailable' : [
+    formatChartTime(view, crosshair?.time_ns ?? column?.time_ns ?? view.start_ns, timeZone, true),
+    mode === 'cvd' || mode === 'ofi' ? `${metric?.name ?? mode}: ${metric?.eligibility.eligible ? metric.value ?? 'unavailable' : 'ineligible'} ${metric?.unit ?? ''}`
+      : `Exact price ${crosshair?.price ?? price ?? 'unavailable'} ${presented?.quoteUnit ?? ''}`,
+    mode === 'heatmap' ? `Resting B ${column?.eligible && row >= 0 ? cell?.[0] ?? 'unknown' : 'unavailable'} · A ${column?.eligible && row >= 0 ? cell?.[1] ?? 'unknown' : 'unavailable'} ${view.quantity_unit}`
+      : mode === 'candles' ? `O ${column?.candle?.open ?? '—'} H ${column?.candle?.high ?? '—'} L ${column?.candle?.low ?? '—'} C ${column?.candle?.close ?? '—'}`
+        : mode === 'footprint' || mode === 'profile' ? `SELL ${selectedAmounts?.sell_base ?? 'unavailable'} · BUY ${selectedAmounts?.buy_base ?? 'unavailable'} · ? ${selectedAmounts?.unknown_base ?? 'unavailable'} ${view.quantity_unit}` : '',
+    row < 0 && mode !== 'cvd' && mode !== 'ofi' ? 'Price outside the current viewport; row evidence unavailable' : '',
+  ].filter(Boolean).join(' · ');
 
   return <section className="m4-charts" data-testid="market-charts" aria-label={MODE_LABEL[requestedMode]} data-mode={requestedMode} data-view-id={requestedView?.view_id ?? ''}
+    data-observed-price-status={overlayStatus} data-observed-price-points={presented?.observedPriceOverlay && !overlayUnavailable ? observedPrices : 0}
     data-drawn-view-id={view?.view_id ?? ''} data-drawn-mode={presented?.mode ?? ''} data-drawn-row-first={presented?.rowViewport.first} data-drawn-row-count={presented?.rowViewport.count}
+    data-profile-quantity-ceiling={presented?.mode === 'profile' && presented.profileScale?.kind !== 'awaiting' ? presented.profileScale?.ceiling : undefined}
+    data-profile-quantity-mode={presented?.mode === 'profile' ? presented.profileScale?.kind : undefined}
+    data-profile-fit-view-id={presented?.mode === 'profile' ? presented.profileScale?.fittedViewId ?? '' : undefined}
     data-start-ns={view?.start_ns} data-end-ns={view?.end_ns} data-price-min={view?.price_min} data-price-step={view?.price_step}
     data-painted-view-id={paintedViewId ?? ''}
     data-row-first={rowViewport.first} data-row-count={rowViewport.count}
     data-draw-ms={report?.duration.toFixed(3)} data-receive-to-paint-ms={paintMs?.toFixed(3)} data-tile-count={report?.tiles}
     data-tile-allocations={report?.allocated} data-dirty-columns={report?.dirty} data-overlay-points={report?.trades}
+    data-footprint-protected-labels={report?.footprintProtectedLabels ?? 0}
     data-pixel-width={report?.pixelWidth} data-pixel-height={report?.pixelHeight}>
     {error || renderError ? <p className="m4-chart-error" role="alert">{error ?? renderError}{error && renderError ? ` · ${renderError}` : ''}</p> : null}
+    {requestedMode === 'profile' && profileScale ? <div className="m4-chart-navigation" aria-label="Profile quantity scale">
+      <button aria-label="Fit quantity" disabled={!view || mode !== 'profile'} title="Refit only the displayed profile quantity ceiling to its largest returned buy, sell or unknown lane. Hold until explicitly changed; price aggregation, resting contrast and freeze are unchanged." onClick={() => view && setHeldProfileScale(profileQuantityScale(null, view, props.interactionScope ?? '', 'fit'))}>Fit quantity</button>
+      <label>Profile quantity ceiling <input aria-label="Profile quantity ceiling" type="number" min="0" step="any" style={{ width: '9ch' }} value={profileScale.kind === 'awaiting' ? '' : profileScale.ceiling} onChange={event => {
+        const value = event.currentTarget.valueAsNumber;
+        if (requestedView && Number.isFinite(value) && value > 0) setHeldProfileScale(profileQuantityScale(profileScale, requestedView, props.interactionScope ?? '', value));
+      }} /></label>
+      <span data-testid="profile-quantity-scale" title="Display magnitude only, not price aggregation. Initial Fit quantity waits for positive returned quantities, then holds their maximum once per source / instrument / generation / clock scope and unit. Manual sets the exact operator ceiling, even before data arrives; Fit quantity explicitly replaces it. Native values, queries, saved contrast, paired panes and freezes are unchanged.">{profileScale.kind === 'awaiting' ? 'Awaiting eligible quantities' : `${profileScale.kind === 'fit' ? 'Fit quantity' : 'Manual'} · held · cap ${profileScale.ceiling} ${requestedView?.quantity_unit} · ≥ cap saturates`}</span>
+    </div> : null}
     <div className="m4-chart-body">
     <div className="m4-chart-plot" ref={host} tabIndex={0} role="group" aria-label={`${MODE_LABEL[mode]} interactive plot`} aria-describedby={`${id}-help`}>
       <canvas ref={base} data-testid="liquidity-canvas" aria-hidden="true" className="m4-chart-base" />
@@ -383,32 +468,27 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
       <canvas ref={cursor} aria-hidden="true" className="m4-chart-cursor" />
       <span id={`${id}-help`} className="m4-chart-help">Drag: pan · vertical wheel: time zoom · Shift-wheel: price (not CVD/OFI) · focused arrows / ±. Inspector contains navigation buttons. Scroll the page outside the plot.</span>
       {!view || !available ? <div className="m4-chart-empty">{!view ? loading ? 'Loading observed history…' : 'No visualization received.' : `No eligible ${MODE_LABEL[mode].toLowerCase()} in this window.`}<small>Missing evidence is not zero. No inferred or fixture history is drawn.</small></div> : null}
-      {view && crosshair && visible.current && document.visibilityState === 'visible' ? <div className="m4-chart-tooltip" role="tooltip" data-view-id={view.view_id} data-mode={mode}>
-        <b>{formatChartTime(view, crosshair.time_ns, timeZone, true)}</b><span>Exact price {crosshair.price ?? 'not applicable'}</span>
-        {row >= 0 ? <span>Chart bucket {price} · step {view.price_step}</span> : null}
-        {row < 0 ? <span>Price outside the current viewport; row evidence unavailable</span> : null}
-        {mode === 'heatmap' ? <span>Resting B {column?.eligible ? cell?.[0] ?? 'unknown' : 'ineligible'} · A {column?.eligible ? cell?.[1] ?? 'unknown' : 'ineligible'} {view.quantity_unit}</span> : null}
-        {metric ? <span>{metric.name}: {metric.eligibility.eligible ? metric.value ?? 'unavailable' : 'ineligible'} {metric.unit}</span> : null}
-        {mode === 'candles' ? <span>O {column?.candle?.open ?? '—'} H {column?.candle?.high ?? '—'} L {column?.candle?.low ?? '—'} C {column?.candle?.close ?? '—'}</span> : null}
-        {mode === 'footprint' || mode === 'profile' ? <span>SELL {(mode === 'profile' ? profile : footprint)?.sell_base ?? 'unavailable'} · BUY {(mode === 'profile' ? profile : footprint)?.buy_base ?? 'unavailable'} · ? {(mode === 'profile' ? profile : footprint)?.unknown_base ?? 'unavailable'} {view.quantity_unit}</span> : null}
-        {selectedTrades.slice(-3).map(trade => <span key={trade.id}>{trade.taker_side} {trade.base_quantity ?? 'unknown size'} @ {trade.price} · {formatChartTime(view, trade.time_ns, timeZone, true)}{trade.is_subscription_history ? ' · subscription history' : ''}</span>)}
-        {!column ? <span>No sampled column at this time</span> : <span>{column.eligible ? 'Book sample eligible' : 'Book sample ineligible'} · {column.segment_id}</span>}
-      </div> : null}
     </div>
-    <aside id={props.inspectorId} className="m4-chart-inspector" aria-label="Chart Inspector" hidden={!props.inspectorOpen}>
-    <div className="m4-chart-inspector-header"><strong>Inspector</strong>{props.onInspectorClose ? <button ref={inspectorClose} aria-label="Close Chart Inspector" onClick={props.onInspectorClose}>Close</button> : null}</div>
+    {props.inspectorOpen ? <div className="m4-inspector-splitter"><ResizeHandle axis="horizontal" reverse name="Exact measurement width" value={detailWidth} min={inspectorMinimum} max={inspectorMaximum} onChange={setInspectorWidth} /></div> : null}
+    <aside id={props.inspectorId} className="m4-chart-inspector" style={{ width: detailWidth }} aria-label="Chart Inspector" hidden={!props.inspectorOpen}>
+    <div className="m4-chart-inspector-header" style={{ flexWrap: 'wrap', position: 'static' }}><strong>Inspector · Exact measurement</strong>{props.onInspectorClose ? <button ref={inspectorClose} aria-label="Close Chart Inspector" onClick={props.onInspectorClose}>Close</button> : null}</div>
     <InspectorDisclosure active={!!props.inspectorOpen} className="m4-chart-guide" summary={<>Legend & navigation{loading ? ' · updating' : ''}</>}>{() => <>
     <div className="m4-chart-legend" aria-label="Chart legend">
       <strong>{MODE_LABEL[mode]}</strong>
       {mode === 'footprint' && view ? <span>SELL left · BUY right · ? unknown · {props.footprintOverview ? 'Full native grid' : `Rows ${rowViewport.first + 1}–${rowViewport.first + rowViewport.count} / ${view.rows}`}{denseFootprint ? ' · Compact cells; exact values below' : ''}</span> : null}
+      {mode === 'footprint' && (showQuotes || showTrades) ? <span>Quotes and prints retain native time/price coordinates; strokes are masked around {report?.footprintProtectedLabels ?? 0} quantity labels/marks. Portions with no room remain hidden, not zero or absent; inspect exact sampled quotes and prints below.</span> : null}
       {mode === 'heatmap' ? <><span className="m4-bid">Resting bid ▰</span><span className="m4-ask">Resting ask ▰</span><span className="m4-unknown">Hatch: unknown depth</span></> : null}
       {mode === 'heatmap' && report?.compactLiquidity ? <span>Compressed price rows: maximum intensity per pixel; inspect exact source cells below. Hatching includes unknown contributors.</span> : null}
+      {mode === 'heatmap' ? <span>Observed price overlay: {overlayStatus}. Native eligible bucket closes from this same primary/grid/clock; no external candles or interpolation.</span> : null}
+      {mode === 'profile' && view ? <span>Buy / sell / unknown base quantity · visible query window {view.start_ns}–{view.end_ns} source monotonic ns; not a retained-session profile.</span> : null}
+      {mode === 'cvd' ? <span>Native rolling receive-window known-aggressor buy minus sell; not session-running display CVD. The chart bucket does not set the metric window.</span> : null}
+      {mode === 'ofi' ? <span>Native rolling best-quote event OFI; not dimensionless book OBI or snapshot differences. Formula, window and eligibility below.</span> : null}
       {mode === 'cvd' || mode === 'ofi' ? <span>{metric?.unit ?? 'Unit unavailable'} · signed, viewport-scaled axis</span> : <>
         <span className="m4-buy">Executed buy ●</span><span className="m4-sell">Executed sell ●</span><span className="m4-unknown">Unknown side ◇</span>
       </>}
       <span className="m4-missing-key">Hatch: missing / ineligible</span>
-      {mode === 'heatmap' || mode === 'profile' || mode === 'footprint' ? <span title="Fixed saturation cap; weak heatmap liquidity is subdued quadratically. Incoming data never rescales historical colors.">0 → {saturation(contrast)} {view?.quantity_unit ?? 'unit unavailable'} (saturated)</span> : null}
-      {showQuotes && mode !== 'profile' && mode !== 'cvd' && mode !== 'ofi' ? <span>Dashed bid / ask colors: sampled best quotes · B / A: latest eligible sample · T: last observed print in window (not a live-price claim)</span> : null}
+      {mode === 'profile' && presented?.profileScale?.kind === 'awaiting' ? <span>Awaiting eligible quantities</span> : mode === 'heatmap' || mode === 'profile' || mode === 'footprint' ? <span title="Fixed saturation cap; weak heatmap liquidity is subdued quadratically. Incoming data never rescales historical colors.">0 → {mode === 'profile' ? presented?.profileScale?.ceiling : saturation(contrast)} {view?.quantity_unit ?? 'unit unavailable'} (saturated)</span> : null}
+      {showQuotes && (mode === 'heatmap' || mode === 'candles' || mode === 'footprint') ? <span>Dashed bid / ask colors: sampled best quotes{mode === 'heatmap' ? ' · B / A: latest eligible sample · T: last observed print in window (not a live-price claim)' : ''}</span> : null}
     </div>
     <div className="m4-chart-navigation" aria-label="Chart viewport controls">
       <button disabled={!view} onClick={() => view && onRangeChange(shiftedRange(view, -0.25))} aria-label="Pan chart earlier">Earlier</button>
@@ -425,8 +505,11 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
       {displayCapped ? <InspectorDisclosure active={!!props.inspectorOpen} className="m4-quality-reasons" summary={<span className="m4-chart-warning">Display capped</span>}>{() => <p>Newest {CHART_LIMITS.columns} columns / {CHART_LIMITS.trades} trades / {CHART_LIMITS.footprints} footprint cells. Native collection unchanged.</p>}</InspectorDisclosure> : null}
     <details className="m4-chart-readout" open={exactOpen} onToggle={event => setExactOpen(event.currentTarget.open)}><summary>Exact data / quality · {column?.time_ns ?? 'no sampled time'} ns · price {price ?? 'unavailable'}</summary>
       {view && exactActive ? <>
-      <dl><dt>Clock / instrument</dt><dd>{view.clock_id} / {view.instrument_id}</dd><dt>Window (source monotonic ns)</dt><dd>{view.start_ns} → {view.end_ns}</dd><dt>Retention starts</dt><dd>{view.retained_start_ns ?? 'Unavailable'}</dd><dt>Grid / price quantum</dt><dd>{view.grid_id} / {view.price_step}</dd><dt>Selected sample</dt><dd>{column ? `${column.time_ns} → ${column.end_ns} · ${column.segment_id}` : 'No sample at cursor'}</dd><dt>Best bid / ask</dt><dd>{column?.best_bid ?? 'Unknown'} / {column?.best_ask ?? 'Unknown'}</dd></dl>
-      <dl>
+      <p>{measurement}</p>
+      <p>{props.currentAdmission}</p>
+      <dl style={detailWidth < 300 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}><dt>Drawn view / mode</dt><dd>{view.view_id} / {mode}</dd><dt>Native source / generation</dt><dd>{view.time_axis.source_identity} / {view.generation}</dd><dt>Clock scope</dt><dd>{view.time_axis.scope_id ?? 'Unavailable'}</dd><dt>Historical sample reference</dt><dd>{column?.asof ? `${column.asof.session_id} / ordinal ${column.asof.ingest_ordinal} / event ${column.asof.event_index}` : 'Unavailable'} · never the current session delivery</dd></dl>
+      <dl style={detailWidth < 300 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}><dt>Clock / instrument</dt><dd>{view.clock_id} / {view.instrument_id}</dd><dt>Window (source monotonic ns)</dt><dd>{view.start_ns} → {view.end_ns}</dd><dt>Retention starts</dt><dd>{view.retained_start_ns ?? 'Unavailable'}</dd><dt>Grid / price quantum</dt><dd>{view.grid_id} / {view.price_step}</dd><dt>Selected sample</dt><dd>{column ? `${column.time_ns} → ${column.end_ns} · ${column.segment_id}` : 'No sample at cursor'}</dd><dt>Best bid / ask</dt><dd>{column?.best_bid ?? 'Unknown'} / {column?.best_ask ?? 'Unknown'}</dd></dl>
+      <dl style={detailWidth < 300 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}>
         <dt>Projected receive clock</dt><dd>{formatChartTime(view, crosshair?.time_ns ?? column?.time_ns ?? view.start_ns, timeZone, true)}</dd>
         <dt>Cursor / sample source monotonic ns</dt><dd>{crosshair?.time_ns ?? column?.time_ns ?? 'Unavailable'}</dd>
         <dt>Projected receive wall ns</dt><dd>{projectReceiveTime(view, crosshair?.time_ns ?? column?.time_ns ?? view.start_ns) ?? 'Unavailable'}</dd>
@@ -434,13 +517,14 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
         <dt>Sample original receive monotonic ns</dt><dd>{column?.asof?.receive_mono_ns ?? 'Unavailable'}</dd>
         <dt>Sample original exchange event time (UTC)</dt><dd>{timestamp(column?.asof?.exchange_event_wall_ns)} · {column?.asof?.exchange_event_wall_ns ?? 'Unavailable'} ns</dd>
       </dl>
-      <label>Exact visible price row <select value={price ?? ''} onChange={event => onCrosshair({ time_ns: crosshair?.time_ns ?? column?.time_ns ?? view.start_ns, price: event.target.value })}><option value="" disabled>No visible price row at cursor</option>{priceOptions}</select></label>
-      <label>Exact sampled time <select value={column?.time_ns ?? ''} onChange={event => onCrosshair({ time_ns: event.target.value, price: crosshair?.price ?? price ?? null })}><option value="" disabled>No sampled column</option>{timeOptions}</select></label>
-      {mode === 'cvd' || mode === 'ofi' ? <><p>{metric ? `${metric.name}: ${metric.value ?? 'Unavailable'} ${metric.unit} · ${metric.eligibility.eligible ? 'Eligible' : 'Ineligible'}` : 'No metric observation at cursor.'}</p>{metric ? <details open={metricOpen} onToggle={event => setMetricOpen(event.currentTarget.open)}><summary>Formula, window, quality and exact references</summary>{metricOpen ? <ExactJson value={metric} /> : null}</details> : null}</> : mode === 'candles' ? <p>Open {column?.candle?.open ?? '—'} · high {column?.candle?.high ?? '—'} · low {column?.candle?.low ?? '—'} · close {column?.candle?.close ?? '—'} · executed volume {column?.candle?.volume ?? '—'} {view.quantity_unit} · {column?.candle?.eligible ? 'Eligible' : 'Unavailable / ineligible'}</p> : <table><caption>Exact server aggregates · {view.quantity_unit} · up to 16 visible rows around selection; unknown ≠ zero</caption><thead><tr><th>Price lower bound</th>{mode === 'heatmap' ? <><th>Resting bid</th><th>Resting ask</th></> : <><th>Executed sell</th><th>Executed buy</th><th>Unknown side</th></>}</tr></thead><tbody>{(row < 0 ? [] : view.prices.slice(rowStart, Math.min(rowStart + 16, rowViewport.first + rowViewport.count))).map((value, index) => {
+      <label>Exact visible price row <select disabled={mode === 'cvd' || mode === 'ofi'} value={price ?? ''} onChange={event => selectCursor({ time_ns: crosshair?.time_ns ?? column?.time_ns ?? view.start_ns, price: event.target.value })}><option value="" disabled>No visible price row at cursor</option>{priceOptions}</select></label>
+      <label>Exact sampled time <select value={column?.time_ns ?? ''} onChange={event => selectCursor({ time_ns: event.target.value, price: crosshair?.price ?? price ?? null })}><option value="" disabled>No sampled column</option>{timeOptions}</select></label>
+      {detailWidth < 300 ? <p>Exact tables scroll horizontally for full values.</p> : null}
+      {mode === 'cvd' || mode === 'ofi' ? <><p>{metric ? `${metric.name}: ${metric.value ?? 'Unavailable'} ${metric.unit} · ${metric.eligibility.eligible ? 'Eligible' : 'Ineligible'}` : 'No metric observation at cursor.'}</p>{metric ? <details open={metricOpen} onToggle={event => setMetricOpen(event.currentTarget.open)}><summary>Formula, window, quality and exact references</summary>{metricOpen ? <ExactJson value={metric} /> : null}</details> : null}</> : mode === 'candles' ? <p>Open {column?.candle?.open ?? '—'} · high {column?.candle?.high ?? '—'} · low {column?.candle?.low ?? '—'} · close {column?.candle?.close ?? '—'} · executed volume {column?.candle?.volume ?? '—'} {view.quantity_unit} · {column?.candle?.eligible ? 'Eligible' : 'Unavailable / ineligible'}</p> : <div role="region" aria-label="Exact aggregates, scroll horizontally for full values" tabIndex={0} style={{ overflowX: 'auto', maxWidth: '100%' }}><table style={{ minWidth: 300 }}><caption>Exact server aggregates · {view.quantity_unit} · up to 16 visible rows around selection; unknown ≠ zero</caption><thead><tr><th>Price lower bound</th>{mode === 'heatmap' ? <><th>Resting bid</th><th>Resting ask</th></> : <><th>Executed sell</th><th>Executed buy</th><th>Unknown side</th></>}</tr></thead><tbody>{(row < 0 ? [] : view.prices.slice(rowStart, Math.min(rowStart + 16, rowViewport.first + rowViewport.count))).map((value, index) => {
         const amounts = mode === 'profile' ? profileIndex.get(value) : footprintIndex.get(`${column?.time_ns}:${value}`);
         return <tr key={value}><th scope="row">{value}</th>{mode === 'heatmap' ? <><td>{column?.eligible ? column.cells[rowStart + index]?.[0] ?? 'Unknown' : 'Ineligible'}</td><td>{column?.eligible ? column.cells[rowStart + index]?.[1] ?? 'Unknown' : 'Ineligible'}</td></> : <><td>{amounts?.sell_base ?? 'No observation'}</td><td>{amounts?.buy_base ?? 'No observation'}</td><td>{amounts?.unknown_base ?? 'No observation'}</td></>}</tr>;
-      })}</tbody></table>}
-      <table><caption>Executed prints at selected time bucket · newest {Math.min(20, selectedTrades.length)} of {selectedTrades.length} displayed candidates · hollow/dashed = subscription history or unknown size</caption><thead><tr><th>Projected receive clock</th><th>Source monotonic ns</th><th>Original receive (UTC / ns)</th><th>Original receive monotonic ns</th><th>Original exchange event (UTC / ns)</th><th>Price</th><th>Base quantity</th><th>Taker side</th><th>Provenance</th></tr></thead><tbody>{selectedTrades.slice(-20).map(trade => <tr key={trade.id}><td>{formatChartTime(view, trade.time_ns, timeZone, true)}</td><td>{trade.time_ns}</td><td>{timestamp(trade.asof.receive_wall_ns)} · {trade.asof.receive_wall_ns} ns</td><td>{trade.asof.receive_mono_ns}</td><td>{timestamp(trade.asof.exchange_event_wall_ns)} · {trade.asof.exchange_event_wall_ns ?? 'Unavailable'} ns</td><td>{trade.price}</td><td>{trade.base_quantity ?? 'Unknown'}</td><td>{trade.taker_side}</td><td>{trade.segment_id} · {trade.is_subscription_history ? 'Subscription history (excluded from observed flow)' : 'Observed execution'} · ordinal {trade.asof.ingest_ordinal}</td></tr>)}</tbody></table>
+      })}</tbody></table></div>}
+      <div role="region" aria-label="Executed prints, scroll horizontally for full values" tabIndex={0} style={{ overflowX: 'auto', maxWidth: '100%' }}><table style={{ minWidth: 600 }}><caption>Executed prints at selected time bucket · newest {Math.min(20, selectedTrades.length)} of {selectedTrades.length} displayed candidates · hollow/dashed = subscription history or unknown size</caption><thead><tr><th>Projected receive clock</th><th>Source monotonic ns</th><th>Original receive (UTC / ns)</th><th>Original receive monotonic ns</th><th>Original exchange event (UTC / ns)</th><th>Price</th><th>Base quantity</th><th>Taker side</th><th>Provenance</th></tr></thead><tbody>{selectedTrades.slice(-20).map(trade => <tr key={trade.id}><td>{formatChartTime(view, trade.time_ns, timeZone, true)}</td><td>{trade.time_ns}</td><td>{timestamp(trade.asof.receive_wall_ns)} · {trade.asof.receive_wall_ns} ns</td><td>{trade.asof.receive_mono_ns}</td><td>{timestamp(trade.asof.exchange_event_wall_ns)} · {trade.asof.exchange_event_wall_ns ?? 'Unavailable'} ns</td><td>{trade.price}</td><td>{trade.base_quantity ?? 'Unknown'}</td><td>{trade.taker_side}</td><td>{trade.segment_id} · {trade.is_subscription_history ? 'Subscription history (excluded from observed flow)' : 'Observed execution'} · ordinal {trade.asof.ingest_ordinal}</td></tr>)}</tbody></table></div>
       {column?.asof ? <details open={sampleOpen} onToggle={event => setSampleOpen(event.currentTarget.open)}><summary>Sample reference</summary>{sampleOpen ? <ExactJson value={column.asof} /> : null}</details> : null}
       </> : null}
     </details>
@@ -450,12 +534,12 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     </aside>
     </div>
     <div className="m4-chart-quality" role="status">
-      <span className="m4-chart-clock-context" aria-label={`Chart receive-clock date and timezone: ${clockContext}. Asterisk marks a clock step.`} title={`Receive clock · ${clockContext}. * marks a clock step; exact mapping is in Inspector.`}>{clockContext}</span>
+      <span className="m4-chart-clock-context" tabIndex={0} aria-label={`Chart receive-clock date and timezone: ${clockContext}. Asterisk marks a clock step.`} title={`${measurement} · Receive clock · ${clockContext}. * marks a clock step; exact mapping is in Inspector.`}><span className="m4-native-measurement" data-testid="native-measurement" role={view && linkedCursor && visible.current && document.visibilityState === 'visible' ? 'tooltip' : undefined} aria-label={linkedCursor ? undefined : 'Native measurement'} data-view-id={view?.view_id ?? ''} data-drawn-view-id={view?.view_id ?? ''} data-mode={mode} data-time-ns={column?.time_ns ?? ''} data-price={price ?? ''} data-cursor-price={crosshair?.price ?? ''} data-row={row} data-row-first={rowViewport.first} data-row-count={rowViewport.count} data-price-origin={view?.price_min ?? ''} data-sample-receive-mono-ns={column?.asof?.receive_mono_ns ?? ''} data-sample-session-id={column?.asof?.session_id ?? ''} data-sample-ordinal={column?.asof?.ingest_ordinal ?? ''} data-sample-event={column?.asof?.event_index ?? ''}>{compactMeasurement}</span></span>
       <span className="m4-chart-window-quality">
-        {mode === 'footprint' && view ? <span className="m4-footprint-density" data-testid="footprint-density" tabIndex={0} aria-label={`${denseFootprint ? 'Compact cells marked with dashes; exact values in Inspector. ' : ''}SELL left, BUY right, question mark unknown. ${props.footprintOverview ? 'Full native grid' : `Visible native rows ${rowViewport.first + 1}–${rowViewport.first + rowViewport.count} of ${view.rows}`}. Quantities in ${view.quantity_unit}.`} title={`${denseFootprint ? 'Compact cells marked with dashes; exact values in Inspector. ' : ''}SELL left · BUY right · ? unknown. ${props.footprintOverview ? 'Full native grid' : `Visible native rows ${rowViewport.first + 1}–${rowViewport.first + rowViewport.count} of ${view.rows}`}. Quantities in ${view.quantity_unit}.`}>
-          <span>{denseFootprint ? 'Compact cells · ' : ''}{props.footprintOverview ? 'Full native grid' : `Rows ${rowViewport.first + 1}–${rowViewport.first + rowViewport.count}/${view.rows}`} · {view.quantity_unit}</span>
+        {mode === 'footprint' && view ? <span className="m4-footprint-density" data-testid="footprint-density" tabIndex={0} aria-label={`${denseFootprint ? 'Compact cells marked with dashes; exact values in Inspector. ' : ''}SELL left, BUY right, question mark unknown. ${props.footprintOverview ? 'Full native grid' : `Visible native rows ${rowViewport.first + 1}–${rowViewport.first + rowViewport.count} of ${view.rows}`}. Quantities in ${view.quantity_unit}.${(report?.footprintProtectedLabels ?? 0) > 0 ? ' Quote and print strokes masked around quantities; portions with no room remain in exact inspection.' : ''}`} title={`${denseFootprint ? 'Compact cells marked with dashes; exact values in Inspector. ' : ''}SELL left · BUY right · ? unknown. ${props.footprintOverview ? 'Full native grid' : `Visible native rows ${rowViewport.first + 1}–${rowViewport.first + rowViewport.count} of ${view.rows}`}. Quantities in ${view.quantity_unit}.${(report?.footprintProtectedLabels ?? 0) > 0 ? ' Quote and print strokes masked around quantities; portions with no room remain in exact inspection.' : ''}`}>
+          <span>{denseFootprint ? 'Compact cells · ' : ''}{props.footprintOverview ? 'Full native grid' : `Rows ${rowViewport.first + 1}–${rowViewport.first + rowViewport.count}/${view.rows}`} · {view.quantity_unit}{(report?.footprintProtectedLabels ?? 0) > 0 ? ' · overlay strokes masked at labels' : ''}</span>
           {!props.footprintOverview && rowViewport.count < view.rows ? <><button aria-label="Show higher footprint rows" onClick={() => panPrice(4)}>↑</button><button aria-label="Show lower footprint rows" onClick={() => panPrice(-4)}>↓</button></> : null}
-        </span> : <span className="m4-chart-units" title={mode === 'heatmap' || mode === 'profile' ? 'Fixed saturation cap. Incoming data never rescales historical colors.' : 'Chart quantity units'}>{mode === 'heatmap' || mode === 'profile' ? `0–${saturation(contrast)} ` : ''}{mode === 'cvd' || mode === 'ofi' ? metric?.unit ?? 'Unit unavailable' : view?.quantity_unit ?? 'Unit unavailable'}</span>}
+        </span> : <span className="m4-chart-units" tabIndex={0} title={mode === 'heatmap' ? `Observed price overlay: ${overlayStatus}. Fixed saturation cap; incoming data never rescales historical colors.` : mode === 'profile' ? 'Visible query window, not retained-session profile. Profile-only held quantity cap; Fit quantity explicitly refits it.' : 'Native rolling metric; chart bucket does not set its window.'}>{mode === 'heatmap' ? <span className="m4-observed-price-status" role="status" aria-label="Observed price overlay status">Observed price overlay: {overlayStatus} · </span> : null}{mode === 'heatmap' || mode === 'profile' ? `0–${mode === 'profile' ? presented?.profileScale?.kind === 'awaiting' ? 'awaiting quantities' : presented?.profileScale?.ceiling ?? '—' : saturation(contrast)} ` : ''}{mode === 'cvd' || mode === 'ofi' ? `${MODE_LABEL[mode]} · ${metric?.unit ?? 'Unit unavailable'}` : view?.quantity_unit ?? 'Unit unavailable'}{mode === 'profile' && view ? ` · buy / sell / unknown · ${view.start_ns}–${view.end_ns} ns` : ''}</span>}
         {mode === 'heatmap' && report?.compactLiquidity ? <span title="Each display pixel retains the maximum source-cell intensity per side, not summed quantities. Unknown contributors remain hatched. Native price grid and exact Inspector cells are unchanged.">Compressed rows · max intensity</span> : null}
         <span className={`m4-chart-quality-badge${!view || !available || !view.complete_window || reasons.length ? ' m4-chart-warning' : ''}`} tabIndex={0} aria-label={qualityDetails} title={qualityDetails}>{windowQuality}{view?.truncated ? ' · truncated' : ''}{displayCapped ? ' · capped' : ''}</span>
       </span>
