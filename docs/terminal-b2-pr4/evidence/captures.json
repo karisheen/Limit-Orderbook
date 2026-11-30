@@ -1,0 +1,254 @@
+[
+  {
+    "file": "capture-before.png",
+    "sha256": "f7e9214cb6a393af1d5cbf4bab0eddfea5dac974a26fe2c78fccfd97c8704b6c",
+    "bytes": 158811,
+    "pixels": [
+      1440,
+      900
+    ],
+    "css_viewport": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Coinbase BTC-USD D592/1744",
+    "subject": "Qualified main; populated external source active and two controlled managed rows; session band owns transport",
+    "derivation": "full viewport with opaque identifier mask(s)"
+  },
+  {
+    "file": "capture-library.png",
+    "sha256": "4712b38d6f9e3d35aec4f876c1ca121f0490a60bb1144c2ad60a53a954c13c49",
+    "bytes": 175205,
+    "pixels": [
+      1440,
+      900
+    ],
+    "css_viewport": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Coinbase BTC-USD D592/1744",
+    "subject": "Same source, prefix, theme and viewport as qualified main; explicit loading, separate current admission and locally requested delivery",
+    "derivation": "full viewport with opaque identifier mask(s)"
+  },
+  {
+    "file": "narrow-library.png",
+    "sha256": "9b9b09a530e6e29a5c2f7cd801e32202b4f0e77b9752a8df4dfd534b2dd91ad6",
+    "bytes": 76625,
+    "pixels": [
+      390,
+      844
+    ],
+    "css_viewport": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "theme": "Paper",
+    "admission": "Coinbase BTC-USD D592/1744",
+    "subject": "Narrow catalog; synthetic externally registered source and complete/incomplete controlled managed captures",
+    "derivation": "full viewport with opaque identifier mask(s)"
+  },
+  {
+    "file": "verification-refusal.png",
+    "sha256": "e04ce37a583dc1f053e321f74004b6740d55ef54023f0d79ea48159bd83822a3",
+    "bytes": 28535,
+    "pixels": [
+      801,
+      296
+    ],
+    "css_viewport": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Coinbase BTC-USD demo D169/6970; catalog inspection only",
+    "subject": "Native restart verification error on deliberately malformed scope metadata; no fabricated scope or eligible replay source",
+    "derivation": "unscaled crop with opaque identifier mask(s)"
+  },
+  {
+    "file": "initial-window-failure.png",
+    "sha256": "a69e5a8a794c45b90d5897de41800b086d8f64fdd3d9e309fd53ccab11463577",
+    "bytes": 50922,
+    "pixels": [
+      1112,
+      366
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Coinbase BTC-USD D584/1744",
+    "subject": "Adverse initial build: requested start D583 was not retained; actual form and finite extraction began at D573",
+    "derivation": "unscaled crop (unmasked)"
+  },
+  {
+    "file": "frozen-scope.png",
+    "sha256": "7216db93179a8d6c0a127e39b06ddfbc5fc1d6169fc55d5358507acb59144748",
+    "bytes": 38368,
+    "pixels": [
+      802,
+      316
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Coinbase BTC-USD D13/1744; separate ETH managed row inspected",
+    "subject": "Incomplete controlled managed capture: released ownership, required input missing, declared ETH book channel, no linked source",
+    "derivation": "unscaled crop with opaque identifier mask(s)"
+  },
+  {
+    "file": "selected-gap.png",
+    "sha256": "083aecc08b2e198f17e5fec75b1fab8a27ba381f30851991715f56a6f2db9f26",
+    "bytes": 106367,
+    "pixels": [
+      1370,
+      651
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Coinbase BTC-USD D592/1744, historical D584 selected",
+    "subject": "Continuity lost without capture loss; bounded query includes actual subsequent admitted epoch changes, but selection does not move replay",
+    "derivation": "unscaled crop (unmasked)"
+  },
+  {
+    "file": "analytical-handoff.png",
+    "sha256": "5b6d3aa1400ef859ed655b671abca97079a844a90ec26f6a7a742dc4b112539f",
+    "bytes": 241499,
+    "pixels": [
+      1440,
+      1000
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Coinbase BTC-USD D592/1744; selected D584 remains retained",
+    "subject": "Actual Resting renderer, current touch and independent event docket; matching native chart paint and ACK verified, chart publicly frozen for this image",
+    "derivation": "full viewport (byte-identical original)"
+  },
+  {
+    "file": "staged-delivery.png",
+    "sha256": "4571b720bcd53c4d5a4ded9e49d5e4d6f808d674bff056ffeac759b2c2d091a3",
+    "bytes": 50817,
+    "pixels": [
+      537,
+      593
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Coinbase BTC-USD D592/1744, D584 staged",
+    "subject": "Shared transport after an event handoff: preview/input 584, actual admission 592, previous local request annotated separately",
+    "derivation": "unscaled crop (unmasked)"
+  },
+  {
+    "file": "truncated-delivery.png",
+    "sha256": "b79642f5c3047d5e7068d4f6cd25a93ec8a471a5b2d849b83bef658d51706583",
+    "bytes": 95127,
+    "pixels": [
+      1347,
+      600
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Coinbase BTC-USD D592/1744; event budget 1",
+    "subject": "One of three real D592 trades; explicit truncated singleton and partial row, no skip-to-next continuation",
+    "derivation": "unscaled crop (unmasked)"
+  },
+  {
+    "file": "perpetual-recovery.png",
+    "sha256": "a50727a4fa124b25db7baaeb44c8a287c5eeac683ace96862d0ff3e2cf78bbbd",
+    "bytes": 165166,
+    "pixels": [
+      1536,
+      900
+    ],
+    "css_viewport": [
+      1536,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Paper",
+    "admission": "Hyperliquid BTC perpetual D884/1744",
+    "subject": "Epoch changes, replacement book and three recovered trades; USDT price with token-qualified settlement; third trade remains unknown side Final readout shows USDC alongside the token-qualified settlement identity.",
+    "derivation": "full viewport (byte-identical original)"
+  },
+  {
+    "file": "narrow-docket.png",
+    "sha256": "325ddff52c041a8338e35b25fc5224f24b36dba850215e48e945d6abeb9e4383",
+    "bytes": 68085,
+    "pixels": [
+      390,
+      844
+    ],
+    "css_viewport": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "theme": "Paper",
+    "admission": "Coinbase BTC-USD D592/1744",
+    "subject": "Narrow event window, original delivery/ordinal labels and native continuity/capture loss fields; scroll for exact detail",
+    "derivation": "full viewport (byte-identical original)"
+  },
+  {
+    "file": "empty-admission.png",
+    "sha256": "bad13e5674ae17c933a09772d7aca81c9b6bc7c201c12c20cfece6ebbd35ece9",
+    "bytes": 58239,
+    "pixels": [
+      1536,
+      469
+    ],
+    "css_viewport": [
+      1536,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Paper",
+    "admission": "Hyperliquid BTC perpetual D0/1744",
+    "subject": "Empty admitted prefix, unavailable clock/observed book and disabled read; no fabricated event",
+    "derivation": "unscaled crop (unmasked)"
+  },
+  {
+    "file": "exact-envelope.png",
+    "sha256": "5e9652e4564f180516bc7a9efb319fb7e55ce407300200dd025f1493c56ececb",
+    "bytes": 147500,
+    "pixels": [
+      1792,
+      655
+    ],
+    "css_viewport": [
+      1920,
+      1080
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Coinbase BTC-USD D592/1744, event index 2",
+    "subject": "Rendered exact envelope compared as an object to native singleton response before capturing. Scrolled JSON shows the original large trade ID, receive/exchange clocks, unknown side and native event index alongside all three recovery prints.",
+    "derivation": "unscaled crop (unmasked)"
+  }
+]

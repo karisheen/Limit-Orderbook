@@ -102,3 +102,7 @@ If existing evidence cannot support a particular docket action, retain an honest
 ## Evidence limit
 
 This record is grounded in static source, the retained PR 3 contract and the three pinned LOCAL-ONLY references. No application runtime, browser interaction, network request, user-data gathering, test, build, lint, formatter, gate, commit or approval action was performed. Future implementation review must establish explicit-operation boundaries, native fences, readable composition and focus behavior on the actual application; this document reports no such pass.
+
+## Integration decision
+
+Keep native ownership above navigation. The implementation relocates the single transport's DOM on Capture while retaining its state owner. It moves one event docket between the Capture investigation bench and the optional analytical region; it does not allocate another chart/grid slot. Width, open state, row selection, filters and preview are transient. The native market-data bridge exposes a small accepted-admission observation to its existing store, not another polling pipeline or preference field. A bounded set of singleton reads was chosen over a bulk interval precisely because the native bulk result drops per-event delivery. No event index, backend API, durable schema or financial engine was added.
