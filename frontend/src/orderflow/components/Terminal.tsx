@@ -25,7 +25,11 @@ import { DESTINATIONS } from "../../navigation/commands";
 import type { ChartView, PresentationView, ControlRequest, Destination, ShellCommand } from "../../navigation/commands";
 import { PlacedSurface } from "../../integration/PlacedSurface";
 import { PrecisionProvider, PrecisionControls } from "../../integration/AnalyticalPrecision";
+import { EventDocket } from "../../integration/EventDocket";
+import { ResizeHandle } from "../../integration/NativeWidgets";
+import type { ReplaySeekIntent } from "../../integration/replay-position";
 import "../../navigation/workstation.css";
+import "../../navigation/capture-workspace.css";
 
 export default function Terminal() {
   return (
@@ -39,7 +43,7 @@ function SessionTerminal() {
   useMarketData();
 
   const theme = useUIStore((s) => s.theme);
-  const { preferences, updatePreferences, terminal, instrument } = useNativeTerminal();
+  const { preferences, updatePreferences, terminal, instrument, connected, usable } = useNativeTerminal();
   const displayStatus = useSessionStore(state => state.displayStatus);
   const confirmedSinglePrimary = !!instrument
     && terminal.frame?.selection.instrument_id === instrument.instrument_id
@@ -69,6 +73,15 @@ function SessionTerminal() {
   const [chartHost, setChartHost] = useState<HTMLElement | null>(null);
   const [bookHost, setBookHost] = useState<HTMLElement | null>(null);
   const [tapeHost, setTapeHost] = useState<HTMLElement | null>(null);
+  const [docketOpen, setDocketOpen] = useState(false);
+  const [docketWidth, setDocketWidth] = useState(390);
+  const [analyticalDocketHost, setAnalyticalDocketHost] = useState<HTMLElement | null>(null);
+  const [captureDocketHost, setCaptureDocketHost] = useState<HTMLElement | null>(null);
+  const docketInvoker = useRef<HTMLElement | null>(null);
+  const docketSurface = useRef<HTMLDivElement>(null);
+  const focusDocket = useRef(false);
+  const [seekIntent, setSeekIntent] = useState<ReplaySeekIntent | null>(null);
+  const docketActive = docketOpen && (analytical || destination === "capture");
   const selectPresentation = useCallback((view: PresentationView) => {
     const nativeView = view === "resting" || view === "executed" || view === "native-footprint" ? "orderflow" : view;
     setPresentationOverride(view === nativeView ? null : view);
@@ -96,12 +109,64 @@ function SessionTerminal() {
     setSelection({ destination: next, command: null, focus: true });
   }, []);
 
+  const closeDocket = useCallback(() => {
+    focusDocket.current = false;
+    setDocketOpen(false);
+    const visible = (element: HTMLElement | null): element is HTMLElement => !!element?.isConnected
+      && element !== document.body && !element.closest('[hidden], [inert], dialog:not([open])')
+      && !docketSurface.current?.contains(element) && element.getClientRects().length > 0;
+    const invoker = docketInvoker.current;
+    const shell = main.current?.closest(".terminal-shell");
+    const captureTrigger = shell?.querySelector<HTMLElement>("#capture-docket-trigger") ?? null;
+    const directoryTrigger = shell?.querySelector<HTMLElement>('[aria-label="Function directory"]') ?? null;
+    const target = visible(invoker) ? invoker : visible(captureTrigger) ? captureTrigger
+      : visible(directoryTrigger) ? directoryTrigger : main.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest" });
+  }, []);
+  const toggleDocket = useCallback(() => {
+    if (docketOpen) { closeDocket(); return; }
+    docketInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    focusDocket.current = true;
+    setDocketOpen(true);
+  }, [docketOpen, closeDocket]);
+  const inspectLens = useCallback((view: "resting" | "executed") => {
+    if (!chartAvailable) return;
+    setRequest(null);
+    setViewRequest(null);
+    setDocketOpen(true);
+    setSelection({ destination: "microstructure", command: { kind: "view", view }, focus: true });
+  }, [chartAvailable]);
+  const stageSeek = useCallback((delivery: string) => {
+    const frame = terminal.frame;
+    const instrumentId = frame?.selection.instrument_id;
+    if (!frame?.replay || !instrumentId || !connected || !usable || terminal.busy || frame.status === "seeking") return;
+    focusDocket.current = false;
+    setRequest(null);
+    setViewRequest(null);
+    setSeekIntent({ sessionId: frame.session_id, generation: frame.generation, sourceId: frame.source.id, instrumentId, delivery });
+    // The replay owner focuses its input after rehosting. Navigation must not take it back.
+    setSelection({ destination: "capture", command: null, focus: false });
+  }, [terminal.frame, terminal.busy, connected, usable]);
+  useEffect(() => {
+    setSeekIntent(current => current && (!terminal.frame?.replay || !connected || !usable ||
+      current.sessionId !== terminal.frame.session_id || current.generation !== terminal.frame.generation ||
+      current.sourceId !== terminal.frame.source.id || current.instrumentId !== terminal.frame.selection.instrument_id) ? null : current);
+  }, [terminal.frame, connected, usable]);
+
   const onCommand = useCallback((command: ShellCommand) => {
     setRequest(null);
     setViewRequest(null);
     const needsChartStage = command.kind === "view" ||
       command.kind === "control" && (command.control === "presets" || command.control === "layouts");
-    const next = command.kind === "destination" ? command.destination :
+    const needsCapture = command.kind === "control" && (command.control === "recordings" || command.control === "transport" ||
+      command.control === "docket" && !analytical && destination !== "capture");
+    if (command.kind === "control" && command.control === "docket") {
+      docketInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      focusDocket.current = true;
+      setDocketOpen(true);
+    }
+    const next = command.kind === "destination" ? command.destination : needsCapture ? "capture" :
       needsChartStage && !analytical ? "market" : destination;
     setSelection({ destination: next, command, focus: true });
   }, [analytical, destination]);
@@ -120,6 +185,13 @@ function SessionTerminal() {
     setRequest(selection.command?.kind === "control" ? { control: selection.command.control } : null);
     setViewRequest(selection.command?.kind === "view" ? { view: selection.command.view } : null);
   }, [selection]);
+
+  useEffect(() => {
+    if (!docketActive || !focusDocket.current || !(analytical ? analyticalDocketHost : captureDocketHost)) return;
+    focusDocket.current = false;
+    docketSurface.current?.focus({ preventScroll: true });
+    docketSurface.current?.scrollIntoView({ block: "start" });
+  }, [docketActive, analytical, analyticalDocketHost, captureDocketHost, selection]);
 
   useEffect(() => {
     void useUIStore.persist?.rehydrate();
@@ -158,6 +230,7 @@ function SessionTerminal() {
             {destination === "microstructure" && <span className="scope-task-label">Microstructure</span>}
           </div>
           <main ref={main} className="task-stage" aria-label={destinationLabel} tabIndex={-1}>
+            <div className="analytical-docket-layout" hidden={!analytical}>
             <div className="analytic-workspace" hidden={!analytical}>
               <GridWorkspace toolbarHost={layoutHost} request={request} effectiveView={effectiveView} onLayoutApplied={layoutApplied} renderPanel={id => {
                 switch (id) {
@@ -179,13 +252,25 @@ function SessionTerminal() {
                   viewRequest={viewRequest} onViewRequestHandled={acknowledgeViewRequest} />
               </PlacedSurface>
             </div>
+              <aside className="analytical-docket" hidden={!docketActive} style={{ width: docketWidth }} aria-label="Event investigation workspace">
+                <ResizeHandle axis="horizontal" reverse name="Event docket width" value={docketWidth} min={320} max={560} onChange={setDocketWidth} />
+                <div className="analytical-docket-host" ref={setAnalyticalDocketHost} />
+              </aside>
+            </div>
+            <PlacedSurface target={analytical ? analyticalDocketHost : captureDocketHost}>
+              <div ref={docketSurface} className="event-docket-surface" hidden={!docketActive} tabIndex={-1} role="group" aria-label="Event docket controls"
+                onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); closeDocket(); } }}>
+                <EventDocket active={docketActive} onClose={closeDocket} canOpenLens={chartAvailable} onLens={inspectLens} onStageSeek={stageSeek} />
+              </div>
+            </PlacedSurface>
             <div className="task-page-host native-surface" ref={setPageHost} hidden={destination !== "capture" && destination !== "system"} />
             <NativeTools destination={destination} actionHost={inspectorHost} />
           </main>
         </div>
       </div>
       <div className="session-band">
-        <NativeControls destination={destination} navigate={navigate} pageHost={pageHost} request={request} />
+        <NativeControls destination={destination} navigate={navigate} pageHost={pageHost} request={request}
+          captureDocketHost={setCaptureDocketHost} docketOpen={docketOpen} onToggleDocket={toggleDocket} seekIntent={seekIntent} />
       </div>
       <StatusBar />
     </div>

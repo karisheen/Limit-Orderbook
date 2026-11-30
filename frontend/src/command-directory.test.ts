@@ -87,6 +87,23 @@ test('saved layouts, instrument and display results only open their real control
   assert.deepEqual(matchDirectory('layout presets', true)[0].action, { kind: 'control', control: 'presets' });
 });
 
+test('capture discovery only reveals controls and remains available without a chart', () => {
+  for (const [query, control] of [
+    ['Recording library', 'recordings'], ['recording catalog', 'recordings'],
+    ['Delivery transport', 'transport'], ['seek controls', 'transport'],
+    ['Event docket', 'docket'], ['event window', 'docket'],
+    ['Source selection', 'source'], ['data source', 'source'],
+  ] as const) {
+    for (const chartAvailable of [true, false]) {
+      assert.deepEqual(matchDirectory(query, chartAvailable).map(entry => entry.action), [{ kind: 'control', control }]);
+    }
+  }
+  assert.deepEqual(ids('replay'), ['destination-capture']);
+  for (const query of ['load recording', 'seek delivery 583', 'read event window', 'stage delivery', 'start capture', 'stop capture']) {
+    assert.deepEqual(matchDirectory(query, true), [], query);
+  }
+});
+
 test('unknown identities, operational commands and unsafe input never become actions', () => {
   for (const query of [
     'BTC-USD', 'unknown-function', 'play', 'pause', 'step', 'reset', 'seek 100', 'reconnect',

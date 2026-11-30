@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, errorMessage, request } from '../api';
 import type { ManagedRecording, RecordingMutationResponse, RecordingsResponse } from '../workflow-api';
-import { Reasons } from '../WorkflowUI';
 import { useNativeTerminal } from './NativeContext';
 import { ownedSessionRecording, settledRecordingStop } from './nativeWorkspace';
-import { venueLabel } from '../format';
+import { recordingCatalog, recordingLabel, recordingScopeKnown, visibleRecordings } from './recordingCatalog';
+import type { RecordingEntry, RecordingFilter, RecordingSort } from './recordingCatalog';
+import './recording-catalog.css';
 
 export function NativeRecording({ active }: { active: boolean }) {
   const { terminal, connected, fence, selectSource } = useNativeTerminal();
@@ -19,6 +20,10 @@ export function NativeRecording({ active }: { active: boolean }) {
   const listing = useRef<AbortController | null>(null);
   const [revision, setRevision] = useState(0);
   const [listingReady, setListingReady] = useState(false);
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<RecordingFilter>('all');
+  const [sort, setSort] = useState<RecordingSort>('label');
+  const [inspectedKey, setInspectedKey] = useState<string | null>(null);
   useLayoutEffect(() => {
     operation.current?.abort();
     setPending(false);
@@ -73,6 +78,13 @@ export function NativeRecording({ active }: { active: boolean }) {
   const confirmed = active && document.visibilityState === 'visible' && listingReady;
   const ownedRecording = confirmed ? ownedSessionRecording(recordings, frame?.session_id) : undefined;
   const ownedId = ownedRecording?.id;
+  // A retained directory with a failed refresh cannot authorize source loading.
+  const sources = catalog && !terminal.catalogError ? catalog.sources : null;
+  const library = useMemo(() => recordingCatalog(confirmed ? recordings : null, sources, frame?.session_id),
+    [confirmed, recordings, sources, frame?.session_id]);
+  const rows = useMemo(() => visibleRecordings(library.entries, search, filter, sort), [library.entries, search, filter, sort]);
+  const inspected = library.entries.find(entry => entry.key === inspectedKey);
+  const loadBlocked = !confirmed || !connected || terminal.busy || pending || !!ownedId || !!ambiguousStop.current;
   const capture = async (action: 'start' | 'stop') => {
     if (!confirmed || pending || !frame || (action === 'stop' ? !ownedRecording : !!ownedRecording || !!ambiguousStop.current)) return;
     operation.current?.abort();
@@ -104,27 +116,122 @@ export function NativeRecording({ active }: { active: boolean }) {
     } finally { if (!controller.signal.aborted) setPending(false); }
   };
   return <section className="native-recording" aria-label="Recordings" aria-busy={pending}><h2>Recordings</h2><div className="native-control-body">
-    <p className="recording-ownership" role="status">{!confirmed ? 'Recording ownership awaiting confirmation.' : ownedRecording ? `This session owns an active capture: ${ownedRecording.label} · ${ownedRecording.status}` : ambiguousStop.current ? 'Stop outcome awaiting native confirmation.' : 'This session has no active capture.'} {frame?.source.recording ? 'The selected recorded source is playback provenance, not an active recording.' : ''}</p>
-    <p className="caption">Capture requires a connected public live session. Stop is available only for the recording owned by this session. Switching tasks does not change captured keys or stop recording. Ordinary listing pauses outside visible Capture &amp; Replay; uncertain Stop ownership continues settling without automatically retrying the operation. A fresh ownership confirmation permits another explicit Stop.</p>
-    <details className="capture-scope-details"><summary>Capture scope and lifecycle</summary><p className="caption">Durable native capture. Selected instrument records all its current session channels, including any reference/context streams; Session cohort records all current session channels across instruments and aggregate venues. Unavailable channels can make a capture incomplete. Selection changes do not change captured keys. Closing the session finalizes its capture.</p></details>
-    <label>Capture scope<select aria-label="Capture scope" value={ownedRecording?.scope ?? captureScope} disabled={pending || !!ownedId} onChange={event => setCaptureScope(event.target.value as ManagedRecording['scope'])}><option value="instrument">Selected instrument · all channels</option><option value="cohort">Session cohort</option></select></label>
-    <button disabled={!confirmed || !connected || terminal.busy || pending || frame?.source.mode !== 'live' || !!ownedId || !!ambiguousStop.current} onClick={() => void capture('start')}>{captureScope === 'instrument' ? 'Record selected instrument' : 'Record session cohort'}</button>
-    <button disabled={!confirmed || !connected || terminal.busy || pending || !ownedId} onClick={() => void capture('stop')}>Stop recording</button>
-    <button disabled={pending} onClick={() => setRevision(value => value + 1)}>Refresh recordings</button>
-    {frame?.source.mode !== 'live' && <p className="caption">Recording is available for public live data only.</p>}
+    <section className="recording-library" aria-label="Recording library">
+      <div className="recording-library-tools">
+        <label>Search recordings<input type="search" aria-label="Search recordings" placeholder="Label, key, channel or reason" value={search} onChange={event => setSearch(event.target.value)} /></label>
+        <label>Filter<select aria-label="Filter recordings" value={filter} onChange={event => setFilter(event.target.value as RecordingFilter)}><option value="all">All recordings</option><option value="managed">Managed captures</option><option value="registered">Registered sources</option><option value="available">Replay available</option><option value="active">Active captures</option><option value="failed">Incomplete / unavailable</option></select></label>
+        <label>Sort<select aria-label="Sort recordings" value={sort} onChange={event => setSort(event.target.value as RecordingSort)}><option value="label">Label</option><option value="status">Native status</option><option value="streams">Stream count</option></select></label>
+      </div>
+      {!library.directoryKnown && <p className="caption" role="status">Source directory awaiting confirmation. Replay loading is unavailable.{terminal.catalogError && ` ${terminal.catalogError}`}</p>}
+      {confirmed && !ambiguousStop.current && library.managedState === 'empty' && <p className="caption">No managed recordings.</p>}
+      {confirmed && library.directoryKnown && !library.entries.some(entry => entry.kind === 'registered') && <p className="caption">No registered recording sources.</p>}
+      {confirmed && library.entries.length > 0 && rows.length === 0 && <p className="caption" role="status">No recordings match these filters.</p>}
+      {!!rows.length && <p className="caption recording-count">{rows.length} shown · {library.entries.length} discovered{ownedId ? ' · owned capture stays visible' : ''}</p>}
+      <div className="recording-library-list">
+        {rows.map(entry => <section key={entry.key} className="native-recording-row" data-entry-kind={entry.kind} data-warning={recordingFailure(entry) || undefined}>
+          <button className="recording-inspect" aria-label={`Inspect ${recordingLabel(entry)}`} aria-pressed={inspectedKey === entry.key} onClick={() => setInspectedKey(entry.key)}>
+            <strong>{recordingLabel(entry)}</strong>
+            <span className="recording-row-status">{entry.managed && !entry.availability.startsWith(entry.managed.status) ? `${entry.managed.status} · ${entry.availability}` : entry.availability}{entry.owned ? ' · this session owns capture' : entry.managed?.session_id ? ' · another session owns capture' : ''}</span>
+            <span>{entry.managed ? recordingScopeKnown(entry.managed) ? `${entry.managed.scope === 'cohort' ? 'Cohort' : 'Instrument'} capture · ${countLabel(entry.managed.instruments.length, 'instrument')} · ${countLabel(entry.managed.channels.length, 'channel')}` : 'Declared scope and membership unavailable' : `Registered · ${entry.source?.status === 'ready' ? `${countLabel(entry.source.streams, 'stream')} · ${entry.source.synthetic ? 'synthetic' : 'not marked synthetic'}` : 'stream metadata unavailable'}`}</span>
+          </button>
+          <div className="recording-row-action">
+            <button disabled={loadBlocked || !entry.eligible} onClick={() => { if (!loadBlocked && entry.eligible && entry.source) selectSource(entry.source); }}>Replay recording</button>
+          </div>
+        </section>)}
+      </div>
+      <p className="caption recording-load-notice">{ownedId ? 'Stop recording deliberately before loading another source.' : ambiguousStop.current ? 'Loading is disabled until Stop ownership settles.' : 'Inspect for details; Replay recording replaces the native session.'}</p>
+    </section>
+    <section className="recording-operator" aria-label="Capture controls">
+      <p className="recording-ownership" role="status">{!confirmed ? 'Recording ownership awaiting confirmation.' : ownedRecording ? `This session owns an active capture: ${ownedRecording.label} · ${ownedRecording.status}` : ambiguousStop.current ? 'Stop outcome awaiting native confirmation.' : 'This session has no active capture.'}</p>
+      <div className="recording-operator-actions">
+        <label>Capture scope<select aria-label="Capture scope" value={ownedRecording?.scope ?? captureScope} disabled={!confirmed || pending || !!ownedId} onChange={event => setCaptureScope(event.target.value as ManagedRecording['scope'])}><option value="instrument">Selected instrument · all channels</option><option value="cohort">Session cohort</option></select></label>
+        <button disabled={!confirmed || !connected || terminal.busy || pending || frame?.source.mode !== 'live' || !!ownedId || !!ambiguousStop.current} onClick={() => void capture('start')}>{captureScope === 'instrument' ? 'Record selected instrument' : 'Record session cohort'}</button>
+        <button disabled={!confirmed || !connected || terminal.busy || pending || !ownedId} onClick={() => void capture('stop')}>Stop recording</button>
+        <button disabled={pending} onClick={() => setRevision(value => value + 1)}>Refresh recordings</button>
+      </div>
+      {pending && <p role="status">Capture request pending · waiting for native ownership confirmation.</p>}
+      {frame?.source.mode !== 'live' && <p className="caption">Recording is available for public live data only.</p>}
+      {ownedRecording && <div className="recording-owned-scope">
+        <p>Frozen scope: {ownedRecording.scope === 'cohort' ? 'Session cohort' : 'Selected instrument'} · {countLabel(ownedRecording.instruments.length, 'instrument')} · {countLabel(ownedRecording.channels.length, 'channel')}</p>
+        <CapturedKeys recording={ownedRecording} />
+        {!!ownedRecording.reasons.length && <details open><summary>Active capture reasons</summary><NativeReasons reasons={ownedRecording.reasons} /></details>}
+      </div>}
+      <details className="capture-scope-details"><summary>Capture scope and lifecycle</summary>
+        <p>Selected instrument freezes all its current native session channels, including reference/context streams. Session cohort freezes all current session instruments and channels, not a watchlist or all markets. Selection and task changes do not retarget or stop capture. Declared channels do not prove delivery; missing evidence can make a capture incomplete.</p>
+        <p>Only this session can stop its capture, including incomplete/error captures. Closing or replacing a session finalizes its capture. A timed-out Stop continues read-only settlement; it is never automatically retried. Refresh confirms ownership, not a successful mutation. Recorded-source provenance does not indicate an active capture.</p>
+        <p>Native limits: one active capture per session, two active captures total, 64 managed rows, 24 instruments and 48 channels per scope, 128 MiB recorder budget. Native rejection is authoritative; scope is never silently narrowed.</p>
+      </details>
+    </section>
     {error && <p role="alert" className="error">{error}</p>}
     {listingError && listingError !== error && <p role="alert" className="error">{listingError}</p>}
-    {confirmed && !ambiguousStop.current && !recordings.length && <p className="caption">No managed recordings.</p>}
-    {confirmed && recordings.map(item => {
-      const source = catalog?.sources.find(candidate => candidate.id === item.source_id);
-      return <section key={item.id} className="native-recording-row"><strong>{item.label}</strong> <span>{item.status}</span><Reasons reasons={item.reasons} />
-        <p className="caption">Scope: {item.scope === 'cohort' ? 'Session cohort' : 'Selected instrument'} · {item.instruments.length} instruments · {item.channels.length} channels</p>
-        <details><summary>Captured instruments and channels</summary>
-          <p>Instruments: {item.instruments.length ? item.instruments.join(', ') : 'None reported'}</p>
-          {item.channels.length ? <ul>{item.channels.map(channel => <li key={JSON.stringify([channel.venue, channel.instrument_id, channel.stream])}>{venueLabel(channel.venue)} · {channel.instrument_id} · {channel.stream}</li>)}</ul> : <p>No channels reported.</p>}
-        </details>
-        {item.source_id && <button disabled={terminal.busy || source?.status !== 'ready'} onClick={() => { if (source) selectSource(source); }}>Replay recording</button>}
-      </section>;
-    })}
+    {terminal.error && terminal.error !== error && <p role="alert" className="error">Native session: {terminal.error}</p>}
+    {inspected && <RecordingDetails key={inspected.key} entry={inspected} />}
   </div></section>;
+}
+
+function countLabel(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+function recordingFailure(entry: RecordingEntry): boolean {
+  return entry.managed?.status === 'incomplete' || entry.managed?.status === 'error' || entry.source?.status === 'unavailable';
+}
+
+function NativeReasons({ reasons }: { reasons: string[] }) {
+  return reasons.length ? <ul>{reasons.map((reason, index) => <li key={index}><code>{reason}</code></li>)}</ul> : <p>No reasons reported.</p>;
+}
+
+function CapturedKeys({ recording }: { recording: ManagedRecording }) {
+  if (!recordingScopeKnown(recording)) {
+    return <details><summary>Captured instruments and channels</summary>
+      <p>Declared scope and membership unavailable. Empty native fields do not verify zero instruments or channels.</p>
+    </details>;
+  }
+  return <details><summary>Captured instruments and channels</summary>
+    <p>Declared frozen keys, not per-channel health or evidence of continuous coverage.</p>
+    <p>Instruments: {recording.instruments.length ? recording.instruments.join(', ') : 'None reported'}</p>
+    {recording.channels.length ? <ul>{recording.channels.map(channel => <li key={JSON.stringify([channel.venue, channel.instrument_id, channel.stream])}><code>{channel.venue} · {channel.instrument_id} · {channel.stream}</code></li>)}</ul> : <p>No channels reported.</p>}
+  </details>;
+}
+
+function RecordingDetails({ entry }: { entry: RecordingEntry }) {
+  const row = entry.managed;
+  const source = entry.source;
+  const verified = source?.status === 'ready' ? source : undefined;
+  const missingSource = row && !row.source_id
+    ? !row.session_id && (row.status === 'incomplete' || row.status === 'error') ? 'No linked replay source' : 'No replay source reported'
+    : 'Source metadata unavailable';
+  return <section className="recording-detail" aria-label="Recording details" data-warning={recordingFailure(entry) || undefined}>
+    <h3>{recordingLabel(entry)}</h3><p className="recording-row-status">{row && !entry.availability.startsWith(row.status) ? `${row.status} · ${entry.availability}` : entry.availability}</p>
+    <details className="recording-reasons" open={recordingFailure(entry)}><summary>Native capture and source reasons</summary>
+      {row && <><h4>Capture reasons</h4><NativeReasons reasons={row.reasons} /></>}
+      {source && <><h4>Source reasons</h4><NativeReasons reasons={source.reasons} /></>}
+      {!source && <p>{missingSource}.</p>}
+    </details>
+    <dl>
+      <dt>Ownership</dt><dd>{row ? row.session_id ? entry.owned ? 'This session' : 'Another session' : 'Released' : 'No managed capture association'}</dd>
+      <dt>Frozen scope</dt><dd>{row ? recordingScopeKnown(row) ? `${row.scope === 'cohort' ? 'Session cohort' : 'Selected instrument'} · ${countLabel(row.instruments.length, 'instrument')} · ${countLabel(row.channels.length, 'channel')}` : 'Declared scope and membership unavailable' : 'Not reported'}</dd>
+      <dt>Source</dt><dd>{source ? `${source.status} · ${source.mode}${verified ? ` · ${countLabel(verified.streams, 'stream')}` : ''}` : missingSource}</dd>
+    </dl>
+    {row && <CapturedKeys recording={row} />}
+    {source && <details><summary>Source metadata</summary><dl>
+      <dt>Duration</dt><dd>{verified ? verified.duration_ns == null ? 'Not reported' : `${verified.duration_ns} ns` : 'Unavailable'}</dd>
+      <dt>Provenance</dt><dd>{verified ? `recording: ${verified.recording} · synthetic: ${verified.synthetic}` : 'Unavailable'}</dd>
+    </dl><p>Stream count is not instrument count. Not marked synthetic is not proof of actual market activity. Completeness applies to declared evidence, not full-market coverage.</p></details>}
+    <details><summary>Exact recording identity</summary><dl>
+      <dt>Native label</dt><dd>{entry.label}</dd>
+      <dt>Capture ID</dt><dd><code>{row?.id ?? 'Not reported'}</code></dd>
+      <dt>Owner session ID</dt><dd><code>{row ? row.session_id ?? 'null (released)' : 'Not reported'}</code></dd>
+      <dt>Linked source ID</dt><dd><code>{row ? row.source_id ?? 'null (not registered)' : source?.id ?? 'Not reported'}</code></dd>
+      {row && <>
+        <dt>Native capture status</dt><dd><code>{row.status}</code></dd>
+        <dt>Native scope field</dt><dd><code>{row.scope}</code></dd>
+        <dt>Native instruments field</dt><dd><code>{JSON.stringify(row.instruments)}</code></dd>
+        <dt>Native channels field</dt><dd><code>{JSON.stringify(row.channels)}</code></dd>
+        <dt>Native reasons field</dt><dd><code>{JSON.stringify(row.reasons)}</code></dd>
+      </>}
+      <dt>Directory source ID</dt><dd><code>{source?.id ?? missingSource}</code></dd>
+      <dt>Directory label</dt><dd>{source?.label ?? 'Not reported'}</dd>
+    </dl></details>
+  </section>;
 }
