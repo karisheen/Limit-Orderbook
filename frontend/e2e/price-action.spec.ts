@@ -1,32 +1,67 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page, Request } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
 import type { CandleHistory } from '../src/candle-model';
 
 const candleIntervals = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M'];
 
-const sessions = new WeakMap<Page, Promise<Frame>[]>();
+type Creation = { frame: Frame } | { error: unknown };
+const sessions = new WeakMap<Page, Map<Request, Promise<Creation>>>();
+const isCreate = (request: Request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/sessions';
+
+async function createdFrame(request: Request): Promise<Frame> {
+  const response = await request.response();
+  if (response?.status() !== 201) throw new Error(`Session creation: ${response?.status() ?? 'no response'}`);
+  const frame = await response.json() as Frame;
+  expect(frame.session_id).toMatch(/^[0-9a-f]{32}$/);
+  return frame;
+}
+
+async function listedOwners(request: APIRequestContext, owned: ReadonlySet<string>) {
+  const response = await request.get('/api/v1/sessions');
+  expect(response.ok()).toBe(true);
+  const { sessions: active } = await response.json() as { sessions: { id: string }[] };
+  return active.map(session => session.id).filter(id => owned.has(id));
+}
+
 test.beforeEach(async ({ page }) => {
-  const created: Promise<Frame>[] = [];
-  sessions.set(page, created);
-  page.on('response', response => {
-    if (response.url().endsWith('/api/v1/sessions') && response.request().method() === 'POST' && response.ok()) created.push(response.json());
+  const creates = new Map<Request, Promise<Creation>>();
+  sessions.set(page, creates);
+  page.on('request', request => {
+    // Register before headers; handle a rejected body immediately, but report it after releasing known owners.
+    if (isCreate(request)) creates.set(request, createdFrame(request).then(frame => ({ frame }), error => ({ error })));
   });
 });
 test.afterEach(async ({ page, request }) => {
-  const created = await Promise.all(sessions.get(page) ?? []);
-  await page.close();
-  for (const id of new Set(created.map(frame => frame.session_id))) {
-    const response = await request.delete(`/api/v1/sessions/${id}`);
-    expect(response.ok() || response.status() === 404).toBe(true);
+  const creates = sessions.get(page)!;
+  // A Map iterator also visits requests registered while an earlier read is pending.
+  for (const read of creates.values()) await read;
+  const errors: unknown[] = [];
+  try { await page.close(); } catch (error) { errors.push(error); }
+  const owned = new Set<string>();
+  for (const read of creates.values()) { // Includes any starts observed during close.
+    const outcome = await read;
+    if ('error' in outcome) errors.push(outcome.error);
+    else owned.add(outcome.frame.session_id);
   }
+  for (const id of owned) {
+    try {
+      const response = await request.delete(`/api/v1/sessions/${id}`);
+      expect(response.ok() || response.status() === 404).toBe(true);
+    } catch (error) { errors.push(error); }
+  }
+  try { expect(await listedOwners(request, owned)).toEqual([]); } catch (error) { errors.push(error); }
+  if (errors.length) throw new AggregateError(errors, `Price session teardown: ${errors.map(String).join('; ')}`);
 });
 
 const chart = (page: Page) => page.getByTestId('price-chart');
 const interval = (page: Page) => page.getByRole('combobox', { name: 'All candle intervals', exact: true });
-const candleResponse = (page: Page, value: string) => page.waitForResponse(response => response.url().endsWith('/api/v1/candles')
-  && response.request().method() === 'POST' && response.request().postDataJSON().interval === value
-  && response.request().postDataJSON().source === 'session_trades' && response.ok());
+const candleResponse = (page: Page, value: string, previousOwner?: string) => page.waitForResponse(response => {
+  const request = response.request();
+  if (!response.url().endsWith('/api/v1/candles') || request.method() !== 'POST' || !response.ok()) return false;
+  const query = request.postDataJSON();
+  return query.interval === value && query.source === 'session_trades' && query.session_id !== previousOwner;
+});
 
 async function openObservedDemo(page: Page) {
   let latest: Frame | null = null;
@@ -57,7 +92,7 @@ async function openObservedDemo(page: Page) {
   return { source, frame, latest: () => latest ?? frame };
 }
 
-test('hour candles, interval persistence and independent live book during replay', async ({ page }) => {
+test('hour candles, interval persistence and independent live book during replay', async ({ page, request }) => {
   const session = await openObservedDemo(page);
   await expect(interval(page)).toHaveValue('1h');
   const minuteResponse = candleResponse(page, '1m');
@@ -106,10 +141,46 @@ test('hour candles, interval persistence and independent live book during replay
   await expect(interval(page)).toHaveValue('2h');
   await interval(page).selectOption('4h');
   await expect(interval(page)).toHaveValue('4h');
-  await page.reload();
-  await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Price action', exact: true }).click();
-  await expect(chart(page)).toBeVisible();
-  await expect(interval(page)).toHaveValue('4h');
+  // Restored controls can be visible while the new document is still Connecting.
+  // Arm both observations before reload; a late 4h response from the old owner cannot qualify.
+  const [create, restoredHTTP] = await Promise.all([
+    page.waitForRequest(isCreate),
+    candleResponse(page, '4h', session.frame.session_id),
+    (async () => {
+      await page.reload();
+      await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Price action', exact: true }).click();
+      await expect(chart(page)).toBeVisible();
+      await expect(interval(page)).toHaveValue('4h');
+    })(),
+  ]);
+  const creates = sessions.get(page)!;
+  expect(creates.size).toBe(2);
+  const outcome = await creates.get(create)!;
+  if ('error' in outcome) throw outcome.error;
+  const replacement = outcome.frame;
+  expect(replacement.session_id).not.toBe(session.frame.session_id);
+  expect(replacement.source.id).toBe(session.source.id);
+  expect(replacement.selection.instrument_id).toBe(session.frame.selection.instrument_id);
+  expect(replacement.status).toBe('paused');
+  await expect.poll(() => [session.latest().session_id, session.latest().generation])
+    .toEqual([replacement.session_id, replacement.generation]);
+  const restored = await restoredHTTP.json() as CandleHistory;
+  expect(restored).toMatchObject({
+    session_id: replacement.session_id, generation: replacement.generation, instrument_id: replacement.selection.instrument_id,
+    interval: '4h', source: 'session_trades', time_basis: 'receive_utc', source_identity: hour.source_identity,
+    instrument_ids: hour.instrument_ids, scope: hour.scope, status: 'ready',
+  });
+  expect(restoredHTTP.request().postDataJSON()).toMatchObject({
+    session_id: replacement.session_id, generation: replacement.generation, instrument_ids: restored.instrument_ids,
+  });
+  await expect(chart(page)).toHaveAttribute('data-presented-interval', '4h');
+  await expect(chart(page)).toHaveAttribute('data-presented-generation', replacement.generation);
+  const last = restored.candles.at(-1)!;
+  expect(last).toBeDefined();
+  await expect(chart(page).locator('.price-chart__bar-time')).toHaveAttribute('title', `Exact bucket [${last.start_ns}, ${last.end_ns}) ns`);
+  await expect(chart(page).locator('.price-chart__legend dd').nth(3)).toHaveAttribute('title', last.close);
+  const owned = new Set([session.frame.session_id, replacement.session_id]);
+  await expect.poll(() => listedOwners(request, owned)).toEqual([replacement.session_id]);
 });
 
 test('a delayed obsolete interval response cannot replace the newly selected candles', async ({ page }) => {
