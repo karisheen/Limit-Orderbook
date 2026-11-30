@@ -55,16 +55,16 @@ paper or recovery actions. Navigation does not create a session or apply a layou
 See the [B.2 navigation and control migration packet](terminal-b2-pr2/README.md).
 
 The shared session band above the status footer keeps **Source / workspace**,
-**Watchlist**, transport/reconnect, **Source & instrument details** and replay
-controls available in every task. Open an incident disclosure for its reason
-and explicit recovery controls; use **System** for inline **Diagnostics**.
+**Watchlist**, transport/reconnect and **Source & instrument details** available in
+every task. On Capture & Replay the shared replay controls move into the task.
+Open an incident disclosure for its reason and recovery controls; use **System** for inline **Diagnostics**.
 
 | Task | Action and meaning |
 | --- | --- |
 | Observe live | Start with `--network`; select live in **Source / workspace → Data source**. Provider access/readiness still applies. |
 | Practice offline | Omit `--network`. The synthetic demo starts paused; **Play** advances invented fixture data. |
-| Replay a managed capture | **Capture & Replay → Replay recording** on a completed usable row. |
-| Register an existing capture | Start with `serve --capture /absolute/path/to/capture --state-dir data/workstation-state`, then select its catalog source. |
+| Replay a managed capture | Inspect it in **Capture & Replay**, then choose **Replay recording** only on a ready eligible row. Inspecting does not load. |
+| Register an existing capture | Start with `serve --capture /absolute/path/to/capture --state-dir data/workstation-state`. The recording library also lists registered sources; they are not owned managed captures. |
 
 `/?source=live` or `/?source=<catalog ID>` overrides saved source preference.
 An unavailable requested source never silently becomes demo. Explicit **Ticker
@@ -205,11 +205,16 @@ conversion evidence, never replacement executable depth.
    visible; a missing row alone is not proof of success.
 3. **Replay recording** requires a completed usable capture and ready replay
    source. Incomplete/error is not complete history, even after a successful stop.
-4. Use **Play / Pause / Step / Speed / Reset / Delivery → Seek** in the shared
-   session band from any task. Seek is an exact native delivery index.
+4. Use the shared **Play / Pause / Step / Speed / Reset / Delivery → Seek**.
+   It appears in **Delivery transport** on Capture & Replay and in the session band
+   on the other tasks. The timeline previews; **Seek** commits an exact delivery.
    Paused source time stops fills/funding; freezing a chart
    does not. Failed replay reconstruction requires explicit seek/reset, not
    continuing a partially applied observer state.
+5. Open **Event docket**, set the inclusive delivery window and **Read event window**.
+   Inspect exact envelopes or open the related analytical lens without moving replay.
+   To reconstruct a selected event's complete native delivery, explicitly stage it
+   and submit **Seek**. See [historical investigation](TERMINAL.md#investigate-admitted-events).
 
 Managed limits: one active capture/session, two/server, 64 retained entries,
 128 MiB/capture. Capacity rejects rather than silently deleting old captures;

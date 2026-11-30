@@ -29,6 +29,7 @@ function trade(event: number, patch: Partial<NativeMarketTrade> = {}): NativeMar
 }
 function page(trades: NativeMarketTrade[], patch: Partial<NativeMarketData> = {}): NativeMarketData {
   return { version: '1', session_id: 's', generation: '1', cursor: trades.at(-1)?.cursor ?? { delivery: '0', event: -1 },
+    source_identity: 'recording:capture:manifest-hash',
     highwater: '9007199254740993', gap: false, has_more: false, books: [], instruments: [primary], trades, boundaries: [],
     display_frontier_ns: trades.at(-1)?.display_time_ns ?? null,
     retention: { floor: { delivery: '0', event: -1 }, stream_floors: {} },
@@ -225,6 +226,7 @@ test('aborted page drains cannot repopulate reset stores; stalled pages fail vis
     controller.abort(); bridge.reset(null); return page([trade(0)]);
   }, controller.signal);
   assert.equal(store.getState().recentTrades.length, 0);
+  assert.equal(store.getState().nativeAdmission, null);
   bridge.reset({ sessionId: 's', generation: '1', sourceId: 'replay', primary });
   await assert.rejects(drainNativeMarketData(bridge, async () => page([], { has_more: true }), new AbortController().signal), /did not advance/);
 });
@@ -1195,4 +1197,133 @@ test('explicit source mode changes fence cached display studies even with a reus
   assert.equal(store.getState().session, null);
   assert.equal(store.getState().orderBook, null);
   assert.equal(store.getState().displayStatus.lagObservation, 'live');
+});
+
+test('native admission retains exact observed source and highwater without display or polling churn', () => {
+  const { store, bridge } = setup();
+  assert.equal(store.getState().nativeAdmission, null);
+  const observed = page([], { source_identity: 'recording:Exact/Case:%2F:9007199254740993',
+    highwater: '18446744073709551615' });
+  assert.equal(bridge.accept(observed), true);
+  const before = store.getState();
+  assert.deepEqual(before.nativeAdmission, {
+    sessionId: 's', generation: '1', sourceId: 'replay',
+    sourceIdentity: observed.source_identity, clockId: 'clock', clockRevision: 1,
+    highwater: '18446744073709551615',
+  });
+  let publications = 0;
+  const unsubscribe = store.subscribe(() => publications++);
+  bridge.accept({ ...observed, now: { clock_id: 'clock', mono_ns: '999999999', wall_ns: null } });
+  assert.equal(store.getState(), before);
+  assert.equal(publications, 0);
+  bridge.accept({ ...observed, highwater: '18446744073709551616' });
+  unsubscribe();
+  const after = store.getState();
+  assert.equal(publications, 1);
+  assert.equal(after.nativeAdmission?.highwater, '18446744073709551616');
+  assert.equal(after.nativeAdmission?.clockRevision, 1);
+  const { nativeAdmission: previousAdmission, ...previousDisplay } = before;
+  const { nativeAdmission: nextAdmission, ...nextDisplay } = after;
+  assert.notEqual(nextAdmission, previousAdmission);
+  for (const key of Object.keys(previousDisplay) as (keyof typeof previousDisplay)[]) {
+    assert.equal(nextDisplay[key], previousDisplay[key], key);
+  }
+});
+
+test('native admission revisions fence clock and source A to B to A, including unknown clocks', () => {
+  const { store, bridge } = setup();
+  const observed = page([]);
+  for (const [index, clockId] of ['clock', 'other-clock', 'clock', null, 'clock'].entries()) {
+    bridge.accept({ ...observed, now: clockId === null ? null : { ...observed.now!, clock_id: clockId } });
+    assert.equal(store.getState().nativeAdmission?.clockId, clockId);
+    assert.equal(store.getState().nativeAdmission?.clockRevision, index + 1);
+  }
+  for (const [index, sourceIdentity] of ['recording:other:hash', observed.source_identity].entries()) {
+    bridge.accept({ ...observed, source_identity: sourceIdentity });
+    assert.equal(store.getState().nativeAdmission?.sourceIdentity, sourceIdentity);
+    assert.equal(store.getState().nativeAdmission?.clockRevision, index + 6);
+  }
+  const admission = store.getState().nativeAdmission;
+  bridge.accept(observed);
+  assert.equal(store.getState().nativeAdmission, admission);
+});
+
+test('native admission rejects obsolete pages and owner mismatches but follows an admitted rewind', () => {
+  const { store, bridge } = setup();
+  const observed = page([], { cursor: { delivery: '9007199254740993', event: 2 } });
+  bridge.accept(observed);
+  const before = store.getState();
+  for (const patch of [
+    { session_id: 'other-owner' },
+    { generation: '2' },
+    { source_identity: '' },
+    { cursor: { delivery: '9007199254740992', event: 2 } },
+    { cursor: { delivery: '9007199254740993', event: 1 } },
+  ]) {
+    assert.equal(bridge.accept({ ...observed, ...patch, highwater: '9007199254740994',
+      now: { ...observed.now!, clock_id: 'obsolete-clock' } }), false);
+    assert.equal(store.getState(), before);
+  }
+  bridge.accept({ ...observed, gap: true, cursor: { delivery: '1', event: 0 }, highwater: '1' });
+  assert.equal(store.getState().nativeAdmission?.highwater, '1');
+  assert.equal(store.getState().nativeAdmission?.clockRevision, 1);
+});
+
+test('native admission survives display-only rebuilds and clears on every owner fence and store reset', () => {
+  const { store, bridge } = setup();
+  const observed = page([]);
+  bridge.accept(observed);
+  const first = store.getState().nativeAdmission;
+  const scopeRevision = bridge.scopeRevision;
+  store.getState().setTimeframe('1m'); bridge.configure();
+  store.getState().resetTradeStudies();
+  store.getState().resetDepthHistory();
+  bridge.reset({ sessionId: 's', generation: '1', sourceId: 'replay',
+    primary: { ...primary, metadata_version: '2' } });
+  assert.equal(store.getState().nativeAdmission, first);
+  assert.equal(bridge.scopeRevision, scopeRevision);
+  let previousRevision = first!.clockRevision;
+  for (const scope of [
+    { sessionId: 's', generation: '2', sourceId: 'replay', sourceMode: 'replay' as const, primary },
+    { sessionId: 'replacement-owner', generation: '2', sourceId: 'replay', sourceMode: 'replay' as const, primary },
+    { sessionId: 'replacement-owner', generation: '2', sourceId: 'other-source', sourceMode: 'replay' as const, primary },
+    { sessionId: 'replacement-owner', generation: '2', sourceId: 'other-source', sourceMode: 'live' as const, primary },
+    { sessionId: 'replacement-owner', generation: '2', sourceId: 'other-source', sourceMode: 'live' as const,
+      primary: { ...primary, instrument_id: 'native:one:other' } },
+  ]) {
+    bridge.reset(scope);
+    assert.equal(store.getState().nativeAdmission, null);
+    assert.equal(bridge.accept({ ...observed, session_id: 'obsolete-owner' }), false);
+    assert.equal(store.getState().nativeAdmission, null);
+    bridge.accept({ ...observed, session_id: scope.sessionId, generation: scope.generation });
+    const admission = store.getState().nativeAdmission!;
+    assert.equal(admission.sessionId, scope.sessionId);
+    assert.equal(admission.generation, scope.generation);
+    assert.equal(admission.sourceId, scope.sourceId);
+    assert.equal(admission.clockRevision, ++previousRevision);
+  }
+  store.getState().resetMarketData();
+  assert.equal(store.getState().nativeAdmission, null);
+  bridge.reset(null);
+  assert.equal(store.getState().nativeAdmission, null);
+  assert.equal(bridge.accept(observed), false);
+  bridge.reset({ sessionId: 's', generation: '1', sourceId: 'replay', sourceMode: 'replay', primary });
+  assert.equal(store.getState().nativeAdmission, null);
+  bridge.accept(observed);
+  assert.equal(store.getState().nativeAdmission?.clockRevision, previousRevision + 1);
+});
+
+test('native drain cannot lend an obsolete observation to a reused owner scope after A to B to A', async () => {
+  const { store, bridge } = setup();
+  const scope = { sessionId: 's', generation: '1', sourceId: 'replay', sourceMode: 'replay' as const, primary };
+  await drainNativeMarketData(bridge, async () => {
+    bridge.reset({ ...scope, sourceId: 'other-source' });
+    bridge.reset(scope);
+    return page([trade(0)]);
+  }, new AbortController().signal);
+  assert.equal(store.getState().nativeAdmission, null);
+  assert.equal(store.getState().recentTrades.length, 0);
+  assert.deepEqual(bridge.cursor, { delivery: '0', event: -1 });
+  await drainNativeMarketData(bridge, async () => page([]), new AbortController().signal);
+  assert.equal(store.getState().nativeAdmission?.sourceId, 'replay');
 });

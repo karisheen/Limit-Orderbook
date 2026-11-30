@@ -1,0 +1,56 @@
+.native-recording { min-width: 0; }
+.native-recording .recording-operator,
+.native-recording .recording-library { width: 100%; min-width: 0; }
+.native-recording .recording-operator { border-top: 1px solid var(--border); padding-top: 10px; }
+.native-recording .recording-operator > p { margin: 0 0 8px; }
+.native-recording .recording-operator-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.native-recording .recording-operator-actions label { flex: 1 1 180px; }
+.native-recording .recording-operator-actions button { flex: 0 0 auto; }
+.native-recording :is(label, button, input, select) { min-width: 0; max-width: 100%; }
+.native-recording label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-secondary); }
+.native-recording :is(input, select) { width: 100%; box-sizing: border-box; min-height: 32px; }
+.native-recording button { min-height: 32px; white-space: nowrap; overflow-wrap: normal; }
+.native-recording :is(button, input, select, summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.native-recording .recording-owned-scope { border-left: 2px solid var(--border); padding: 0 10px; margin: 10px 0; }
+.native-recording .recording-owned-scope p { margin: 6px 0; }
+.native-recording .capture-scope-details { color: var(--text-secondary); font-size: 11px; }
+.native-recording .capture-scope-details p { line-height: 1.55; }
+.native-recording .recording-library-tools { display: grid; grid-template-columns: minmax(140px, 2fr) minmax(115px, 1fr) minmax(90px, .8fr); gap: 8px; }
+.native-recording .recording-load-notice { line-height: 1.5; margin: 6px 0 10px; }
+.native-recording .recording-count { margin: 6px 0; }
+.native-recording .recording-library-list { max-height: min(320px, 40dvh); overflow: auto; overscroll-behavior: contain; padding: 2px; }
+.native-task-page .native-recording .native-recording-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 4px 0; }
+.native-recording .recording-inspect { display: flex; flex-direction: column; align-items: start; gap: 2px; width: 100%; padding: 4px 6px; text-align: left; border: 1px solid transparent; background: transparent; color: var(--text-primary); white-space: normal; line-height: 1.4; }
+.native-recording .recording-inspect:hover { background: var(--bg-panel); border-color: var(--border); }
+.native-recording .recording-inspect[aria-pressed="true"] { border-color: var(--focus); }
+.native-recording .recording-inspect strong { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.native-recording .recording-inspect span { font-size: 11px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.native-recording [data-warning="true"] .recording-row-status,
+.native-recording .recording-detail[data-warning="true"] .recording-reasons { color: var(--warning); }
+.native-recording .recording-row-action { display: flex; align-items: center; }
+.native-recording .recording-detail { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); min-width: 0; }
+.native-recording .recording-detail h3 { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.native-recording .recording-detail h4 { margin: 6px 0 2px; font-size: 11px; }
+.native-recording .recording-detail p { margin: 4px 0; font-size: 11px; line-height: 1.5; }
+.native-recording .recording-detail dl { display: grid; grid-template-columns: minmax(80px, .35fr) minmax(0, 1fr); gap: 6px 10px; font-size: 11px; }
+.native-recording .recording-detail dt { color: var(--text-secondary); }
+.native-recording .recording-detail dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.native-recording :is(details, li, code) { overflow-wrap: anywhere; }
+.native-recording details { font-size: 11px; margin: 8px 0; }
+.native-recording summary { min-height: 24px; line-height: 1.5; }
+.native-recording ul { padding-left: 18px; }
+.native-recording li { margin: 4px 0; }
+@media (max-width: 700px) {
+  .native-recording .recording-library-tools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .native-recording .recording-library-tools > label:first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 420px) {
+  .native-recording .recording-operator-actions label { flex-basis: 100%; }
+  .native-recording .recording-operator-actions button:first-of-type { flex-basis: 100%; }
+  .native-recording .recording-operator-actions button { flex: 1 0 auto; }
+  .native-recording .recording-library-list { max-height: min(240px, 30dvh); }
+  .native-recording .recording-inspect strong { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+  .native-recording .recording-detail { padding: 8px; }
+  .native-recording .recording-detail dl { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .native-recording .recording-detail dd { margin-bottom: 6px; }
+}

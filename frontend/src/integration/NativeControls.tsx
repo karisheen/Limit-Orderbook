@@ -10,15 +10,20 @@ import { ReplayControls } from './NativeWidgets';
 import { NativeRecording } from './NativeRecording';
 import { useNativeTerminal } from './NativeContext';
 import { metadataNotice, nativeReadinessEvidence, selectableInstrument } from '../instrument-metadata';
+import type { ReplaySeekIntent } from './replay-position';
 
 const instrumentPageSize = 100;
 const abbreviateCaptureLabel = (value: string) => value.replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, id => `${id.slice(0, 8)}…`);
 
-export function NativeControls({ destination, navigate, pageHost, request }: {
+export function NativeControls({ destination, navigate, pageHost, request, captureDocketHost, docketOpen, onToggleDocket, seekIntent }: {
   destination: Destination;
   navigate: (destination: Destination) => void;
   pageHost: HTMLElement | null;
   request: ControlRequest | null;
+  captureDocketHost: (host: HTMLElement | null) => void;
+  docketOpen: boolean;
+  onToggleDocket: () => void;
+  seekIntent: ReplaySeekIntent | null;
 }) {
   const { terminal, preferences: p, updatePreferences: update, instrument: selected, instruments, connected, usable,
     selectInstrument: selectContextInstrument, selectSource: changeSource, workspace } = useNativeTerminal();
@@ -42,6 +47,10 @@ export function NativeControls({ destination, navigate, pageHost, request }: {
   const sourceInspector = useRef<HTMLDetailsElement | null>(null);
   const focusDiagnostics = useRef(false);
   const handledRequest = useRef<ControlRequest | null>(null);
+  const sourceConfiguration = useRef<HTMLDetailsElement | null>(null);
+  const capturePage = useRef<HTMLElement | null>(null);
+  const transportHeading = useRef<HTMLHeadingElement | null>(null);
+  const [captureTransportHost, setCaptureTransportHost] = useState<HTMLElement | null>(null);
   const sourceId = frame?.source.id;
   const choices = useMemo(() => ({
     venues: [...new Set(instruments.map(item => item.venue))].sort(),
@@ -118,6 +127,22 @@ export function NativeControls({ destination, navigate, pageHost, request }: {
     search.current?.focus({ preventScroll: true });
   }, [request, update]);
   useEffect(() => {
+    if (!request || handledRequest.current === request) return;
+    if (request.control === 'source' && sourceConfiguration.current) {
+      sourceConfiguration.current.open = true;
+      sourceConfiguration.current.querySelector<HTMLSelectElement>('[aria-label="Data source"]')?.focus({ preventScroll: true });
+      handledRequest.current = request;
+    } else if (destination === 'capture' && capturePage.current && !capturePage.current.hidden) {
+      const target = request.control === 'recordings'
+        ? capturePage.current.querySelector<HTMLInputElement>('[aria-label="Search recordings"]')
+        : request.control === 'transport' ? transportHeading.current : null;
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'nearest' });
+      handledRequest.current = request;
+    }
+  }, [request, destination, pageHost, captureTransportHost]);
+  useEffect(() => {
     if (destination !== 'system' || !diagnostics.current) return;
     diagnostics.current.open = true;
     if (focusDiagnostics.current) {
@@ -156,7 +181,7 @@ export function NativeControls({ destination, navigate, pageHost, request }: {
   </details>;
   return <><section ref={controls} className="native-controls native-surface" aria-label="Native session controls">
     <div className="native-controls-toolbar">
-      <details className="workspace-configuration"><summary>Source / workspace</summary><div className="workspace-configuration-body">
+      <details ref={sourceConfiguration} className="workspace-configuration"><summary>Source / workspace</summary><div className="workspace-configuration-body">
       <label className="source-control">Source<select aria-label="Data source" title={frame?.source.label} value={frame?.source.id ?? p.source?.id ?? ''} disabled={!catalog} onChange={event => { const source = catalog?.sources.find(item => item.id === event.target.value); if (source?.status === 'ready') changeSource(source); }}>{!frame && <option value="">Choose source…</option>}{catalog?.sources.map(source => <option key={source.id} value={source.id} disabled={source.status !== 'ready'} title={[source.label, ...source.reasons].join('; ')}>{abbreviateCaptureLabel(source.label)} · {source.mode} · {source.status}{source.synthetic ? ' · SYNTHETIC' : ''}{source.reasons.length ? ` · ${source.reasons.join('; ')}` : ''}</option>)}</select></label>
       </div></details>
       <span className="status muted" title="Transport connection only; source readiness and pane freshness are separate.">Transport: {terminal.connection}</span><button onClick={terminal.reconnect} aria-label="Reconnect terminal">Reconnect</button>
@@ -211,18 +236,32 @@ export function NativeControls({ destination, navigate, pageHost, request }: {
     {storageError && incident?.id !== 'storage' && <button className="session-warning warning" title={storageError} onClick={showDiagnostics}>{storageError}</button>}
     {terminal.error && terminal.error !== incident?.message && <span className="session-warning error" title={terminal.error} role="alert">{terminal.error}</span>}
     {frame?.error && frame.error !== incident?.message && <span className="session-warning error" title={frame.error} role="alert">{frame.error}</span>}
-    {frame?.replay ? <ReplayControls frame={frame} busy={terminal.busy || !connected} replay={terminal.replay} /> : <span className="cursor number">{frame?.source.mode === 'live' ? 'Live mode · replay unavailable' : 'Replay state unavailable'}</span>}
+    <ReplayControls frame={frame} busy={terminal.busy || !connected} replay={terminal.replay}
+      captureHost={destination === 'capture' ? captureTransportHost : null}
+      seekIntent={destination === 'capture' && captureTransportHost ? seekIntent : null} />
   </section>
   {pageHost && createPortal(<>
-    <section className="native-task-page native-capture-page native-surface" hidden={destination !== 'capture'} aria-label="Capture & Replay">
-      <header className="native-task-heading"><h1>Capture &amp; Replay</h1><p>Durable native recording and explicit playback of a delivered prefix.</p></header>
-      <div className="capture-session-context">
-        <strong title={sourceTitle}>{frame ? abbreviateCaptureLabel(frame.source.label) : 'Source unavailable'}</strong>
-        <span>{sourceLabel} · {label(frame?.status ?? 'loading')} · Transport: {terminal.connection}</span>
-        <span className="number">{frame?.replay ? `Delivery ${frame.replay.cursor.delivery_index} / ${frame.replay.total_deliveries} · ${frame.replay.speed}×` : frame?.source.mode === 'live' ? 'Live source · replay unavailable' : 'Replay state unavailable'}</span>
-        <p className="caption">{frame?.replay ? 'Play, Pause, Step, Reset, Speed and exact Delivery seek are in the shared Replay controls below. Opening this task does not move the cursor.' : 'The shared Replay controls below are unavailable without a replay source. Select a ready recording to enable playback.'}</p>
+    <section ref={capturePage} className="native-task-page native-capture-page native-surface" hidden={destination !== 'capture'} aria-label="Capture & Replay">
+      <header className="capture-task-heading">
+        <h1>Capture &amp; Replay</h1>
+        <button id="capture-docket-trigger" aria-expanded={docketOpen} aria-controls="capture-docket-host" onClick={onToggleDocket}>Event docket</button>
+      </header>
+      <section className="capture-investigation" aria-label="Event investigation" hidden={!docketOpen}>
+        <div id="capture-docket-host" ref={captureDocketHost} hidden={!docketOpen} />
+      </section>
+      <div className="capture-workspace">
+        <div className="capture-library"><NativeRecording active={destination === 'capture'} /></div>
+        <section className="capture-transport" aria-labelledby="capture-transport-heading">
+          <h2 id="capture-transport-heading" ref={transportHeading} tabIndex={-1}>Delivery transport</h2>
+          <dl className="capture-source-context">
+            <dt>Admitted source</dt><dd title={sourceTitle}>{frame ? abbreviateCaptureLabel(frame.source.label) : 'Unavailable'}</dd>
+            <dt>Source mode</dt><dd>{sourceLabel}</dd>
+            <dt>Terminal state</dt><dd>{label(frame?.status ?? 'loading')} · {terminal.connection}</dd>
+          </dl>
+          <div ref={setCaptureTransportHost} />
+          <button className="capture-source-link" onClick={() => openDetails(sourceConfiguration.current)}>Choose source</button>
+        </section>
       </div>
-      <NativeRecording active={destination === 'capture'} />
     </section>
     <section className="native-task-page native-system-page native-surface" hidden={destination !== 'system'} aria-label="System">
       <header className="native-task-heading"><h1>System</h1><p>Selected-market health, provider availability and transport diagnostics.</p></header>

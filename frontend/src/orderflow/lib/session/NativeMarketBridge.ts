@@ -29,6 +29,8 @@ export interface DisplayScope {
 /** A cursor consumer, never an exchange transport or execution authority. */
 export class NativeMarketBridge {
   cursor: MarketDataCursor = { ...START };
+  scopeRevision = 0;
+  private clockRevision = 0;
   private scope: DisplayScope | null = null;
   private studies: DisplayStudies;
   private retained: NativeMarketTrade[] = [];
@@ -75,6 +77,7 @@ export class NativeMarketBridge {
       return;
     }
     this.scope = scope;
+    this.scopeRevision++;
     this.cursor = { ...START };
     this.retained = [];
     this.displayTimeMs = null;
@@ -132,7 +135,8 @@ export class NativeMarketBridge {
   }
 
   accept(page: NativeMarketData): boolean {
-    if (!this.scope || page.session_id !== this.scope.sessionId || page.generation !== this.scope.generation) return false;
+    if (!this.scope || page.session_id !== this.scope.sessionId || page.generation !== this.scope.generation ||
+        !page.source_identity) return false;
     if (!page.gap && compareCursor(page.cursor, this.cursor) < 0) return false;
     const frontier = page.display_frontier_ns === null ? NaN : displayMilliseconds(page.display_frontier_ns);
     this.displayTimeMs = Number.isFinite(frontier) ? frontier : null;
@@ -232,6 +236,16 @@ export class NativeMarketBridge {
     }
     if (rebuild) this.rebuild();
     else this.publish(fresh);
+    const previous = this.store.getState().nativeAdmission;
+    const clockId = page.now?.clock_id || null;
+    const clockChanged = !previous || previous.sourceIdentity !== page.source_identity || previous.clockId !== clockId;
+    if (clockChanged || previous.highwater !== page.highwater) {
+      if (clockChanged) this.clockRevision++;
+      this.store.setState({ nativeAdmission: {
+        sessionId: this.scope.sessionId, generation: this.scope.generation, sourceId: this.scope.sourceId,
+        sourceIdentity: page.source_identity, clockId, clockRevision: this.clockRevision, highwater: page.highwater,
+      } });
+    }
     return true;
   }
 
@@ -404,10 +418,11 @@ export async function drainNativeMarketData(
   request: (cursor: MarketDataCursor) => Promise<NativeMarketData>,
   signal: AbortSignal,
 ): Promise<void> {
+  const scopeRevision = bridge.scopeRevision;
   while (!signal.aborted) {
     const before = bridge.cursor;
     const page = await request(before);
-    if (signal.aborted || !bridge.accept(page)) return;
+    if (signal.aborted || bridge.scopeRevision !== scopeRevision || !bridge.accept(page)) return;
     if (!page.has_more) return;
     const advancement = compareCursor(bridge.cursor, before);
     if (advancement === 0 || (advancement < 0 && !page.gap)) throw new Error("Native market cursor did not advance");

@@ -59,8 +59,19 @@ export interface DisplayStatus {
   historyTrades: number;
   lagObservation: "live" | "recorded" | "synthetic" | "unknown";
 }
+/** Latest accepted display-bridge observation, not a replay mutation acknowledgement. */
+export interface NativeAdmission {
+  sessionId: string;
+  generation: string;
+  sourceId: string;
+  sourceIdentity: string;
+  clockId: string | null;
+  clockRevision: number;
+  highwater: string;
+}
 export interface MarketDataState {
   displayStatus: DisplayStatus;
+  nativeAdmission: NativeAdmission | null;
   candles: FootprintCandle[];
   currentCandle: FootprintCandle | null;
   volumeProfile: VolumeProfile | null;
@@ -134,6 +145,7 @@ const INITIAL_SETTINGS: TerminalSettings = {
 };
 
 const INITIAL_MARKET: MarketDataState = {
+  nativeAdmission: null,
   displayStatus: {
     reasons: [], primaryInstrumentId: null, instrumentIds: [], retainedTradeInstrumentIds: [], displayTimeMs: null,
     gap: false, unknownSideTrades: 0, historyTrades: 0, lagObservation: "unknown",

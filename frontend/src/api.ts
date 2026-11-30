@@ -68,7 +68,7 @@ export interface NativeMarketBook extends Book {
   eligibility: Eligibility | null;
 }
 export interface NativeMarketData {
-  version: '1'; session_id: string; generation: string;
+  version: '1'; session_id: string; generation: string; source_identity: string;
   cursor: MarketDataCursor; highwater: string; gap: boolean; has_more: boolean;
   retention: NativeMarketRetention;
   books: NativeMarketBook[]; instruments: Instrument[]; trades: NativeMarketTrade[];

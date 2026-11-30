@@ -1,0 +1,29 @@
+# Capture, replay and document lifetimes
+
+A source can be listed, verified, selected, admitted, presented and disposed at different times. No PR 4 operation treats those as synonyms. [Native capability map](ownership.md) · [original failed observations](negative-outcomes.md).
+
+## Two real managed outcomes, offline input
+
+A network-free `ControlledSupervisor` from the existing binding tests fed source-schema snapshots to the native adapter, reducer, binding and recorder. BTC completed with one registered book channel. A separately controlled ETH recorder received the explicit failure `required_input_missing` and finalized incomplete. In both cases a foreign Stop was refused; changing the originating test session's selection and key set did not alter recorder leases. The owner alone stopped the recording. The complete manifest opened under strict verification; the incomplete manifest was inspected only with the native incomplete diagnostic option.
+
+Both resulting managed rows survived actual server restart with the same status, frozen scope, instruments, channel summaries and reasons. Both had released owners. Only the complete row had a replay source. In the same catalog, the verified PR 3 synthetic `--capture` source was **not** in the managed listing and never acquired browser ownership by being inspected. The server's synthetic marker was rendered as metadata, not proof that a test supervisor observed real market activity.
+
+A separate failure-only state directory exercised restart over deliberately damaged **copies**. Native results were `incomplete / capture_interrupted`, `error / capture_verification_failed` with unavailable scope metadata, and an externally registered capture whose source was unavailable because its manifest was incomplete. The final observer inspected all three actual rows, saw native reasons, confirmed every Replay recording button was disabled and measured **one initial create, zero operational writes, unchanged cursor and an empty registry after close**. There was no backend reset between browser-suite cases or fault injection into its default backend.
+
+## A hidden Stop can still own settlement
+
+In a separate disposable application, the existing network-free native test supervisor supplied public-source-schema input. Outbound non-loopback socket connections were prohibited and no venue history was requested. Both browser documents entered Capture on demo before explicitly selecting the controlled registry source. This exercise was **not** a connection to a live venue.
+
+- Document A explicitly started cohort capture. The native response froze six actual channel summaries, including context/reference. A changed its theme and native primary; its generation advanced but its recording retained the same owner, scope, instruments and channel summaries. Document B could not Stop A's capture; B deliberately started its own four-channel selected-instrument recording.
+- The browser test transport withheld the real native Stop response for A after reading its successful complete/released result. A left Capture. Its original generic request deadline remained **30 seconds**. While the controls were hidden, an ordinary read-only recording-list response identified the exact released row. There was **one** Stop POST and no mutation retry; B retained ownership of its different capture.
+- Returning to Capture required fresh ownership confirmation. A could no longer Stop; B could. A closed; native registry reads showed A absent and B still present. Closing B finalized B's recording. The final criterion required both an empty registry **and** B's exact released, complete row, not just a keepalive request or a disappeared registry entry. The preceding failed experiment had directly shown that these two observations can occur separately.
+
+## History, replay and presentation
+
+The default demo's paused creation frame at D169 was not a reset. The new browser fixture registered creates at request start, consumed their decoded bodies, matched the owner's stream/admission, and reported errors while cleaning up only known IDs. The strengthened two-document case observed A absent and B present **before** any test-client DELETE, then checked B's generation, cursor, genuine history and operational-write ledger. PR 30's separate price fixture and its replacement-session readiness/cleanup assertions were not edited.
+
+The new history cases held a genuine successful GET through a rewind and forwarded a genuine stale-generation HTTP failure. An obsolete response could not repopulate the replacement window. A current read error remained an error; recovery required an explicit new read. No registered source, source-selection click, catalog highlight, filter, directory choice, lens change or viewport resize automatically read the recording's entire history.
+
+In the populated walk a selected Coinbase D584 gap remained historical at admitted D592. Staging left admission unchanged. Only explicit Seek advanced the generation and rebuilt D584; the future D592 singleton then returned no events. A separate perpetual walk actually set speed to 4×, stepped, played and paused before testing the two native recovery channels. Chart, DOM and tape held their independent source evidence across the [supplemental analytical handoff](gallery.md). A frozen plot is not a paused source, and neither is a successfully acknowledged replay mutation.
+
+No automatic replay retry or replacement owner was added. The original 15 s deadline for replay/selection remains distinct from recording settlement. The final video's last owner retired without a successful browser DELETE receipt; authoritative registry absence is reported separately from transport acknowledgement. These observations qualify bounded offline cases, not all possible cancellation orderings or live capacity.

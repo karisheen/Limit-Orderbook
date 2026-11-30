@@ -79,7 +79,7 @@ command header:
 | --- | --- |
 | **Market** | Existing chart/grid workspace, recommending **Price action** only when no analytical view was chosen. No workflow dock chrome by default; **Workflow inspector** opens chart-adjacent workflows. |
 | **Microstructure** | Same grid/session, recommending **Resting** only when no analytical view was chosen. Fresh recommendations do not force open the workflow drawer; explicitly opening it selects **Core analytics**. Restored/previously chosen views retain prior drawer behavior, and explicit drawer choice wins independently of Market. |
-| **Capture & Replay** | Inline recording scope, ownership, capture listing and explicit recording/replay-source actions. |
+| **Capture & Replay** | Search managed recordings and registered replay sources, inspect frozen scope, deliberately load an eligible source, navigate exact deliveries, or read a bounded event window. |
 | **Simulation** | Full-page **Paper** by default, with **Costs & proposed risk** and **Journal** tabs. |
 | **Research** | Full-page read-only **Research** reports by default, with **Core analytics**, **Alerts** and **Context** tabs. Alert edits remain explicit; this is not browser research execution. |
 | **System** | Inline **Diagnostics**, selected-market reasons and provider/transport telemetry. |
@@ -97,9 +97,9 @@ footprint focus is transient presentation over existing native chart owners,
 not a new backend scope. See [lens mapping and precedence](terminal-b2-pr3/lenses.md).
 
 The instrument/context strip remains below the header. The shared **session
-band** above the status footer keeps **Source / workspace**, **Watchlist**,
-transport status, **Reconnect terminal**, **Source & instrument details** and
-replay controls available across tasks. Open the incident disclosure for its
+band** above the status footer keeps **Source / workspace**, **Watchlist**, transport
+status, reconnect and source/instrument details reachable across tasks. On Capture &
+Replay, the same replay controls move into the task. Open the incident disclosure for its
 exact reason and explicit recovery actions; **Diagnostics** opens System.
 These access paths do not replace the real operational controls.
 See the [B.2 navigation and control migration packet](terminal-b2-pr2/README.md).
@@ -328,10 +328,11 @@ preferences and native workspace preferences remain browser-origin-local.
    owning session (including disconnect) also finalizes it; server shutdown
    finalizes all active captures. The server owns paths under
    `--state-dir/recordings`; the browser never chooses filesystem paths.
-4. Use **Refresh recordings** to inspect status/reasons. **Replay recording**
-   is available for a completed usable capture once its replay source is ready.
-   It selects that source in the same terminal; no server restart or second
-   application is required. Recording ownership is not transferred.
+4. Use **Search recordings**, **Filter** and **Sort** in the recording library.
+   Inspecting a row reveals metadata; it never selects that source. **Replay recording**
+   explicitly replaces the document's native owner with the selected ready source.
+   An externally registered `serve --capture` source need not have a managed row,
+   frozen-scope summary or owner. A synthetic recording is still synthetic.
 
 Only the active owning session can stop its capture; another tab cannot adopt
 it. Bounds are one active capture per session, two per server, 64 retained
@@ -355,9 +356,11 @@ them. See [managed recording API](API.md#managed-recordings) and operator
 
 ### Replay
 
-The shared session band's **Play**, **Pause**, **Step**, **Reset**, **Speed** and
-**Delivery → Seek** operate the actual native replay engine in every task.
-Seek uses an exact delivery index, not browser
+The shared **Play**, **Pause**, **Step**, **Reset**, **Speed** and **Delivery → Seek**
+operate the native replay engine. On Capture & Replay, **Delivery transport** shows
+the same controls with a visual delivery preview. Dragging or using the arrow keys
+stages a target; only **Seek** submits it. The native admission readout is not a
+prediction from the slider. Seek uses an exact delivery index, not browser
 wall time. Seeking disables obsolete action surfaces; reset/rewind/source or
 generation changes invalidate old evidence. Two tabs do not share a mutable
 cursor. Replay controls are unavailable in live mode.
@@ -371,6 +374,23 @@ An observer failure during replay step, seek or instrument selection fences the
 partial operation: it is not publishable healthy state and cannot continue with
 Play/Step. Use an explicit **Reset** or **Delivery → Seek** to rebuild a complete
 prefix. This is fail-closed recovery, not rollback or automatic retry.
+
+### Investigate admitted events
+
+Open **Event docket** in Capture & Replay, or find it in **Function directory**
+on Market/Microstructure. Choose an inclusive window of up to 16 admitted deliveries
+on the current primary, then **Read event window**. History reads are explicit,
+not a recording-wide index. Each singleton request supplies its row's exact
+delivery; native ingest ordinal, event index, receive wall/monotonic clocks and
+optional exchange time retain their separate meanings. Filter the returned sample,
+select a row and expand **Exact event envelope**. A truncated delivery has no safe
+event-offset continuation; no suffix is silently treated as empty.
+
+Opening an analytical lens does not select a historical chart pixel or rewind the
+current book. **Stage delivery for seek** copies a proved delivery into the shared
+transport; **Seek** is a separate reconstruction. A recorded continuity gap can
+coexist with a complete capture; subsequent source changes and snapshots do not
+backfill missing observations. See the [PR 4 history contract](terminal-b2-pr4/history.md).
 
 ## Integrated native charts
 

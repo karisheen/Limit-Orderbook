@@ -1,0 +1,81 @@
+.terminal-shell .replay-controls.replay-transport-expanded {
+  align-content: start;
+  align-items: center;
+  gap: 12px 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+}
+.replay-transport-actions,
+.replay-transport-admission { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.replay-transport-admission { order: 1; margin-left: auto; color: var(--text-secondary); }
+.replay-transport-admission .cursor { margin: 0; }
+.terminal-shell .replay-transport-expanded > :is(.replay-transport-admission, .replay-transport-actions, .replay-transport-evidence, .replay-transport-preview, .replay-transport-intent, .replay-transport-consequence, .replay-transport-details, .replay-transport-validation) {
+  flex: 0 0 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.terminal-shell .replay-transport-expanded .replay-transport-admission {
+  order: 0;
+  justify-content: space-between;
+  margin: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.terminal-shell .replay-transport-expanded .cursor { font-size: 14px; white-space: normal; overflow-wrap: anywhere; color: var(--text-primary); }
+.terminal-shell .replay-transport-expanded form { flex: 1 1 240px; min-width: 0; }
+.terminal-shell .replay-transport-expanded form label { flex: 1 1 160px; min-width: 0; }
+.terminal-shell .replay-transport-expanded input:not([type="range"]) {
+  flex: 1;
+  width: 22ch;
+  min-width: 0;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.replay-transport-evidence { margin: 0; }
+.replay-transport-evidence dt,
+.replay-transport-bounds { color: var(--text-secondary); font-size: 11px; }
+.replay-transport-evidence dd { margin: 5px 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.replay-transport-preview { padding: 12px 0; border-block: 1px solid var(--border); }
+.terminal-shell .replay-transport-preview > label { display: flex; flex-direction: column; align-items: stretch; gap: 8px; width: 100%; }
+.terminal-shell .replay-controls .replay-transport-preview input[type="range"] {
+  appearance: none;
+  display: block;
+  flex: none;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  min-height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--text-secondary);
+  cursor: pointer;
+}
+.replay-transport-preview input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--control-edge); }
+.replay-transport-preview input[type="range"]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 2px solid var(--bg-panel); border-radius: 50%; background: var(--text-primary); }
+.replay-transport-preview input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--control-edge); }
+.replay-transport-preview input[type="range"]::-moz-range-thumb { width: 10px; height: 10px; border: 2px solid var(--bg-panel); border-radius: 50%; background: var(--text-primary); }
+.replay-transport-preview input[type="range"]:disabled { opacity: .45; cursor: not-allowed; }
+.replay-transport-bounds { display: flex; justify-content: space-between; gap: 12px; }
+.replay-transport-bounds > span { min-width: 0; overflow-wrap: anywhere; }
+.replay-transport-bounds > span:last-child { text-align: right; }
+.replay-transport-preview p { margin: 8px 0 0; }
+.replay-transport-intent,
+.replay-transport-consequence,
+.replay-transport-validation { margin: 0; }
+.replay-transport-intent,
+.replay-transport-consequence,
+.replay-transport-details { color: var(--text-secondary); font-size: 11px; }
+.replay-transport-intent strong { font-weight: 600; letter-spacing: .04em; }
+.replay-transport-validation { flex-basis: 100%; color: var(--warn); }
+.replay-transport-expanded :is(p, .number) { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+.replay-transport-details > summary { cursor: pointer; }
+.replay-transport-details .replay-transport-evidence { display: grid; gap: 10px; margin-top: 12px; }
+@media (max-width: 480px) {
+  .terminal-shell .replay-controls.replay-transport-expanded { gap: 10px 6px; }
+  .terminal-shell .replay-transport-expanded form { flex-basis: 100%; }
+}

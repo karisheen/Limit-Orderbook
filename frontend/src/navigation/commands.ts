@@ -11,7 +11,7 @@ export const DESTINATIONS: readonly { id: Destination; label: string; short: str
 ];
 export type ChartView = 'footprint' | 'price' | 'orderflow' | 'book';
 export type PresentationView = ChartView | 'resting' | 'executed' | 'native-footprint';
-export type ControlRequest = { control: 'instrument' | 'presets' | 'layouts' | 'display' };
+export type ControlRequest = { control: 'instrument' | 'presets' | 'layouts' | 'display' | 'recordings' | 'transport' | 'docket' | 'source' };
 export type ShellCommand =
   | { kind: 'destination'; destination: Destination }
   | { kind: 'view'; view: PresentationView }
@@ -57,6 +57,10 @@ const DIRECTORY: readonly DirectoryEntry[] = [
   { id: 'control-layouts', label: 'Saved layouts', category: 'Control', description: 'Open named layout controls; choose an explicit operation there', aliases: ['named layouts', 'save layout', 'load layout', 'rename layout', 'delete layout'], action: { kind: 'control', control: 'layouts' } },
   { id: 'control-instrument', label: 'Instrument search', category: 'Control', description: 'Open the watchlist; select an exact instrument there', aliases: ['watchlist', 'symbol', 'ticker', 'venue', 'market search'], action: { kind: 'control', control: 'instrument' } },
   { id: 'control-display', label: 'Display settings', category: 'Control', description: 'Open display controls for Theme and Chart layers', aliases: ['theme', 'appearance', 'chart layers', 'colors', 'colours'], action: { kind: 'control', control: 'display' } },
+  { id: 'control-recordings', label: 'Recording library', category: 'Control', description: 'Open the library search; inspect or load a recording explicitly there', aliases: ['library', 'recording catalog'], action: { kind: 'control', control: 'recordings' } },
+  { id: 'control-transport', label: 'Delivery transport', category: 'Control', description: 'Reveal the shared transport; delivery changes require its explicit controls', aliases: ['delivery controls', 'seek controls'], action: { kind: 'control', control: 'transport' } },
+  { id: 'control-docket', label: 'Event docket', category: 'Control', description: 'Open bounded event investigation; reading, staging a seek and opening a lens are separate actions', aliases: ['event window', 'docket'], action: { kind: 'control', control: 'docket' } },
+  { id: 'control-source', label: 'Source selection', category: 'Control', description: 'Focus the source selector; choose a ready source explicitly there', aliases: ['data source'], action: { kind: 'control', control: 'source' } },
   { id: 'help', label: 'Keyboard shortcuts and help', category: 'Help', description: 'Read directory navigation and safe-control guidance', aliases: ['help', 'shortcuts', 'keyboard', 'keys'], action: { kind: 'help' } },
 ];
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { Analytics, CostInput, Costs, Frame, Instrument, Metric, Pair, ReplayAction } from '../api';
 import { errorMessage } from '../api';
 import { exact, formatDisplayDecimal, label, timestamp, venueLabel } from '../format';
@@ -8,6 +9,9 @@ import type { ChartCursor } from '../MarketCharts';
 import { Freshness } from '../Freshness';
 import type { WorkspacePreferences } from '../workspace';
 import { Details, Empty, Panel, Reasons, Value } from '../WorkflowUI';
+import { ownedSeekIntent, previewDelivery, previewKeyDelivery, previewMaximum, previewPosition, replayOwnerKey, replayScopeKey, replaySpeeds, seekTargetError } from './replay-position';
+import type { ReplaySeekIntent } from './replay-position';
+import './replay-transport.css';
 
 const emptyTape: Readonly<Analytics['tape']> = [];
 
@@ -248,18 +252,112 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
   </Panel>;
 }
 
-export function ReplayControls({ frame, busy, replay }: { frame: Frame | null; busy: boolean; replay: (action: ReplayAction, payload?: Record<string, unknown>) => Promise<void> }) {
-  const [seek, setSeek] = useState('0');
-  const disabled = !frame?.replay || busy || frame.status === 'seeking';
-  return <div className="replay-controls" aria-label="Replay controls"><span className="section-label">REPLAY</span>
-    <button data-testid="replay-play" disabled={disabled || frame?.status === 'playing'} onClick={() => void replay('play')}>Play</button>
-    <button data-testid="replay-pause" disabled={disabled || frame?.status !== 'playing'} onClick={() => void replay('pause')}>Pause</button>
-    <button data-testid="replay-step" disabled={disabled} onClick={() => void replay('step', { count: 1 })}>Step</button>
-    <button data-testid="replay-reset" disabled={disabled} onClick={() => void replay('reset')}>Reset</button>
-    <label>Speed <select aria-label="Replay speed" disabled={disabled} value={frame?.replay?.speed ?? '1'} onChange={event => { void replay('speed', { speed: event.target.value }); }}>{['0.25', '0.5', '1', '2', '4', '8'].map(value => <option key={value} value={value}>{value}×</option>)}</select></label>
-    <form onSubmit={event => { event.preventDefault(); void replay('seek', { delivery_index: seek }); }}><label>Delivery <input aria-label="Seek delivery" value={seek} onChange={event => setSeek(event.target.value)} inputMode="numeric" pattern="[0-9]+" maxLength={20} required disabled={disabled} /></label><button disabled={disabled}>Seek</button></form>
-    <span className="cursor number">{frame?.replay ? `${frame.replay.cursor.delivery_index} / ${frame.replay.total_deliveries} · ${frame.replay.speed}×` : frame?.source.mode === 'live' ? 'Live mode · replay unavailable' : 'Replay state unavailable'}</span>
+export function ReplayControls({ frame, busy, replay, captureHost, seekIntent }: {
+  frame: Frame | null;
+  busy: boolean;
+  replay: (action: ReplayAction, payload?: Record<string, unknown>) => Promise<void>;
+  captureHost?: HTMLElement | null;
+  seekIntent?: ReplaySeekIntent | null;
+}) {
+  const native = frame?.replay;
+  const available = !!native && (frame?.status === 'paused' || frame?.status === 'playing' || frame?.status === 'ended');
+  const ownership = frame ? { sessionId: frame.session_id, generation: frame.generation, sourceId: frame.source.id, instrumentId: frame.selection.instrument_id } : null;
+  const owner = ownership ? replayOwnerKey(ownership) : null;
+  const scope = available && ownership ? replayScopeKey(ownership) : null;
+  const [draft, setDraft] = useState<{ scope: string; delivery: string } | null>(null);
+  const [lastRequest, setLastRequest] = useState<{ owner: string; generation: string; delivery: string; action: 'seek' | 'reset' } | null>(null);
+  const seekInput = useRef<HTMLInputElement | null>(null);
+  const handledIntent = useRef<ReplaySeekIntent | null>(null);
+  const edited = draft !== null && draft.scope === scope;
+  const seek = edited ? draft.delivery : native?.cursor.delivery_index ?? '';
+  const requested = lastRequest?.owner === owner ? lastRequest : null;
+  const disabled = !available || busy;
+  const seekError = native ? seekTargetError(native.total_deliveries, seek) : 'Native delivery bounds unavailable.';
+  useLayoutEffect(() => {
+    setDraft(previous => previous?.scope === scope ? previous : null);
+  }, [scope]);
+  useLayoutEffect(() => {
+    setLastRequest(previous => previous?.owner === owner ? previous : null);
+  }, [owner]);
+  useLayoutEffect(() => {
+    if (!seekIntent || handledIntent.current === seekIntent) return;
+    const target = ownedSeekIntent(scope, seekIntent);
+    if (target === null) {
+      handledIntent.current = seekIntent;
+      return;
+    }
+    // Capture's portal can mount after navigation. Do not consume the intent or
+    // focus the old band input before its final host exists.
+    if (busy || !captureHost || scope === null) return;
+    handledIntent.current = seekIntent;
+    setDraft({ scope, delivery: target });
+    seekInput.current?.focus();
+  }, [seekIntent, scope, busy, captureHost]);
+  const stage = (delivery: string) => {
+    if (!disabled && scope !== null) setDraft({ scope, delivery });
+  };
+  const requestPosition = (action: 'seek' | 'reset') => {
+    if (disabled || scope === null || owner === null || !frame || action === 'seek' && seekError !== null) return;
+    const target = action === 'reset' ? '0' : seek;
+    setLastRequest({ owner, generation: frame.generation, delivery: target, action });
+    // Neither Promise<void> settlement nor a matching cursor proves HTTP acknowledgement.
+    void replay(action, action === 'seek' ? { delivery_index: target } : undefined);
+  };
+  const position = native ? previewPosition(native.total_deliveries, seek) : null;
+  const observation = available && !busy && frame?.book && frame.book.instrument_id === frame.selection.instrument_id ? frame.book.asof : null;
+  const speed = native?.speed;
+  const controls = <div className={`replay-controls${captureHost ? ' replay-transport-expanded' : ''}`} aria-label="Replay controls">
+    {!captureHost && <span className="section-label">REPLAY</span>}
+    {available ? <>
+      <div className="replay-transport-admission"><span>Admitted</span><span className="cursor number">{`${native.cursor.delivery_index} / ${native.total_deliveries} · ${native.speed}×`}</span></div>
+      <div className="replay-transport-actions">
+        <button data-testid="replay-play" disabled={disabled || frame?.status === 'playing'} onClick={() => void replay('play')}>Play</button>
+        <button data-testid="replay-pause" disabled={disabled || frame?.status !== 'playing'} onClick={() => void replay('pause')}>Pause</button>
+        <button data-testid="replay-step" disabled={disabled} onClick={() => void replay('step', { count: 1 })}>Step</button>
+        <button data-testid="replay-reset" disabled={disabled} onClick={() => requestPosition('reset')}>Reset</button>
+        <label>Speed <select aria-label="Replay speed" disabled={disabled} value={speed ?? ''} onChange={event => { void replay('speed', { speed: event.target.value }); }}>
+          {speed !== undefined && !replaySpeeds.some(value => value === speed) && <option value={speed}>{speed}×</option>}
+          {replaySpeeds.map(value => <option key={value} value={value}>{value}×</option>)}
+        </select></label>
+      </div>
+      <form noValidate onSubmit={event => { event.preventDefault(); requestPosition('seek'); }}>
+        <label>Delivery <input ref={seekInput} aria-label="Seek delivery" aria-invalid={seekError !== null} aria-describedby={seekError ? 'replay-seek-error' : undefined} value={seek} onChange={event => stage(event.target.value)} inputMode="numeric" required disabled={disabled} /></label>
+        <button disabled={disabled || seekError !== null}>Seek</button>
+      </form>
+      {seekError && <p id="replay-seek-error" className="replay-transport-validation" role="status">{seekError}</p>}
+      {captureHost && <div className="replay-transport-preview">
+        <label>Preview delivery<input type="range" aria-label="Preview delivery" min="0" max={previewMaximum(native.total_deliveries)} step="1" value={position ?? previewPosition(native.total_deliveries, native.cursor.delivery_index) ?? 0}
+          aria-valuetext={position === null ? 'Preview unavailable · enter a delivery within the source bounds' : `Delivery ${seek} of ${native.total_deliveries}`}
+          disabled={disabled || previewMaximum(native.total_deliveries) === 0}
+          onChange={event => { const target = previewDelivery(native.total_deliveries, event.target.value); if (target !== null) stage(target); }}
+          onKeyDown={event => {
+            const target = previewKeyDelivery(native.total_deliveries, position === null ? native.cursor.delivery_index : seek, event.key);
+            if (target !== null) { event.preventDefault(); stage(target); }
+          }} /></label>
+        <div className="replay-transport-bounds"><span>0 · empty prefix</span><span>{native.total_deliveries} · full source</span></div>
+        <p>{edited ? 'Draft' : 'Following admission'} · <span className="number">{seek || 'Empty'}</span> · Seek to apply</p>
+      </div>}
+    </> : <span className="cursor">{frame?.source.mode === 'live' ? 'Live mode · replay unavailable' : 'Replay state unavailable'}</span>}
+    {captureHost && <>
+      {requested && <p className="replay-transport-intent"><strong>LOCAL INTENT</strong> · {requested.action === 'reset' ? 'Reset' : 'Seek'} delivery <span className="number">{requested.delivery}</span> · originating generation <span className="number">{requested.generation}</span><br />Not acknowledgement; compare admitted state before retrying.</p>}
+      {available && <p className="replay-transport-consequence">Seek / Reset pause and rebuild in a new generation. Pane freeze only holds the display.</p>}
+      <dl className="replay-transport-evidence">
+        <div><dt>Selected book observation clock</dt><dd>{observation?.clock_id || 'Unavailable'}</dd></div>
+      </dl>
+      <details className="replay-transport-details">
+        <summary>Timing and seek semantics</summary>
+        <dl className="replay-transport-evidence">
+          <div><dt>Observation receive monotonic ns</dt><dd>{observation?.clock_id ? observation.receive_mono_ns : 'Unavailable'}</dd></div>
+          <div><dt>Observation receive wall ns</dt><dd>{observation?.clock_id ? observation.receive_wall_ns : 'Unavailable'}</dd></div>
+        </dl>
+        <p>Preview stages a local draft only. Play, Pause and Speed control source playback, separately from pane freeze. Seek and Reset reconstruct the delivered prefix.</p>
+        <p>The replay owner has a 15-second deadline. A timeout may follow a server commit; no automatic retry or session replacement occurs. Local intent retains its originating generation and never proves HTTP acknowledgement, even if the cursor matches.</p>
+        <p>Observation clocks belong to the selected book, not a replay cursor timestamp or elapsed timer.</p>
+      </details>
+      {frame?.error && <p role="alert">{frame.error}</p>}
+    </>}
   </div>;
+  return captureHost ? createPortal(controls, captureHost) : controls;
 }
 
 function PairTable({ pairs, instruments }: { pairs: Pair[]; instruments: Instrument[] }) {

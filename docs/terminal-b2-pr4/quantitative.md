@@ -1,0 +1,30 @@
+# Exact event and continuity validation
+
+**Population:** the retained, complete schema-2 `pr3-native-population-v1`, not a new generation, managed recording or live dataset. Native `inspect` verified the existing capture. Its manifest SHA-256 was `daf20332613f44d7323e213dbbb7c4ec7ff239bb31e962c78bddf77a5a6c9398`. `serve --capture` assigned the actual directory ID; the checker required the unique ready, synthetic, recorded descriptor and verified its immutable source identity through `/market-data`. The separate sparse comparison used Coinbase BTC-USD on `synthetic-demo-v3-180s`, D3485/6970. Neither source represents real exchange activity.
+
+## What was compared
+
+[The bounded history checker](../../tools/pr4_validate_history.py) ran **204 native history requests over 20 admissions**, including repeated earlier and empty prefixes. It compared the response's ordered envelopes and full field sets, types, clocks, nullable fields, decimal strings, generation, authoritative cursor and truncation against verified `RecordingReader` deliveries selected by primary instrument. **1,968,185 checks; zero discrepancies.** This count includes nested field/type comparisons and PR 3 contextual book/trade checks; these are correlated checks, not independent experiments. Fifty-four responses were truncated and 76 returned no envelopes. Empty admitted windows, clamped future requests and truncation are not interchangeable. Both checker-owned sessions returned `closed: true` on disposal.
+
+- The expected history mapping independently walks batches and declared payload fields. It does not call the server's `dto`, reorder by exchange time or estimate delivery from receive ordinal. It compares canonical HTTP decimals; storage retains original lexical spellings such as `59961.00`, whereas the HTTP price is `59961`.
+- `RecordingReader` verification and storage decoding are **shared**. The associated native financial-context checks **reuse** the PR 3 oracle/client. Separately rerunning [that oracle](../../tools/pr3_validate_population.py) on this input produced 155,853 checks over 20 admissions, zero discrepancies; it additionally inspected raw frame fields. Neither comparison is an independent implementation of venue normalization, an end-to-end all-prefix proof, or a screenshot test.
+- Input: 24 virtual minutes, 1,730 raw frames, 1,744 deliveries, 2,896 normalized events and 110 checkpoints. The normalized population contained 576 book updates, 1,728 trades, 289 reference prices, 289 asset contexts, ten controls and four gaps. 592 envelopes had no exchange timestamp; the other 2,304 had exchange and receive-wall timestamps that differed. No trade in this fixture crosses a one-minute boundary solely by substituting the other clock. This fixture has delivery equal to ingest ordinal by construction; the unequal-coordinate regression is a separate synthetic model case.
+
+## Recovery is not retroactive
+
+| Primary and cut | Native book eligible | Retained eligible prints / observed 1m candles | Event significance |
+|---|---|---|---|
+| Coinbase D582 → D583 | yes → no | 288/9 → 288/9 | Book-stream Gap; independent trades remain. |
+| Coinbase D584 | no | 0/0 | Trade-stream Gap retires pre-gap trades. |
+| Coinbase D589 / D590 | D590: yes | D590: 0/0 | Book source change, then new snapshot. No recovered trade yet. |
+| Coinbase D591 / D592 | D592: yes | D592: 3/1 | Trade epoch change, then three native prints. |
+| Hyperliquid D874 → D875 | yes → no | 432/13 → 432/13 | Perpetual book gap does not erase the independent trade stream. |
+| Hyperliquid D876 | no | 0/0 | Trade gap; no missing quantity or exchange range is supplied. |
+| Hyperliquid D881 / D882 | D882: yes | D882: 0/0 | New book epoch, then replacement snapshot; not proof of continuous depth. |
+| Hyperliquid D883 / D884 | D884: yes | D884: 3/1 | New trade epoch, then three recovered prints. |
+
+All four gap envelopes explicitly state `continuity_lost: true`, `capture_lost: false`, `reason_code: pr3_synthetic_network_gap`, null missing-ordinal endpoints and their affected stream. They are local supervisor evidence, not dropped capture bytes. The recording retained the gaps; recovery did not fill them. At D1672 the native populations were 540 prints/16 candles for Coinbase and 396/12 for Hyperliquid. Following full D1744, rewinding to D582/D874 restored 288/9 and 432/13 respectively; D0 restored neither book eligibility nor any observed trade/candle. Market admission never certifies paper or chart presentation.
+
+**Exact multi-event witness:** at Coinbase D592, source epoch 2, native event indices 0/1/2 share receive wall `1793545764086001000` and monotonic `486001001000` ns. The three exchange-wall references differ: `1793545763836001000`, `1793545763837001000`, `1793545763838001000`. Taker buy/sell/unknown were `0.008`/`0.001`/`0.003` BTC, trade IDs `9007199254741291` through `9007199254741293`. A limit-one singleton returns only its prefix with `truncated: true`. Its next delivery is **not** a continuation. The event positions, original `raw_ref`, immutable instrument version and receive/exchange clocks remain in each envelope; no information is reconstructed from chart pixels.
+
+Coinbase prices here are USD/BTC; derivative settlement is null. Hyperliquid BTC perpetual is USDT-denominated with token-qualified USDC settlement. Its D882 snapshot receive/exchange wall pair is `1793546004087001000` / `1793546003837000000` ns. This is recorded timing, not exchange or playback latency. Unknown side is not a sell; null exchange time is not a zero timestamp. The companion [history contract](history.md) explains where the endpoint cannot supply delivery or completeness, especially across retention or an oversized singleton. The event inspector is not a recording checksum verifier or financial eligibility engine.
