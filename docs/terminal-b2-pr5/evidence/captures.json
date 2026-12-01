@@ -1,0 +1,342 @@
+[
+  {
+    "file": "01-simulation-before.png",
+    "sha256": "311045691775d2e7a7e528a599d36127ae4487c9a10495cd2461b68b9bf026b3",
+    "bytes": 161675,
+    "pixels": [
+      1440,
+      900
+    ],
+    "css_viewport": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic demo paused at delivery 169; no paper run",
+    "subject": "PR4 Simulation entry control before the presentation change",
+    "derivation": "full viewport with opaque identifier mask(s)",
+    "build": "qualified-main",
+    "app_js_sha256": "9e71a426b886a9fe3430c639864f9a69c7114e309257e9c2c453c3ebd0991a8f"
+  },
+  {
+    "file": "02-simulation-after.png",
+    "sha256": "2e77f0f29861e59d83f609fdc0389f88bbe59d487b75451cbf0a9ba2177c19ed",
+    "bytes": 132192,
+    "pixels": [
+      1440,
+      900
+    ],
+    "css_viewport": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic demo paused at delivery 169; no paper run",
+    "subject": "Corrected PR5 Simulation entry with explicit balance configuration and collapsed identity disclosure",
+    "derivation": "full viewport (byte-identical original)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "03-research-before.png",
+    "sha256": "87e6841aee68b90ce9ef136ed05d6fd6d78cc36ebe17e69037a2a168b56e68a9",
+    "bytes": 172301,
+    "pixels": [
+      1440,
+      900
+    ],
+    "css_viewport": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic demo paused at delivery 169; selected immutable report",
+    "subject": "PR4 selected completed research attempt with insufficient-evidence outcome",
+    "derivation": "full viewport with opaque identifier mask(s)",
+    "build": "qualified-main",
+    "app_js_sha256": "9e71a426b886a9fe3430c639864f9a69c7114e309257e9c2c453c3ebd0991a8f"
+  },
+  {
+    "file": "04-research-after.png",
+    "sha256": "8a8af6822092911bd6ac0f7074e923b5d488016c827899d5690f2c6a3dcab3a5",
+    "bytes": 124861,
+    "pixels": [
+      1440,
+      900
+    ],
+    "css_viewport": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic demo paused at delivery 169; same selected immutable report",
+    "subject": "Corrected PR5 report overview retains insufficient evidence and native split support before optional comparison",
+    "derivation": "full viewport (byte-identical original)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "05-staged-pending-order.png",
+    "sha256": "593a87edd090a171075b7749b1dde7aba47f31c11ebfbf4cbe8bba1fead42550",
+    "bytes": 168300,
+    "pixels": [
+      1440,
+      1000
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic spot run at delivery 169; native order pending",
+    "subject": "Accepted latency-staged spot order with zero fill and scheduled arrival",
+    "derivation": "full viewport with opaque identifier mask(s)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "06-partial-ioc-outcome.png",
+    "sha256": "9a3c04e76d7d7ddd488d62422a2467205fc76f260910ae614e013e1fe4666729",
+    "bytes": 35656,
+    "pixels": [
+      1360,
+      344
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic spot run at delivery 169; actual partial IOC",
+    "subject": "Native partial order receipt: requested one, filled 0.312, cancelled remainder 0.688",
+    "derivation": "unscaled crop with opaque identifier mask(s)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "07-consumed-native-depth.png",
+    "sha256": "4ea949b760e75bfb761e8ebf0228df454259c507be6efcf8eabd30e62dd3f7d5",
+    "bytes": 67657,
+    "pixels": [
+      1360,
+      435
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic spot run at delivery 169; selected actual partial fill",
+    "subject": "Consumed native book level with exact quantity, notional, timestamps and bounded omission disclosure",
+    "derivation": "unscaled crop with opaque identifier mask(s)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "08-modeled-funding-and-debt.png",
+    "sha256": "e4a6cb3f27b2eea37a5931953739497a174058cc66187a2b9c3eae83bd0be898",
+    "bytes": 77667,
+    "pixels": [
+      1360,
+      302
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic perpetual run at delivery 283; adverse modeled funding",
+    "subject": "Dated funding debit and protective liquidation with explicit USDC debt beside USDT proxy price",
+    "derivation": "unscaled crop with opaque identifier mask(s)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "09-frozen-accounting-market-progress.png",
+    "sha256": "b4d6e9c3e8ac6ea083bd45688207b23fb5e9196980571cf41dde0a7b5988ad19",
+    "bytes": 180511,
+    "pixels": [
+      1440,
+      1000
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic market delivery 397; accounting frozen at delivery 184",
+    "subject": "Separate accounting and market frontiers with unavailable valuation and frozen-accounting reasons",
+    "derivation": "full viewport (byte-identical original)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "10-authored-journal.png",
+    "sha256": "b40fb83503a8c16f384f50f5fdd1b4d592df60da52b7a2379aba0862b66384f3",
+    "bytes": 182823,
+    "pixels": [
+      1440,
+      1000
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic spot context at delivery 169; manually persisted note",
+    "subject": "Durable authored journal note with explicit run and order links",
+    "derivation": "full viewport with opaque identifier mask(s)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "11-read-only-archive.png",
+    "sha256": "9b3c632e9e73a89221d1304588c7b485dcc5105825cfc82a7719efe5b36e3982",
+    "bytes": 185227,
+    "pixels": [
+      1440,
+      1000
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Historical synthetic spot accounting prefix at delivery 169",
+    "subject": "Explicit archived balances and gross bid-mark loss separate from current market and active funds",
+    "derivation": "full viewport with opaque identifier mask(s)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "12-native-trial-ab-negative.png",
+    "sha256": "b16b7c37f409b0ac417b4aed83cde459b2fc6f0ef6b8ecbcca3ef55f9438f00b",
+    "bytes": 125680,
+    "pixels": [
+      1440,
+      900
+    ],
+    "css_viewport": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic immutable reports; actual known-fee and unknown-fee trials pinned",
+    "subject": "Engaged native A/B comparison: negative known-fee payoff versus unavailable unknown-fee payoff, with distinct net sample counts",
+    "derivation": "full viewport (byte-identical original)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "13-failed-research-attempt.png",
+    "sha256": "3308bbf0e7f3e291b4ec10ab321783edf3a63cd89ada439d02d90dfd8f0def71",
+    "bytes": 129836,
+    "pixels": [
+      1280,
+      900
+    ],
+    "css_viewport": [
+      1280,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Persisted failed native scan; no immutable report",
+    "subject": "Failed source scan retains its exception class, failed status and unavailable report",
+    "derivation": "full viewport with opaque identifier mask(s)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "14-phone-native-trial-ab.png",
+    "sha256": "bf097b73b35b900fcc79440a5511fb18838b9b96580f5a3770713c03c9277fea",
+    "bytes": 73405,
+    "pixels": [
+      390,
+      844
+    ],
+    "css_viewport": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "theme": "Paper",
+    "admission": "Synthetic immutable reports; known-fee and unknown-fee trials pinned",
+    "subject": "Actual engaged phone A/B view preserves exact negative payoff versus unavailable payoff and 59 versus zero net samples",
+    "derivation": "full viewport (byte-identical original)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "15-native-hypothetical-risk.png",
+    "sha256": "42aeb4da7161004d600350231e9d9f7edd47ebfd4842804ded202f069d4623f3",
+    "bytes": 28550,
+    "pixels": [
+      1362,
+      222
+    ],
+    "css_viewport": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Registered synthetic recording at delivery 592; explicit dated fee assumption",
+    "subject": "Native-size element screenshot, not a viewport: hypothetical risk result with exact fees and unavailable suggested quantity; byte-identical original",
+    "derivation": "native-size element screenshot (byte-identical original)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "16-explicit-order-confirmation.png",
+    "sha256": "017e4cde24919b8553edb139328d4082801d3bb4c7f31bc976ef07831bf24db2",
+    "bytes": 142411,
+    "pixels": [
+      1440,
+      1000
+    ],
+    "css_viewport": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "Synthetic spot run at delivery 169; reviewed draft before explicit submission",
+    "subject": "Exact quantity, assumed fee and native latency review before a separate final submit action",
+    "derivation": "full viewport (byte-identical original)",
+    "build": "corrected-workbench-before-final-table-width",
+    "app_js_sha256": "25382702a79018cc5d10f40ff8803a28c5033ad72c89714db76378bc27100b9e"
+  },
+  {
+    "file": "17-v5-exact-settlement-balance.png",
+    "sha256": "8e5fbeaf1adeb6ad8d1074f41c7edf509e73855cfc19c2a340ce802d506d6d83",
+    "bytes": 23714,
+    "pixels": [
+      354,
+      281
+    ],
+    "css_viewport": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "admission": "V5 reopened read-only synthetic archive; accounting prefix 184",
+    "subject": "Exact available Hyperliquid USDC settlement balance with native asset disclosure and exclusion of isolated collateral",
+    "derivation": "unscaled crop (unmasked)",
+    "build": "final-balance-supplement",
+    "app_js_sha256": "a25bf85df7b9a391ca856226d18af0c701cdf2f33797f6dd0b857372c0c7bb9d"
+  }
+]
