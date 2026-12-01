@@ -1,0 +1,57 @@
+.execution-ledger { container-type: inline-size; min-width: 0; max-width: 100%; margin-block: 12px; color: inherit; overflow-wrap: anywhere; font-size: 11px; line-height: 1.5; }
+.execution-ledger *, .execution-ledger *::before, .execution-ledger *::after { box-sizing: border-box; }
+.execution-ledger .execution-ledger-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding-block: 8px; border-block: 1px solid var(--line); }
+.execution-ledger .execution-ledger-heading h3 { margin: 0; font-size: 12px; }
+.execution-ledger .execution-ledger-heading > span, .execution-ledger .execution-ledger-note { color: var(--muted); font-size: 10px; }
+.execution-ledger .execution-ledger-note { margin: 6px 0; line-height: 1.6; }
+.execution-ledger h4 { margin: 10px 0 6px; font-size: 11px; }
+.execution-ledger h5 { margin: 10px 0 6px; font-size: 10px; }
+.execution-ledger .execution-ledger-exact { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; }
+.execution-ledger .execution-ledger-token { display: block; margin-top: 3px; }
+.execution-ledger .execution-ledger-blotters { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.execution-ledger .execution-ledger-blotters > section { min-width: 0; }
+.execution-ledger .execution-ledger-scroll { max-width: 100%; max-height: 25rem; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; border: 1px solid var(--line); border-radius: 3px; }
+.execution-ledger table { width: 100%; min-width: 0; table-layout: fixed; border-collapse: collapse; font-size: 10px; }
+.execution-ledger th, .execution-ledger td { padding: 7px; text-align: left; vertical-align: top; white-space: normal; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.execution-ledger th { color: var(--muted); font-weight: 500; }
+.execution-ledger tbody tr:last-child td { border-bottom: 0; }
+.execution-ledger tr[data-selected="true"] { background: color-mix(in srgb, currentColor 6%, transparent); }
+.execution-ledger tr[data-selected="true"] > td:first-child { box-shadow: inset 2px 0 0 currentColor; }
+.execution-ledger button { max-width: 100%; padding: 5px 7px; font: inherit; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+.execution-ledger button[aria-pressed="true"] { border-color: currentColor; }
+.execution-ledger button:focus-visible, .execution-ledger input:focus-visible, .execution-ledger summary:focus-visible, .execution-ledger [tabindex]:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.execution-ledger .execution-ledger-detail { margin-top: 12px; border: 1px solid var(--line); border-radius: 3px; padding: 10px; min-width: 0; }
+.execution-ledger .execution-ledger-receipt > h4 { margin-top: 0; padding-bottom: 7px; border-bottom: 1px solid var(--line); }
+.execution-ledger .execution-ledger-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 8px 14px; margin: 8px 0; }
+.execution-ledger .execution-ledger-facts > div { min-width: 0; }
+.execution-ledger .execution-ledger-facts dt { color: var(--muted); font-size: 10px; }
+.execution-ledger .execution-ledger-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.execution-ledger .execution-ledger-clocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 10px; }
+.execution-ledger .execution-ledger-clock { min-width: 0; border-top: 1px solid var(--line); margin-top: 7px; }
+.execution-ledger .execution-ledger-actions { display: flex; flex-wrap: wrap; align-items: start; gap: 6px; margin: 8px 0; }
+.execution-ledger .execution-ledger-cancel { margin-top: 8px; }
+.execution-ledger .execution-ledger-cancel > p { margin: 6px 0; }
+.execution-ledger .execution-ledger-cancel label { display: flex; align-items: start; gap: 6px; }
+.execution-ledger .execution-ledger-cancel input[type="checkbox"] { width: auto; flex: 0 0 auto; margin-top: 3px; }
+.execution-ledger .execution-ledger-latency { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.execution-ledger summary { cursor: pointer; white-space: normal; overflow-wrap: anywhere; }
+.execution-ledger .evidence { padding: 6px 0; min-width: 0; }
+.execution-ledger .evidence pre { max-width: 100%; min-width: 0; max-height: none; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; font-size: 10px; }
+.execution-ledger .reasons { margin: 5px 0; padding-left: 15px; }
+@container (min-width: 1100px) {
+  .execution-ledger .execution-ledger-blotters { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
+@container (max-width: 640px) {
+  .execution-ledger .execution-ledger-blotters table, .execution-ledger .execution-ledger-blotters tbody { display: block; }
+  .execution-ledger .execution-ledger-blotters thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .execution-ledger .execution-ledger-blotters tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+  .execution-ledger .execution-ledger-blotters td { display: block; min-width: 0; border-bottom: 0; }
+  .execution-ledger .execution-ledger-blotters td:first-child, .execution-ledger .execution-ledger-blotters td:last-child { grid-column: 1 / -1; }
+  .execution-ledger .execution-ledger-blotters td::before { content: attr(data-label); display: block; color: var(--muted); font-size: 9px; margin-bottom: 4px; }
+  .execution-ledger .execution-ledger-levels th, .execution-ledger .execution-ledger-levels td { padding: 5px 3px; }
+  .execution-ledger .execution-ledger-levels th:first-child { width: 12%; }
+  .execution-ledger .execution-ledger-scroll { max-height: 28rem; }
+}
+.execution-ledger .execution-ledger-quantity-track { display: block; position: relative; width: 100%; height: 9px; margin-top: 5px; border-bottom: 1px solid var(--line); }
+.execution-ledger .execution-ledger-quantity-mark { display: block; position: absolute; inset-block-end: 0; inset-inline-start: 0; height: 2px; min-width: 1px; max-width: 100%; background: currentColor; opacity: .65; }
+.execution-ledger .execution-ledger-mark-unavailable { display: block; color: var(--muted); font-size: 9px; margin-top: 5px; }

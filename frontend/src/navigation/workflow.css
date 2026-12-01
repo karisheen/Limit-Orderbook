@@ -15,8 +15,8 @@
   flex: 1 1 0;
   overflow: hidden;
   width: 100%;
-  max-width: 1120px;
-  align-self: flex-start;
+  max-width: none;
+  align-self: stretch;
   box-sizing: border-box;
 }
 
@@ -175,6 +175,77 @@
   max-width: 80ch;
   line-height: 1.6;
 }
+
+.financial-handoff-trigger {
+  flex: none;
+  min-height: 28px;
+  padding: 3px 7px;
+  font-size: 11px;
+}
+
+.financial-handoff-dialog {
+  width: min(580px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 32px);
+  box-sizing: border-box;
+  margin: auto;
+  padding: 14px;
+  overflow: auto;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
+.financial-handoff-dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.financial-handoff-dialog header,
+.financial-handoff-arrival header,
+.financial-handoff-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.financial-handoff-dialog h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.financial-handoff-dialog p,
+.financial-handoff-arrival p {
+  max-width: 90ch;
+  margin: 8px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.financial-handoff-scope {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 8px 16px;
+  margin: 10px 0;
+  font-size: 12px;
+}
+
+.financial-handoff-scope div { min-width: 0; }
+.financial-handoff-scope dt { color: var(--text-secondary); }
+.financial-handoff-scope dd { margin: 2px 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.financial-handoff-actions { justify-content: flex-start; }
+.financial-handoff-arrival {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel-alt);
+  font-size: 12px;
+}
+.financial-handoff-arrival summary { cursor: pointer; }
+.financial-handoff-dialog :is(button, summary):focus-visible,
+.financial-handoff-arrival :is(button, summary):focus-visible,
+.financial-handoff-trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 
 @media (max-width: 650px) {

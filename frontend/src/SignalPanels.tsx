@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { errorMessage } from './api';
-import type { AlertEvidenceResponse, AlertEvaluation, AlertKind, AlertRuleInput, AlertsResponse, ContextResponse, ResearchReport, ResearchResponse, WorkflowPanelProps } from './workflow-api';
+import type { AlertEvidenceResponse, AlertEvaluation, AlertKind, AlertRuleInput, AlertsResponse, ContextResponse, ResearchResponse, ResearchTrial, WorkflowPanelProps } from './workflow-api';
 import { Details, Empty, Panel, Reasons, Value } from './WorkflowUI';
 import { venueLabel } from './format';
 import { metadataVerified } from './instrument-metadata';
+import { ResearchComparison, ResearchReportView } from './ResearchReportView';
+import type { TrialPins } from './ResearchReportView';
 import './signal-panels.css';
 
 function panelScope({ frame }: WorkflowPanelProps) {
@@ -251,47 +253,69 @@ export function ContextPanel(props: WorkflowPanelProps & { selectInstrument: (id
   </Panel>;
 }
 
-function CountPairs({ title, values }: { title: string; values: [string, string][] }) {
-  return <section><h3>{title}</h3>{values.length === 0 ? <p className="caption">None reported.</p> : <dl className="signal-counts">{values.map(([name, value], index) => <div key={`${name}:${index}`}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>}</section>;
-}
-
-function Report({ report, disabled, page }: { report: ResearchReport; disabled: boolean; page: (offset: number) => void }) {
-  const { trial_offset: offset, trial_limit: limit, trial_total: total } = report.presentation;
-  return <section aria-label="Selected immutable research report">
-    <h3>Outcome: {report.outcome}</h3>
-    <p className="caption">{report.synthetic ? 'Synthetic source — not evidence of real-market returns.' : 'Recorded source — observational research, not a profitability claim.'} Every candidate, baseline, split and scenario is retained in native page order, including negative and insufficient outcomes. No scores or favorable-only filtering.</p>
-    <dl className="signal-counts"><div><dt>Source</dt><dd>{report.source_id}</dd></div><div><dt>Provenance</dt><dd>{report.provenance}</dd></div><div><dt>Duration (ns)</dt><dd>{report.duration_ns}</dd></div><div><dt>Train end (ns)</dt><dd>{report.train_end_ns}</dd></div><div><dt>Validation end (ns)</dt><dd>{report.validation_end_ns}</dd></div><div><dt>Observation count</dt><dd>{report.observation_count}</dd></div><div><dt>Label count</dt><dd>{report.label_count}</dd></div><div><dt>Portfolio turnover</dt><dd>{report.turnover ?? 'Unavailable'}</dd></div><div><dt>Portfolio drawdown</dt><dd>{report.drawdown ?? 'Unavailable'}</dd></div></dl>
-    <Reasons reasons={report.portfolio_unavailable_reasons} />
-    <Details title="Exact research configuration: hypotheses, costs, latency, horizons, purge, embargo and coverage assumptions" value={report.config} />
-    <Details title="Immutable report identity and hashes" value={{ attempt_id: report.attempt_id, version: report.version, report_hash: report.report_hash, source_hash: report.source_hash, config_hash: report.config_hash, observation_hash: report.observation_hash, label_hash: report.label_hash }} />
-    <CountPairs title="Split sample counts" values={report.split_counts} />
-    <CountPairs title="All report exclusions" values={report.exclusions} />
-    <h3>Native candidate selections and insufficient-selection reasons</h3>
-    {report.selections.length === 0 ? <Empty>No candidate selections reported.</Empty> : <TableScroll title="Native candidate selections"><table><thead><tr><th scope="col">Hypothesis</th><th scope="col">Horizon (ns)</th><th scope="col">Threshold</th><th scope="col">Reason</th></tr></thead><tbody>{report.selections.map((item, index) => <tr key={index}><th scope="row">{item.hypothesis}</th><td>{item.horizon_ns}</td><td>{item.threshold ?? 'Unavailable / no selection'}</td><td>{item.reason}</td></tr>)}</tbody></table></TableScroll>}
-    <div className="signal-pagination"><h3>All candidate / baseline trials</h3><span>Rows {total === 0 ? 0 : offset + 1}–{Math.min(offset + report.trials.length, total)} of {total}</span><button disabled={disabled || offset === 0} onClick={() => page(Math.max(0, offset - limit))}>Previous trial page</button><button disabled={disabled || offset + limit >= total || offset + limit > 50000} onClick={() => page(offset + limit)}>Next trial page</button></div>
-    {offset + limit > 50000 && offset + limit < total && <p className="warning caption">HTTP pagination is capped at offset 50000. Remaining trials require the immutable offline report; they have not been filtered out.</p>}
-    {report.trials.length === 0 ? <Empty>No trials in this report page.</Empty> : <TableScroll title="All research trials, costs, latency and baselines"><table className="signal-trials"><thead><tr><th scope="col">Hypothesis / threshold</th><th scope="col">Horizon / scenario</th><th scope="col">Split / native venue-regime group</th><th scope="col">Sample counts</th><th scope="col">Gross / net payoff (bps)</th><th scope="col">Hit / win / loss</th><th scope="col">Matched baselines (bps)</th><th scope="col">Exclusions / exact statistics</th></tr></thead><tbody>{report.trials.map((trial, index) => <tr key={offset + index}><th scope="row">{trial.hypothesis}<small>Threshold {trial.threshold}</small></th><td>{trial.horizon_ns} ns<small>{trial.scenario}</small></td><td>{trial.split}<small>{trial.group}</small></td><td>Eligible {trial.statistics.eligible_samples}<small>Selected {trial.statistics.selected_samples}</small><small>Labeled {trial.statistics.labeled_samples}</small><small>Net {trial.statistics.net_samples}</small><small>Non-overlapping {trial.statistics.nonoverlapping_samples}</small></td><td>Mean gross <Value value={trial.statistics.mean_gross_bps} /><p>Expected net <Value value={trial.statistics.expected_net_payoff_bps} /></p></td><td>Hit rate <Value value={trial.statistics.hit_rate} /><p>Average win <Value value={trial.statistics.average_win_bps} /> bps</p><p>Average loss <Value value={trial.statistics.average_loss_bps} /> bps</p></td><td>No trade <Value value={trial.statistics.no_trade_bps} /><p>Matched long <Value value={trial.statistics.matched_long_bps} /></p><p>Matched short <Value value={trial.statistics.matched_short_bps} /></p></td><td>{trial.statistics.exclusions.length === 0 ? 'No exclusions reported' : <dl>{trial.statistics.exclusions.map(([reason, count], i) => <div key={`${reason}:${i}`}><dt>{reason}</dt><dd>{count}</dd></div>)}</dl>}<Details title="Exact trial values and sample counts" value={trial} /></td></tr>)}</tbody></table></TableScroll>}
-    <h3>Native report limitations</h3><Reasons reasons={report.limitations} />
-  </section>;
-}
-
 export function ResearchPanel(props: WorkflowPanelProps) {
   const scope = panelScope(props);
   const [selection, setSelection] = useState<{ scope: string; id: string; offset: number } | null>(null);
+  const [comparison, setComparison] = useState<{ scope: string; pins: TrialPins } | null>(null);
+  const pins: TrialPins = comparison?.scope === scope ? comparison.pins : { a: null, b: null };
   const chosen = selection?.scope === scope ? selection : null;
-  const input = useMemo(() => ({ limit: 100, ...(chosen ? { attempt_id: chosen.id, trial_offset: chosen.offset } : {}), trial_limit: 50 }), [chosen]);
+  const input = useMemo(() => ({ limit: 100, ...(chosen ? { attempt_id: chosen.id, trial_offset: chosen.offset } : {}), trial_limit: 12 }), [chosen]);
   const query = useNativePanel<ResearchResponse>(props, '/research/query', input, 5000);
   const disabled = !query.enabled || query.pending;
-  const data = query.data;
-  return <Panel title="Offline research history" className="signal-panel" extra={<button disabled={disabled} onClick={query.refresh}>Refresh research</button>}>
-    <p className="caption">Browser access is read-only: actual attempt history and immutable reports. Research execution is offline CLI only; this panel starts no jobs, orders or browser-side financial calculations. Latest 100 attempts are requested; the API does not expose an older-attempt page.</p>
+  const data = query.data && query.data.session_id === props.frame?.session_id && query.data.generation === props.frame?.generation ? query.data : null;
+  const attempt = chosen && data && data.attempt?.attempt_id === chosen.id ? data.attempt : null;
+  const report = chosen && data && attempt && attempt.report_hash !== null && data.report &&
+    data.report.attempt_id === chosen.id && data.report.report_hash === attempt.report_hash &&
+    data.report.presentation.trial_offset === chosen.offset && data.report.presentation.trial_limit === 12 ? data.report : null;
+  return <Panel title="Offline research history" className="signal-panel research-panel" extra={<button disabled={disabled} onClick={query.refresh}>Refresh research</button>}>
+    <p className="caption research-intro">Read-only native attempts and immutable reports · no browser experiment execution or financial calculations. Latest 100 attempts; older-attempt paging is not available from this API.</p>
     <details className="signal-disclosure"><summary>Offline CLI commands — run outside the browser</summary><p className="caption">Demo uses explicitly synthetic native data:</p><code className="signal-command">python -m src.workstation.cli research run --demo --duration 900 --state-dir data/workstation-state</code><p className="caption">For a real capture, replace <code>--demo --duration 900</code> with <code>--capture PATH</code>. Optional <code>--config PATH</code> supplies explicit assumptions. Refresh this history after running the CLI.</p></details>
     <QueryStatus {...query} />
-    {data && <>
-      {data.attempts.length === 0 ? <Empty>No persisted research attempts. Failed and running attempts appear here too when present.</Empty> : <TableScroll title="All retained research attempts"><table><thead><tr><th scope="col">Attempt / status</th><th scope="col">Source / timestamps</th><th scope="col">Failure / provenance</th><th scope="col">Report</th></tr></thead><tbody>{data.attempts.map(attempt => <tr key={attempt.attempt_id}><th scope="row">{attempt.attempt_id}<small>{attempt.status}</small></th><td>{attempt.source}<small>Started wall ns: {attempt.started_wall_ns}</small><small>Finished wall ns: {attempt.finished_wall_ns ?? 'not finished'}</small></td><td>{attempt.failure ?? 'No failure recorded'}<Details title="Attempt status, exact hashes and timestamps" value={attempt} /></td><td><button disabled={disabled || chosen?.id === attempt.attempt_id} onClick={() => setSelection({ scope, id: attempt.attempt_id, offset: 0 })}>{chosen?.id === attempt.attempt_id ? 'Selected attempt' : 'Inspect attempt'}</button></td></tr>)}</tbody></table></TableScroll>}
-      {!chosen && <Empty>Select any attempt to inspect its configuration, failure or immutable report.</Empty>}
-      {data.attempt && <section aria-label="Selected research attempt"><h3>Selected attempt: {data.attempt.attempt_id} · {data.attempt.status}</h3>{data.attempt.failure && <p className="error">{data.attempt.failure}</p>}<Details title="Selected attempt configuration and source provenance" value={{ attempt: data.attempt, config: data.config, source: data.source }} />{!data.report && <Empty>No immutable report is available for this attempt ({data.attempt.status}). This is not a zero-return or successful research outcome.</Empty>}</section>}
-      {data.report && <Report report={data.report} disabled={disabled} page={offset => { if (chosen) setSelection({ ...chosen, offset }); }} />}
-    </>}
+    {data && <div className="research-workbench">
+      <section className="research-attempts" aria-label="Research attempt index"><details open={!chosen}>
+        <summary>Attempt index · latest {data.attempts.length} of at most 100{attempt && ` · selected ${attempt.status}`}</summary>
+        {data.attempts.length === 0 ? <Empty>No persisted research attempts. Failed and running attempts appear here too when present.</Empty> :
+          <ol className="research-attempt-list">{data.attempts.map(item => <li key={item.attempt_id} className={chosen?.id === item.attempt_id ? 'research-attempt-active' : ''}>
+            <div className="research-attempt-head"><strong>{item.attempt_id}</strong><span className="research-status">{item.status}</span></div>
+            <p>{item.source}</p>
+            <small>Started wall ns {item.started_wall_ns}{item.finished_wall_ns && <> · Finished wall ns {item.finished_wall_ns}</>}</small>
+            {item.failure && <p className="error">Failure: {item.failure}</p>}
+            {!item.report_hash && <small>No immutable report recorded</small>}
+            <button type="button" disabled={disabled || chosen?.id === item.attempt_id} onClick={() => setSelection({ scope, id: item.attempt_id, offset: 0 })}>{chosen?.id === item.attempt_id ? 'Selected attempt' : 'Inspect attempt'}</button>
+          </li>)}</ol>}
+      </details></section>
+      <div className="research-canvas">
+        {!chosen && <Empty>Select an attempt to inspect its exact source, configuration and native report. A failed or running attempt may not have a report.</Empty>}
+        {chosen && !attempt && query.enabled && <p className="caption" role="status">Loading selected attempt…</p>}
+        {attempt && <section aria-label="Selected research attempt" className="research-attempt-summary"><details className="research-disclosure" open={!report}>
+          <summary>Selected attempt · {attempt.status} · identity and provenance</summary>
+          <p className="research-identity">{attempt.attempt_id}</p>
+          {attempt.failure && <p className="error">{attempt.failure}</p>}
+          <dl className="research-facts">
+            <div><dt>Source</dt><dd>{attempt.source}</dd></div><div><dt>Started · wall ns</dt><dd>{attempt.started_wall_ns}</dd></div>
+            <div><dt>Finished · wall ns</dt><dd>{attempt.finished_wall_ns ?? 'Unavailable — not finished'}</dd></div>
+            <div><dt>Configuration hash</dt><dd>{attempt.config_hash}</dd></div>
+            <div><dt>Report hash</dt><dd>{attempt.report_hash ?? 'Unavailable — no report'}</dd></div>
+          </dl>
+          <details className="research-disclosure"><summary>Exact attempt configuration and source provenance</summary><Details title="Native attempt record" value={attempt} /><Details title="Native configuration" value={data?.config} /><Details title="Native source and clocks" value={data?.source} /></details>
+        </details></section>}
+        {attempt && !report && !attempt.report_hash && <Empty>No immutable report is available for this attempt ({attempt.status}). This is not a zero-return or successful research outcome.</Empty>}
+        {!report && <ResearchComparison pins={pins} clearComparison={() => setComparison(null)} />}
+        {report && <ResearchReportView key={JSON.stringify([scope, chosen?.id, report.report_hash])} report={report} disabled={disabled} pins={pins} clearComparison={() => setComparison(null)}
+          pin={(slot: keyof TrialPins, index: number, trial: ResearchTrial) => {
+            const value = {
+              index, trial, attempt_id: report.attempt_id, report_hash: report.report_hash,
+              source_id: report.source_id, source_hash: report.source_hash, config_hash: report.config_hash,
+              observation_hash: report.observation_hash, label_hash: report.label_hash,
+              provenance: report.provenance, synthetic: report.synthetic, outcome: report.outcome,
+              config: report.config, source: data?.source ?? null, limitations: report.limitations,
+              portfolio_unavailable_reasons: report.portfolio_unavailable_reasons,
+              turnover: report.turnover, drawdown: report.drawdown,
+            };
+            setComparison(previous => ({ scope, pins: { ...(previous?.scope === scope ? previous.pins : { a: null, b: null }), [slot]: value } }));
+          }}
+          page={offset => { if (chosen) setSelection({ ...chosen, offset }); }} />}
+      </div>
+    </div>}
   </Panel>;
 }

@@ -28,6 +28,9 @@ import { PrecisionProvider, PrecisionControls } from "../../integration/Analytic
 import { EventDocket } from "../../integration/EventDocket";
 import { ResizeHandle } from "../../integration/NativeWidgets";
 import type { ReplaySeekIntent } from "../../integration/replay-position";
+import { eventScope, sameEventScope } from "../../integration/event-history";
+import { FinancialHandoffEntry, FinancialHandoffArrival } from "../../navigation/FinancialHandoff";
+import type { FinancialHandoffContext } from "../../navigation/FinancialHandoff";
 import "../../navigation/workstation.css";
 import "../../navigation/capture-workspace.css";
 
@@ -45,6 +48,15 @@ function SessionTerminal() {
   const theme = useUIStore((s) => s.theme);
   const { preferences, updatePreferences, terminal, instrument, connected, usable } = useNativeTerminal();
   const displayStatus = useSessionStore(state => state.displayStatus);
+  const admission = useSessionStore(state => state.nativeAdmission);
+  const handoffAuthority = eventScope(terminal.frame, admission, usable && !terminal.busy
+    && !terminal.frame?.health.reasons.some(reason => reason === "owner_busy" || reason === "last_completed_presentation"));
+  const [handoff, setHandoff] = useState<FinancialHandoffContext | null>(null);
+  const handoffScope = handoffAuthority.scope;
+  const visibleHandoff = handoff && handoffScope && sameEventScope(handoff.scope, handoffScope) ? handoff : null;
+  useEffect(() => {
+    setHandoff(current => current && (!handoffScope || !sameEventScope(current.scope, handoffScope)) ? null : current);
+  }, [handoffScope]);
   const confirmedSinglePrimary = !!instrument
     && terminal.frame?.selection.instrument_id === instrument.instrument_id
     && displayStatus.primaryInstrumentId === instrument.instrument_id
@@ -104,11 +116,16 @@ function SessionTerminal() {
     : "Native book and tape show the selected primary only, never the aggregate display cohort. Display evidence retains the selected cohort's book and tape controls.";
 
   const navigate = useCallback((next: Destination) => {
+    setHandoff(null);
     setRequest(null);
     setViewRequest(null);
     setSelection({ destination: next, command: null, focus: true });
   }, []);
 
+  const continueHandoff = useCallback((context: FinancialHandoffContext) => {
+    navigate(context.destination);
+    setHandoff(context);
+  }, [navigate]);
   const closeDocket = useCallback(() => {
     focusDocket.current = false;
     setDocketOpen(false);
@@ -132,6 +149,7 @@ function SessionTerminal() {
   }, [docketOpen, closeDocket]);
   const inspectLens = useCallback((view: "resting" | "executed") => {
     if (!chartAvailable) return;
+    setHandoff(null);
     setRequest(null);
     setViewRequest(null);
     setDocketOpen(true);
@@ -141,6 +159,7 @@ function SessionTerminal() {
     const frame = terminal.frame;
     const instrumentId = frame?.selection.instrument_id;
     if (!frame?.replay || !instrumentId || !connected || !usable || terminal.busy || frame.status === "seeking") return;
+    setHandoff(null);
     focusDocket.current = false;
     setRequest(null);
     setViewRequest(null);
@@ -155,6 +174,7 @@ function SessionTerminal() {
   }, [terminal.frame, connected, usable]);
 
   const onCommand = useCallback((command: ShellCommand) => {
+    setHandoff(null);
     setRequest(null);
     setViewRequest(null);
     const needsChartStage = command.kind === "view" ||
@@ -212,11 +232,11 @@ function SessionTerminal() {
       <header className="command-header native-surface">
         <span className="command-brand">Limit Orderbook</span>
         <FunctionDirectory onCommand={onCommand} chartAvailable={chartAvailable} />
-        <div className="analytical-layout-row" hidden={!analytical}>
-          <div className="command-layout-host" ref={setLayoutHost} />
+        <div className="analytical-layout-row" hidden={!analytical && destination !== "simulation"}>
+          <div className="command-layout-host" ref={setLayoutHost} hidden={!analytical} />
           <div className="analytical-presentation-controls">
             <PrecisionControls />
-            <label className="analytical-side-choice"><span>Side evidence</span><select aria-label="Side evidence" title={sideEvidenceNotice} disabled={nativeInspection || !sidePanelsAvailable} value={sideEvidence} onChange={event => setSideChoice(event.target.value as "display" | "native")}><option value="display">Display book &amp; tape</option><option value="native" aria-label="Native book & tape · selected primary only" disabled={!preferences.rightOpen}>Native primary only{!preferences.rightOpen ? " · unavailable" : ""}</option></select></label>
+            <label className="analytical-side-choice" hidden={!analytical}><span>Side evidence</span><select aria-label="Side evidence" title={sideEvidenceNotice} disabled={nativeInspection || !sidePanelsAvailable} value={sideEvidence} onChange={event => setSideChoice(event.target.value as "display" | "native")}><option value="display">Display book &amp; tape</option><option value="native" aria-label="Native book & tape · selected primary only" disabled={!preferences.rightOpen}>Native primary only{!preferences.rightOpen ? " · unavailable" : ""}</option></select></label>
           </div>
         </div>
         <div className="command-inspector-host" ref={setInspectorHost} hidden={!analytical} />
@@ -228,6 +248,10 @@ function SessionTerminal() {
           <div className="scope-strip">
             <TopBar />
             {destination === "microstructure" && <span className="scope-task-label">Microstructure</span>}
+            {(analytical || destination === "capture") && <FinancialHandoffEntry
+              origin={destination === "market" ? "Market" : destination === "microstructure" ? "Microstructure" : "Capture & Replay"}
+              scope={handoffScope} sourceLabel={terminal.frame?.source.label ?? "unavailable"} reason={handoffAuthority.reason}
+              onContinue={continueHandoff} />}
           </div>
           <main ref={main} className="task-stage" aria-label={destinationLabel} tabIndex={-1}>
             <div className="analytical-docket-layout" hidden={!analytical}>
@@ -264,7 +288,9 @@ function SessionTerminal() {
               </div>
             </PlacedSurface>
             <div className="task-page-host native-surface" ref={setPageHost} hidden={destination !== "capture" && destination !== "system"} />
-            <NativeTools destination={destination} actionHost={inspectorHost} />
+            <NativeTools destination={destination} actionHost={inspectorHost}
+              handoff={visibleHandoff?.destination === destination
+                ? <FinancialHandoffArrival context={visibleHandoff} onDismiss={() => setHandoff(null)} /> : null} />
           </main>
         </div>
       </div>

@@ -663,6 +663,14 @@ base quantity or native-quote risk budget to `/proposal-risk`. Python computes
 supported lot-constrained size/loss; unknown fees or insufficient metadata stay
 unavailable. Gaps, slippage and unknown stop liquidity can cause greater losses.
 
+The shared scenario/denomination worksheet keeps the cost estimate and hypothetical
+stop-risk request independent. Inspect each request's exact native units, dated
+assumptions and result scope. Native loss rows explain the proposed-risk result;
+the cost comparison retains exact same-cohort cost decomposition rather than
+combining unrelated estimates. Changed inputs make the corresponding snapshot
+stale until explicitly recalculated. Neither worksheet stages or submits an order,
+and a hypothetical stop loss is not a guaranteed loss cap.
+
 **Core analytics** has **Metrics / Profile / Evidence** and a **Depth band**
 selector for native 5/10/25/50 bps results. Units, windows, formula/configuration
 and source references remain inspectable. Warming/incomplete windows are not
@@ -706,6 +714,12 @@ Open **Simulation**, whose initial tab is **Paper**, or choose **Paper** in the
 chart-adjacent **Workflow inspector**. Merely opening either surface does not
 create a run or submit an order.
 
+The worksheet keeps **Market envelope** and **Native accounting prefix** separate.
+Read the run/source identity and exact clock/delivery beside the values: a later
+market delivery does not settle paper orders, funding or exposure. Source quality,
+active accounting, a read-only archive and a Research report are different kinds
+of evidence, not one readiness score.
+
 1. Select an exact native instrument with verified session-pinned financial
    metadata. The backend capability/reasons determine supported economics and
    native order constraints; a chart or newer discovery descriptor does not
@@ -723,20 +737,34 @@ create a run or submit an order.
    Signed funding-rate magnitude must be below 1; boundaries cannot predate the
    model. No-funding is a disclosed assumption; missing funding is not zero.
    These are user models, not exchange risk tiers or automatic Context funding.
-4. Confirm intent and **Create new paper run** or **Create explicit fork**.
-   A fork records its parent but starts from entered funds, not copied accounting.
-5. Submit **Market IOC** or **Marketable limit IOC** in exact native quantity:
+4. Check the explicit new-run/fork intent and activate **Create new paper run**
+   or **Create explicit fork**. A fork records its parent but starts from entered
+   funds, not copied accounting. The checkbox is not itself a configuration.
+5. Prepare **Market IOC** or **Marketable limit IOC** in exact native quantity:
    spot base units or the perpetual's declared base/contract units. Buy opens
    long or closes short; sell opens short or closes long. An opposite order
    closes first before an eligible opening remainder. **Reduce only — never
    increase or flip exposure** forbids additional risk. **Prepare full reduce-only
    close** fills the opposite side and exact position quantity into the form;
-   **Submit simulated order** remains explicit. Insufficient depth/collateral or
-   native constraints can leave residual exposure, cap or reject fills.
+   it does not close the position. Choose **Review simulated order**, inspect the
+   exact product, units, side, size, limit and assumptions, then separately
+   activate **Submit simulated order**. Editing intent or changing ownership
+   requires a fresh review. Insufficient depth/collateral or native constraints
+   can leave residual exposure, cap or reject fills.
 6. In paused replay, advance source time to pending arrival; browser time does
    not advance fills or funding. Inspect orders, balances, perpetual positions,
-   fees, funding, liquidation records, clocks and consumed levels. Pending orders
-   can be cancelled.
+   fees, funding, liquidation records, clocks and consumed levels. To cancel a
+   pending order, choose **Cancel pending order** in its blotter row. Check
+   **I confirm cancellation of this pending order**, then **Confirm cancellation**;
+   **Keep pending order** leaves it pending. This is a local simulated command,
+   not a venue cancellation.
+
+Enter does not submit Paper financial mutations, resume or Journal writes.
+Use deliberate pointer activation or keyboard Space on the explicit button.
+Order review and submission are two distinct activations; no chart shortcut,
+row inspection or prepared close bypasses them. After an interrupted operation,
+**Refresh native state** and inspect the native result before repeating it:
+an error or timeout is not proof that a mutation did not commit.
 
 Feed delay gates usable books; decision plus order delay fixes arrival. Funds
 are contested at arrival. Native depth, order constraints, quality and dated
@@ -757,6 +785,13 @@ Verified native payout rules such as Hyperliquid's documented settlement
 denomination are not a USD/USDT/USDC conversion assumption. Unknown contract
 economics remain unsupported.
 
+Price and quantity display precision is presentation-only: rounded readouts carry
+`≈` and retain original native strings in exact detail. Review inputs, amounts,
+fees and nanosecond references must not be inferred from rounded chart values.
+Do not combine venue/asset balances into a synthetic account total. Gross realized
+and unrealized P&L are not net proceeds: inspect fees, funding, penalties and
+remaining collateral/debt separately in the stated native settlement asset.
+
 Funding applies once at deterministic source-time boundaries against isolated
 collateral. Positive payment amounts debit it; negative amounts credit it, and
 unresolved amounts stay unknown. Longs mark to an eligible executable bid and
@@ -766,6 +801,23 @@ IOC closure through remaining observed depth, sharing consumed-depth reservation
 with orders. Trading fees and liquidation penalties remain separate. Partial or
 missing depth cannot invent full closure, clear residual exposure or erase debt;
 breach/shortfall remains visible and new risk is blocked.
+
+Observed **OI & funding** or **Context** rates are not this modeled funding
+ledger. A funding fraction belongs to its declared interval, not fee basis
+points; a modeled payment has its own exact source-time boundary, settlement
+amount and provenance. Missing observed rates or unresolved payments do not mean
+zero funding.
+
+#### Inspect bounded execution receipts
+
+Select an order to inspect its native request, status/reasons and related fills.
+Keep submission and arrival clocks, requested/filled/remainder quantities,
+native notional, fee asset and book provenance distinct. A pending request is not
+a fill; an IOC remainder is not a resting limit order. Each returned order/fill,
+funding and liquidation window is bounded to at most 100 records and reports
+native totals/omissions. Each fill exposes at most 20 consumed levels plus
+omissions. A visible subset is not a complete trade history, and an omitted
+record is not a zero-sized outcome. Native accounting remains authoritative.
 
 #### Freeze, archive, replay and resume
 
@@ -796,6 +848,11 @@ Funding/liquidation lists expose bounded windows with totals/omissions; archived
 accounting retains full historical records. The run list is bounded to 100
 without pagination/omitted counts; known older IDs remain addressable by API.
 
+Opening or closing an archive never adopts its funds, submits an order or makes
+its receipts active Journal link choices. The historical accounting prefix and
+current market envelope remain separately labeled; a report or archive can be
+older or differently scoped without being rewritten to match the visible chart.
+
 ### Journal and read-only research
 
 In **Simulation → Journal**, create/edit manual rationale, optional entry/stop and context.
@@ -804,17 +861,73 @@ retain original source/session/delivery/clock and links. Notes survive rewind;
 later authorship is not evidence known at an earlier cursor. Read-only archives
 do not populate active link choices.
 
+Use **Refresh persisted notes** to read manual history. **Explicitly include notes
+from all sources** and **Optional exact run filter** choose the history scope;
+**Apply run filter** applies the entered ID. The list is bounded to 100 notes,
+without native pagination or omitted counts. Future-to-cursor and other-source
+notes remain labeled as manual history. **Edit text, preserve origin** changes
+the authored fields, not original provenance or links. Optional intended entry
+and stop are notes, not orders or automatic risk calculations.
+
 The **Research** destination initially opens its read-only **Research** tab,
 listing persisted attempts and exact configuration, source/hash provenance,
 exclusions, support counts, limitations and paged trials. The browser
 cannot launch experiments or tune parameters. Use `research run`, `research list`
 and `research show` with the server's `--state-dir`; see [DEMO](DEMO.md).
 
+The **Research attempt index** returns the latest 100 attempts; older-attempt
+paging is not available. Choose **Inspect attempt** for its immutable report,
+configuration and source/hash provenance. Failed/running attempts can have no
+report; that is not a zero-return result. **Previous trial page** and **Next trial
+page** read native pages of 12 trials, within the API's offset bound of 50,000.
+Inspect candidate and baseline rows without hiding exclusions or limitations.
+In **Paged native trials**, enter a one-based row in **Go to trial number**, then
+activate **Go to trial** to open its containing 12-row page. The allowed range is
+1 through the smaller of the native trial total and 50,000; invalid targets are
+rejected. Typing alone does not query, filter or rank trials. **Native rows A–B
+of total** and **Trial N · native row** identify the returned native population.
+
+Use **Inspect trial N**, then **Pin trial N as trial A** or **Pin trial N as trial B** for
+**Compare pinned native trials**. Pins may span pages/attempts within the current
+source/session/generation; retain each report, source and configuration identity
+and heed incompatibility warnings. The comparison displays native exact
+statistics, support, baselines and unavailable fields: it does not calculate a
+new delta, rank candidates, fit parameters or launch a research job.
+**Inspect comparison** jumps to the aligned A/B measures; **Return to trial list**
+goes back to the candidate rows. **Clear comparison** drops the two local pins,
+not the selected report, page, stored experiment or market cursor.
+
 All candidate outcomes remain, including failures. Chronological partitions
 purge boundary-overlapping outcomes and embargo later partitions; selection
 uses train/validation only. Unknown fees exclude net economics. Independent
 unfunded markouts are not realized portfolio returns; turnover/drawdown require
 a sequential funded model. Synthetic results cannot establish an edge.
+
+#### Analytical handoffs
+
+From Market, Microstructure or Capture & Replay, choose **Handoff** in the
+instrument/context strip. The **Analytical handoff** dialog offers **Continue
+to Simulation**, **Continue to Research** and **Close analytical handoff**.
+Continuing retains the destination's existing tab choice; it does not create a
+run, select an instrument, open a report, apply a lens or seek replay.
+
+At the destination, expand **Handoff source context** in **Analytical handoff
+context** to inspect the bounded origin, exact source/instrument identity,
+session/generation and admitted-delivery/clock reference. This is historical
+navigation context, not the current accounting frontier or research provenance.
+No event price, order draft or historical docket selection is transferred.
+**Dismiss handoff context** removes this transient reference; scope changes,
+unavailability or unrelated navigation discard it rather than persisting it.
+
+Use the existing Market/Microstructure navigation to return to analytical work.
+It preserves the current source, primary, cursor and chosen lens. A receipt,
+manual note or trial is not a chart pixel or historical replay admission. No
+handoff copies a price into an order, thaws frozen accounting or writes a note.
+Inspect the current analytical provenance separately from the workflow record.
+
+The [PR5 decision](terminal-b2-pr5/decision.md) and
+[handoff](terminal-b2-pr5/handoff.md) describe these presentation boundaries,
+not executed verification or release approval.
 
 ## Quality, lifecycle and safety
 

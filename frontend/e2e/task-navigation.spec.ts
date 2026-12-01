@@ -133,7 +133,7 @@ async function actualPanel(page: Page, name: TaskName) {
     case 'Research':
       await expect(main.getByRole('tabpanel', { name: 'Research', exact: true })).toBeVisible();
       await expect(main.getByRole('heading', { name: 'Offline research history', exact: true })).toBeVisible();
-      await expect(main.getByText(/Browser access is read-only: actual attempt history/)).toBeVisible();
+      await expect(main.getByRole('region', { name: 'Research attempt index', exact: true })).toBeVisible();
       await expect(main.getByRole('button', { name: 'Refresh research', exact: true })).toBeEnabled();
       break;
     case 'System':

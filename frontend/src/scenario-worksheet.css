@@ -1,0 +1,113 @@
+.scenario-worksheet {
+  min-width: 0;
+  container-type: inline-size;
+}
+.scenario-worksheet .scenario-kicker {
+  margin: 10px 10px 4px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.scenario-worksheet .caption,
+.scenario-worksheet .result-heading {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.scenario-worksheet .result-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 8px 10px;
+  border-block: 1px solid var(--line);
+  background: var(--bg-panel-alt);
+}
+.scenario-worksheet .cost-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+  gap: 8px;
+}
+.scenario-worksheet .cost-form label { min-width: 0; }
+.scenario-worksheet .cost-form input,
+.scenario-worksheet .cost-form select,
+.scenario-worksheet .cost-form .provenance-input input {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  box-sizing: border-box;
+}
+.scenario-worksheet .cost-form button { white-space: normal; }
+.scenario-worksheet .scenario-context {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  margin: 0;
+  padding: 4px 10px;
+  gap: 0 16px;
+}
+.scenario-worksheet .scenario-context > div {
+  min-width: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+.scenario-worksheet .scenario-context dt { color: var(--muted); font-size: 10px; }
+.scenario-worksheet .scenario-context dd {
+  margin: 3px 0 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.scenario-worksheet table.scenario-ledger {
+  display: table;
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+  margin: 8px 0;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.scenario-worksheet table caption {
+  padding: 8px 10px;
+  text-align: left;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.scenario-worksheet .scenario-ledger th,
+.scenario-worksheet .scenario-ledger td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.scenario-worksheet .scenario-ledger thead th {
+  background: var(--bg-panel-alt);
+  color: var(--muted);
+  font-size: 10px;
+}
+.scenario-worksheet .scenario-ledger th:first-child { width: 35%; }
+.scenario-worksheet .scenario-ledger th:last-child { width: 25%; }
+.scenario-worksheet .scenario-ledger tbody th { font-weight: 500; }
+.scenario-worksheet .scenario-ledger tbody tr:last-child { background: var(--bg-panel-alt); }
+.scenario-worksheet .scenario-ledger .number {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.scenario-worksheet .matrix-scroll { max-width: 100%; overflow: auto; }
+.scenario-worksheet .pair-table { font-size: 11px; }
+.scenario-worksheet .pair-table th,
+.scenario-worksheet .pair-table td { vertical-align: top; }
+.scenario-worksheet .pair-table small { font-size: 10px; }
+.scenario-worksheet .evidence { min-width: 0; }
+.scenario-worksheet .evidence pre { max-width: 100%; overflow: auto; }
+@container (max-width: 480px) {
+  .scenario-worksheet .scenario-ledger { font-size: 11px; }
+  .scenario-worksheet .scenario-ledger th,
+  .scenario-worksheet .scenario-ledger td { padding: 6px; }
+  .scenario-worksheet .scenario-context { grid-template-columns: minmax(0, 1fr); }
+  .scenario-worksheet .panel-heading { flex-wrap: wrap; gap: 5px; }
+}

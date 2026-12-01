@@ -365,7 +365,13 @@ function PairTable({ pairs, instruments }: { pairs: Pair[]; instruments: Instrum
     const instrument = instruments.find(item => item.instrument_id === id);
     return instrument ? venueLabel(instrument.venue) : id;
   };
-  return <table className="pair-table"><thead><tr><th>Buy → sell</th><th>Feasible base</th><th>Gross ref.</th><th>Depth cost</th><th>Buy fee</th><th>Sell fee</th><th>Rebalance</th><th>Latency</th><th>Net</th><th>Net bps</th><th>Eligibility / assumptions</th></tr></thead><tbody>{pairs.map(pair => <tr key={`${pair.buy_instrument_id}:${pair.sell_instrument_id}`} className={pair.eligible ? '' : 'excluded'}><th scope="row" title={`${pair.buy_instrument_id} → ${pair.sell_instrument_id}`}>{venue(pair.buy_instrument_id)} → {venue(pair.sell_instrument_id)}<small>{pair.numeraire}</small></th><td><Value value={pair.feasible_base_quantity} /></td><td><Value value={pair.gross_reference} /></td><td><Value value={pair.depth_slippage} /></td><td><Value value={pair.buy_fee} /></td><td><Value value={pair.sell_fee} /></td><td><Value value={pair.rebalance_cost} /></td><td><Value value={pair.latency_stress} /></td><td><Value value={pair.net} /></td><td><Value value={pair.net_bps} /></td><td><details><summary className={pair.eligible ? 'positive' : 'warning'}>{pair.eligible ? 'Conditional' : 'Excluded'}</summary><Reasons reasons={pair.reasons} /><Reasons reasons={pair.assumptions} /><Details title="Exact pair inputs and decomposition" value={pair} /></details></td></tr>)}</tbody></table>;
+  return <table className="pair-table"><caption>Same-quote decomposition · each amount retains the returned numeraire; base exposure and bps are separate units. Unavailable is never zero.</caption><thead><tr><th scope="col">Buy → sell</th><th scope="col">Feasible base</th><th scope="col">Gross ref.</th><th scope="col">Depth cost</th><th scope="col">Buy fee</th><th scope="col">Sell fee</th><th scope="col">Rebalance</th><th scope="col">Latency</th><th scope="col">Net</th><th scope="col">Net bps</th><th scope="col">Eligibility / assumptions</th></tr></thead><tbody>{pairs.map(pair => <tr key={`${pair.buy_instrument_id}:${pair.sell_instrument_id}`} className={pair.eligible ? '' : 'excluded'}>
+    <th scope="row" title={`${pair.buy_instrument_id} → ${pair.sell_instrument_id}`}>{venue(pair.buy_instrument_id)} → {venue(pair.sell_instrument_id)}<small>{pair.numeraire}</small></th>
+    <td><span className="number" title={exact(pair.feasible_base_quantity)}>{pair.feasible_base_quantity}</span><small>base exposure</small></td>
+    {[pair.gross_reference, pair.depth_slippage, pair.buy_fee, pair.sell_fee, pair.rebalance_cost, pair.latency_stress, pair.net].map((value, index) => <td key={index}><span className="number" title={exact(value)}>{value ?? 'Unavailable'}</span><small>{pair.numeraire}</small></td>)}
+    <td><span className="number" title={exact(pair.net_bps)}>{pair.net_bps ?? 'Unavailable'}</span><small>bps</small></td>
+    <td><details><summary className={pair.eligible ? 'positive' : 'warning'}>{pair.eligible ? 'Conditional' : 'Excluded'}</summary><Reasons reasons={pair.reasons} /><Reasons reasons={pair.assumptions} /><p className="caption">Native conversion cost: {pair.fx_cost ?? 'Unavailable'} · {pair.numeraire}. No conversion is inferred by this worksheet.</p><Details title="Exact pair inputs and decomposition" value={pair} /></details></td>
+  </tr>)}</tbody></table>;
 }
 
 export function CostsPanel({ frame, instruments, connected, calculate }: { frame: Frame | null; instruments: Instrument[]; connected: boolean; calculate: (input: CostInput, signal: AbortSignal) => Promise<Costs> }) {
@@ -378,7 +384,7 @@ export function CostsPanel({ frame, instruments, connected, calculate }: { frame
   const [provenance, setProvenance] = useState('User-entered informational assumption');
   const [latency, setLatency] = useState('0');
   const [rebalance, setRebalance] = useState('0');
-  const [result, setResult] = useState<{ data: Costs; input: string; cursor: string; identity: string } | null>(null);
+  const [result, setResult] = useState<{ data: Costs; input: string; request: CostInput; cursor: string; identity: string } | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -386,12 +392,13 @@ export function CostsPanel({ frame, instruments, connected, calculate }: { frame
     && item.metadata_version === frame.selection.metadata_version && item.metadata_status === frame.selection.metadata_status);
   const verified = metadataVerified(frame) && !!selected;
   const derivative = !!selected && selected.market_type !== 'spot';
-  const identity = JSON.stringify([frame?.session_id, frame?.generation, frame?.selection.instrument_id, frame?.selection.metadata_status, frame?.selection.metadata_version]);
-  const unavailable = !frame || !connected || frame.status === 'seeking' || !verified;
+  const identity = JSON.stringify([frame?.session_id, frame?.generation, frame?.source.id, frame?.source.mode, frame?.selection.instrument_id, frame?.selection.metadata_status, frame?.selection.metadata_version]);
+  const unavailable = !frame || !connected || frame.status === 'seeking' || frame.status === 'loading' || frame.status === 'unavailable' || frame.status === 'error' || !verified;
   const input: CostInput = { side, ...(sizeMode === 'base' ? { base_quantity: size } : { quote_budget: size }), ...(feeMode === 'assumed' ? { fee_bps: fee, fee_provenance: provenance, fee_date: feeDate } : {}), latency_bps: latency, rebalance_quote: rebalance };
   const inputKey = JSON.stringify(input);
   useEffect(() => () => abort.current?.abort(), []);
   useLayoutEffect(() => { abort.current?.abort(); setPending(false); setResult(null); setError(null); }, [identity]);
+  useLayoutEffect(() => { abort.current?.abort(); abort.current = null; setPending(false); setError(null); }, [inputKey, unavailable]);
   const submit = async () => {
     if (!frame || unavailable || pending) return;
     abort.current?.abort();
@@ -400,14 +407,21 @@ export function CostsPanel({ frame, instruments, connected, calculate }: { frame
     setPending(true); setError(null);
     try {
       const data = await calculate(input, controller.signal);
-      if (!controller.signal.aborted) setResult({ data, input: inputKey, cursor: frame.replay?.cursor.delivery_index ?? 'live observation', identity });
+      if (controller.signal.aborted || abort.current !== controller) return;
+      if (data.generation !== frame.generation || (data.estimate && data.estimate.instrument_id !== frame.selection.instrument_id)) {
+        setError('Calculation returned an obsolete generation or instrument. Estimate again for the current selection.');
+        return;
+      }
+      setResult({ data, input: inputKey, request: input, cursor: frame.replay?.cursor.delivery_index ?? 'live observation', identity });
     } catch (cause) { if (!controller.signal.aborted) setError(errorMessage(cause)); }
     finally { if (!controller.signal.aborted) setPending(false); }
   };
   const data = result?.data;
   const estimate = data?.estimate;
   const valid = verified && result && result.identity === identity && data?.generation === frame?.generation;
-  return <Panel title="Proposed order & comparable venue costs" className="costs-panel" extra={<span className="muted">Informational · not an order ticket</span>}>
+  return <Panel title="Proposed order & comparable venue costs" className="costs-panel scenario-worksheet" extra={<span className="muted">Informational · not an order ticket</span>}>
+    <p className="scenario-kicker">Scenario worksheet · depth → fees → same-quote net</p>
+    <p className="caption">Inspect one native depth snapshot and its comparable pairs. This read-only calculation neither funds a paper account nor creates an order. The entry/stop worksheet below is a separate request.</p>
     <form className="cost-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
       <label>Side<select aria-label="Order side" value={side} onChange={event => setSide(event.target.value as 'buy' | 'sell')}><option value="buy">Buy</option><option value="sell">Sell</option></select></label>
       <label>Size convention<select aria-label="Size convention" value={sizeMode} onChange={event => setSizeMode(event.target.value)}><option value="base">Base quantity ({selected?.base.ticker ?? 'base'})</option><option value="budget">{derivative ? 'Contract/quote notional limit' : 'Native quote budget'} ({selected?.quote.ticker ?? 'quote'})</option></select></label>
@@ -424,10 +438,35 @@ export function CostsPanel({ frame, instruments, connected, calculate }: { frame
     {error && <p role="alert" className="error">{error}</p>}
     {!valid ? <Empty>Choose an exact instrument and request an estimate. Unknown fees never become zero.</Empty> : <>
       <div className="result-heading"><span>Snapshot estimate · requested at delivery {result.cursor} · use Estimate again to refresh</span>{result.input !== inputKey && <strong className="warning">Inputs changed · recalculate</strong>}</div>
+      {unavailable && <p className="caption warning">Previous snapshot only · current source unavailable.</p>}
+      {pending && <p className="caption">Calculating · previous snapshot remains visible until the response arrives.</p>}
+      {error && <p className="caption warning">Latest calculation failed · values below are from the previous successful response.</p>}
+      <dl className="scenario-context" aria-label="Calculated depth-cost inputs">
+        <div><dt>Side / size convention</dt><dd>{result.request.side} · {result.request.base_quantity !== undefined ? 'base exposure' : derivative ? 'quote notional limit' : 'native quote budget'}</dd></div>
+        <div><dt>Requested size</dt><dd>{result.request.base_quantity ?? result.request.quote_budget ?? 'Unavailable'} · {result.request.base_quantity !== undefined ? selected?.base.asset_id ?? 'base unit unavailable' : selected?.quote.asset_id ?? 'quote unit unavailable'}</dd></div>
+        <div><dt>Fee assumption · bps / leg</dt><dd>{result.request.fee_bps ?? 'Unknown · not zero'}</dd></div>
+        <div><dt>Assumption date / provenance</dt><dd>{result.request.fee_date ?? 'Unavailable'} · {result.request.fee_provenance ?? 'No dated fee supplied'}</dd></div>
+        <div><dt>Latency stress · bps</dt><dd>{result.request.latency_bps ?? 'Unavailable'}</dd></div>
+        <div><dt>Rebalance · {selected?.quote.asset_id ?? 'quote unit unavailable'}</dt><dd>{result.request.rebalance_quote ?? 'Unavailable'}</dd></div>
+      </dl>
       <Reasons reasons={data?.reasons ?? []} />
-      {!estimate ? <Empty>Execution estimate unavailable. See the exclusion reasons.</Empty> : <><div className="estimate-grid">
-        <div><span>Filled base</span><Value value={estimate.filled_base_quantity} /></div><div><span>Unfilled base</span><Value value={estimate.unfilled_base_quantity} /></div><div><span>VWAP ({selected?.quote.ticker})</span><Value value={estimate.vwap} /></div><div><span>{derivative ? 'Contract/quote notional' : 'Cash notional'} ({selected?.quote.ticker})</span><Value value={estimate.notional_quote} /></div><div><span>Slippage bps</span><Value value={estimate.slippage_bps} /></div><div><span>Fee ({estimate.fee_asset_id ?? 'unknown'})</span><Value value={estimate.fee_amount} /></div><div><span>Effective price</span><Value value={estimate.effective_price} /></div><div><span>Coverage</span><strong className={estimate.partial ? 'warning' : ''}>{estimate.partial ? 'Partial known depth' : estimate.eligibility.eligible ? 'Eligible' : 'Unavailable'}</strong></div>
-      </div><Reasons reasons={estimate.reasons} /><Details title="Exact execution ledger, fee assumptions, consumed levels & provenance" value={estimate} /></>}
+      {!estimate ? <Empty>Execution estimate unavailable. See the exclusion reasons.</Empty> : <><table className="estimate-grid scenario-ledger" aria-label="Native depth-cost worksheet">
+        <caption>Depth snapshot · {estimate.instrument_id} · as-of receive wall ns {estimate.asof.receive_wall_ns}</caption>
+        <thead><tr><th scope="col">Measure</th><th scope="col">Exact native value</th><th scope="col">Denomination</th></tr></thead>
+        <tbody>{[
+          ['Filled base', estimate.filled_base_quantity, selected?.base.asset_id ?? 'base unit unavailable'],
+          ['Unfilled base', estimate.unfilled_base_quantity, selected?.base.asset_id ?? 'base unit unavailable'],
+          ['Filled native quantity', estimate.filled_native_quantity, selected?.quantity_unit ?? 'quantity unit unavailable'],
+          [`VWAP (${selected?.quote.ticker})`, estimate.vwap, `${estimate.quote_asset_id} / base`],
+          [`${derivative ? 'Contract/quote notional' : 'Cash notional'} (${selected?.quote.ticker})`, estimate.notional_quote, estimate.quote_asset_id],
+          ['Depth slippage', estimate.slippage_quote, estimate.quote_asset_id],
+          ['Slippage bps', estimate.slippage_bps, 'bps'],
+          [`Fee (${estimate.fee_asset_id ?? 'unknown'})`, estimate.fee_amount, estimate.fee_asset_id ?? 'fee asset unavailable'],
+          ['Effective price', estimate.effective_price, `${estimate.quote_asset_id} / base`],
+        ].map(([name, value, unit]) => <tr key={name}><th scope="row">{name}</th><td><span className="number" title={exact(value)}>{value ?? 'Unavailable'}</span></td><td>{unit}</td></tr>)}
+          <tr><th scope="row">Coverage</th><td colSpan={2}><strong className={estimate.partial ? 'warning' : ''}>{estimate.partial ? 'Partial known depth' : estimate.eligibility.eligible ? 'Eligible' : 'Unavailable'}</strong></td></tr>
+        </tbody>
+      </table><Reasons reasons={estimate.reasons} /><Reasons reasons={estimate.assumptions} /><Details title="Exact execution ledger, fee assumptions, consumed levels & provenance" value={estimate} /></>}
       <div className="scroll matrix-scroll">{data?.matrix.length ? <PairTable pairs={data.matrix} instruments={instruments} /> : <Empty>No pair estimates for this size/cohort. No cross-quote conversion is assumed.</Empty>}</div>
     </>}
   </Panel>;

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { Frame, ProposalRisk, ProposalRiskInput } from './api';
 import { errorMessage } from './api';
 import { metadataVerified } from './instrument-metadata';
+import './scenario-worksheet.css';
 
 interface RiskSnapshot {
   data: ProposalRisk;
@@ -89,16 +90,17 @@ export function ProposalRiskPanel({ frame, connected, calculate }: {
   const snapshot = result?.identity === identity ? result : null;
   const data = snapshot?.data;
   const values = data ? [
-    ['Scenario base quantity', data.base_quantity],
-    ['Suggested base quantity', data.suggested_base_quantity],
-    [`Gross stop loss (${data.quote_asset_id})`, data.gross_loss],
-    [`Assumed fee cost (${data.quote_asset_id})`, data.fee_cost],
-    [`Estimated loss including fees (${data.quote_asset_id})`, data.estimated_loss],
+    ['Scenario base quantity', data.base_quantity, 'base exposure'],
+    ['Suggested base quantity', data.suggested_base_quantity, 'base exposure · native lot constraint'],
+    [`Gross stop loss (${data.quote_asset_id})`, data.gross_loss, data.quote_asset_id],
+    [`Assumed fee cost (${data.quote_asset_id})`, data.fee_cost, data.quote_asset_id],
+    [`Estimated loss including fees (${data.quote_asset_id})`, data.estimated_loss, data.quote_asset_id],
   ] : [];
 
-  return <section className="panel costs-panel" aria-label="Proposed trade risk">
+  return <section className="panel costs-panel scenario-worksheet" aria-label="Proposed trade risk">
     <header className="panel-heading"><h2>Proposed trade risk</h2><span className="muted">Hypothetical · not an order ticket</span></header>
-    <p className="caption">Manual entry/stop scenario, not a fill promise or guaranteed maximum loss. Gaps, slippage and unknown stop liquidity can produce larger losses. No order is submitted.</p>
+    <p className="scenario-kicker">Scenario worksheet · entry → stop → loss</p>
+    <p className="caption">Manual entry/stop scenario, not a fill promise or guaranteed maximum loss. Gaps, slippage and unknown stop liquidity can produce larger losses. No order is submitted. This scenario is independent of the depth-cost request above and of paper accounting.</p>
     <details className="evidence" open>
       <summary>Scenario inputs · exact decimal text</summary>
       <form className="cost-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
@@ -128,7 +130,20 @@ export function ProposalRiskPanel({ frame, connected, calculate }: {
         {error && <p className="caption warning">Latest calculation failed · any values below are from the previous successful response.</p>}
         <p className="caption">Exact instrument: {data.instrument_id}. Unavailable fields are not zero; suggested size is not an executable order or a guaranteed loss bound.</p>
         {data.reasons.length > 0 && <ul className="reasons" aria-label="Proposal risk reasons">{data.reasons.map((reason, index) => <li key={`${index}:${reason}`}>{reason}</li>)}</ul>}
-        <div className="estimate-grid">{values.map(([name, value]) => <div key={name} className="scroll"><span>{name}</span><strong className="number">{value ?? 'Unavailable'}</strong></div>)}</div>
+        <dl className="scenario-context" aria-label="Calculated scenario inputs">
+          <div><dt>Side</dt><dd>{snapshot.input.side}</dd></div>
+          <div><dt>Entry · {data.quote_asset_id}</dt><dd>{snapshot.input.entry_price}</dd></div>
+          <div><dt>Stop · {data.quote_asset_id}</dt><dd>{snapshot.input.stop_price}</dd></div>
+          <div><dt>{snapshot.input.risk_budget !== undefined ? `Risk budget · ${data.quote_asset_id}` : 'Requested base exposure'}</dt><dd>{snapshot.input.risk_budget ?? snapshot.input.base_quantity ?? 'Unavailable'}</dd></div>
+          <div><dt>Fee assumption · bps / leg</dt><dd>{snapshot.input.fee_bps ?? 'Unknown · not zero'}</dd></div>
+          <div><dt>Assumption date / provenance</dt><dd>{snapshot.input.fee_date ?? 'Unavailable'} · {snapshot.input.fee_provenance ?? 'No dated fee supplied'}</dd></div>
+        </dl>
+        <table className="estimate-grid scenario-ledger" aria-label="Native hypothetical loss worksheet">
+          <caption>Native result · gross stop loss + dated assumed fees = estimated loss, only where supplied</caption>
+          <thead><tr><th scope="col">Measure</th><th scope="col">Exact native value</th><th scope="col">Denomination</th></tr></thead>
+          <tbody>{values.map(([name, value, unit]) => <tr key={name}><th scope="row">{name}</th><td><strong className="number">{value ?? 'Unavailable'}</strong></td><td>{unit}</td></tr>)}</tbody>
+        </table>
+        <p className="caption">No net-loss estimate is inferred from a gross loss when fees are unknown. Risk-budget sizing and lot constraints belong to the native calculation, not this worksheet.</p>
         <details className="evidence" open><summary>Scenario assumptions and limitations</summary>{data.assumptions.length ? <ul className="reasons">{data.assumptions.map((assumption, index) => <li key={`${index}:${assumption}`}>{assumption}</li>)}</ul> : <p className="caption">No additional assumptions supplied by the server. The hypothetical, non-guaranteed limitations above still apply.</p>}</details>
         <details className="evidence"><summary>Exact inputs, source identity and server evidence</summary><pre>{JSON.stringify({ input: snapshot.input, session_id: snapshot.session, source_id: snapshot.source, requested_at_delivery: snapshot.cursor, response: data }, null, 2)}</pre></details>
       </>}

@@ -608,7 +608,7 @@ async function taskInteractions(page, context, observed, run, pin) {
   await paper.getByRole('heading', { name: 'Paper execution — native spot / perpetual simulation', exact: true }).scrollIntoViewIfNeeded();
   await shot(narrow ? 'simulation-narrow-first-read' : 'simulation-first-read',
     { capability: await paper.getByText(/^Native capability:/).innerText(),
-      submitDisabled: await paper.getByRole('button', { name: 'Submit simulated order', exact: true }).isDisabled() });
+      submitDisabled: await paper.getByRole('button', { name: 'Review simulated order', exact: true }).isDisabled() });
   await navigate('System');
   const diagnostics = page.locator('.diagnostics');
   await reveal(diagnostics.locator('.telemetry'));

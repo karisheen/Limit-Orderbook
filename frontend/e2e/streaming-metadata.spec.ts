@@ -39,7 +39,7 @@ test('streaming-only native candidates start and switch without enabling financi
     supported: false,
   });
   await expect(page.getByRole('button', { name: 'Refresh native state', exact: true })).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Submit simulated order', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Review simulated order', exact: true })).toBeDisabled();
   await expect(page.getByLabel(/^(Base|Native) quantity — exact$/)).toBeDisabled();
   await page.getByRole('tab', { name: 'Costs & proposed risk', exact: true }).click();
   await expect(page.getByTestId('estimate')).toBeDisabled();
@@ -73,7 +73,7 @@ test('streaming-only native candidates start and switch without enabling financi
       supported: false,
     });
     await expect(page.getByRole('button', { name: 'Refresh native state', exact: true })).toBeEnabled();
-    await expect(page.getByRole('button', { name: 'Submit simulated order', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Review simulated order', exact: true })).toBeDisabled();
     await expect(page.getByLabel(/^(Base|Native) quantity — exact$/)).toBeDisabled();
     await expect(page.getByTestId('metadata-capability-notice')).toBeVisible();
   }
