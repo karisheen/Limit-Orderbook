@@ -146,7 +146,7 @@ async function configure(page: Page, frame: Frame, instrument: Instrument) {
     fees: [expect.objectContaining({ instrument_id: instrument.instrument_id, schedule: expect.objectContaining({ rate: '0.001', asset_id: instrument.quote.asset_id, assumed: true }) })],
   });
   expect(result.snapshot.balances).toEqual([{ venue: instrument.venue, asset_id: instrument.quote.asset_id, available: '1000' }]);
-  await expect(pane.getByRole('button', { name: 'Submit simulated order', exact: true })).toBeEnabled();
+  await expect(pane.getByRole('button', { name: 'Review simulated order', exact: true })).toBeEnabled();
   return { pane, configured: result };
 }
 
@@ -199,6 +199,15 @@ test('native alert support, explicit spot IOC and linked journal survive rewind 
   await paper.getByRole('combobox', { name: 'Side', exact: true }).selectOption('buy');
   await paper.getByLabel('Base quantity — exact', { exact: true }).fill('0.01');
   await paper.getByRole('combobox', { name: 'Order type', exact: true }).selectOption('market');
+  await paper.getByRole('button', { name: 'Review simulated order', exact: true }).click();
+  const capability = configured.capability;
+  if (!capability?.settlement_asset_id) throw new Error('Configured native spot capability must identify its settlement asset');
+  expect(capability.instrument_id).toBe(instrument.instrument_id);
+  const review = paper.getByRole('region', { name: 'Simulated order review', exact: true });
+  await expect(review.locator('dt').filter({ hasText: /^Price \/ quote \/ settlement$/ }).locator('+ dd'))
+    .toHaveText(`Market IOC · no fixed price · quote ${instrument.quote.asset_id} · settlement ${capability.settlement_asset_id}`);
+  await expect(review.locator('dt').filter({ hasText: /^Exact native quantity$/ }).locator('+ dd'))
+    .toHaveText(`0.01 ${capability.quantity_unit} · base ${instrument.base.asset_id}`);
   const submitted = nextResponse(page, 'paper/orders');
   await paper.getByRole('button', { name: 'Submit simulated order', exact: true }).click();
   const executed = await body<PaperResponse>(submitted);
@@ -240,7 +249,7 @@ test('native alert support, explicit spot IOC and linked journal survive rewind 
   expect(empty.snapshot.run?.run_id).toBe(run.run_id);
   expect(empty.snapshot.reasons).toContain('run_not_active_at_cursor');
   for (const values of [empty.snapshot.balances, empty.snapshot.orders, empty.snapshot.fills, empty.snapshot.positions]) expect(values).toEqual([]);
-  await expect(paper.getByRole('button', { name: 'Submit simulated order', exact: true })).toBeDisabled();
+  await expect(paper.getByRole('button', { name: 'Review simulated order', exact: true })).toBeDisabled();
   await expect(paper.locator('.paper-accounting')).toContainText('No balances visible at this accounting prefix');
   await expect(paper.locator('.paper-accounting')).toContainText('No orders visible at this prefix');
   await expect(paper.locator('.paper-accounting')).toContainText('No fills visible at this prefix');
@@ -316,13 +325,45 @@ test('native alert support, explicit spot IOC and linked journal survive rewind 
   expect((await body<JournalResponse>(persistedNotes)).entries).toContainEqual(note);
   await expect(journal.locator('.paper-journal-list article').filter({ hasText: note.entry_id })).toContainText(rationale);
 
+  const researchMutations: string[] = [];
+  page.on('request', request => {
+    if (request.method() !== 'POST') return;
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/v1/replay' || path === '/api/v1/journal/put'
+      || (path.startsWith('/api/v1/paper/') && !['/api/v1/paper/query', '/api/v1/paper/runs', '/api/v1/paper/archive'].includes(path))) {
+      researchMutations.push(path);
+    }
+  });
   const researchResponse = nextResponse(page, 'research/query');
   const research = await panel(page, 'Research');
   const history = await body<ResearchResponse>(researchResponse);
   expect(history.report).toBeNull();
-  await expect(research).toContainText('Research execution is offline CLI only');
-  if (history.attempts.length === 0) await expect(research).toContainText('No persisted research attempts');
-  else for (const attempt of history.attempts) await expect(research.getByRole('row').filter({ hasText: attempt.attempt_id })).toContainText(attempt.status);
+  expect(history.attempt).toBeNull();
+  const researchInput = (await researchResponse).request().postDataJSON() as Record<string, unknown>;
+  expect(researchInput).not.toHaveProperty('attempt_id');
+  expect(researchInput).toMatchObject({ limit: 100, trial_limit: 12 });
+  await expect(research.getByRole('region', { name: 'Selected research attempt', exact: true })).toHaveCount(0);
+  await expect(research.getByRole('button', { name: 'Refresh research', exact: true })).toBeEnabled();
+  const attemptIndex = research.getByRole('region', { name: 'Research attempt index', exact: true });
+  await expect(attemptIndex.getByRole('listitem')).toHaveCount(history.attempts.length);
+  if (history.attempts.length === 0) await expect(attemptIndex).toContainText('No persisted research attempts');
+  else for (const attempt of history.attempts) {
+    const item = attemptIndex.getByRole('listitem').filter({
+      has: page.locator('strong').filter({ hasText: new RegExp(`^${attempt.attempt_id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }),
+    });
+    await expect(item.locator('.research-status')).toHaveText(attempt.status);
+    await expect(item.getByRole('button', { name: 'Inspect attempt', exact: true })).toBeEnabled();
+  }
+  await research.getByText('Offline CLI commands — run outside the browser', { exact: true }).click();
+  await expect(research.locator('code.signal-command')).toBeVisible();
+  await expect(research.locator('code.signal-command')).toContainText('python -m src.workstation.cli research run');
+  const refreshedResearch = nextResponse(page, 'research/query');
+  await research.getByRole('button', { name: 'Refresh research', exact: true }).click();
+  const refreshedHistory = await body<ResearchResponse>(refreshedResearch);
+  expect((await refreshedResearch).request().postDataJSON()).not.toHaveProperty('attempt_id');
+  expect(refreshedHistory.attempt).toBeNull();
+  expect(refreshedHistory.report).toBeNull();
+  expect(researchMutations).toEqual([]);
 });
 
 test('failed and pane-aborted resume never claim success or retry; explicit retry confirms native generation', async ({ page }) => {

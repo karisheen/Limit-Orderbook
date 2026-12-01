@@ -123,7 +123,8 @@ export interface PaperOrder {
 export interface PaperFill {
   fill_id: string; run_id: string; order_id: string; instrument_id: string; venue: string; side: 'buy' | 'sell';
   at: SourceClock; delivery_index: string; quantity: string; notional_quote: string; quote_asset_id: string;
-  fee_amount: string; fee_asset_id: string; fees: NativeFee; consumed_levels: Record<string, unknown>[];
+  fee_amount: string; fee_asset_id: string; fees: NativeFee;
+  consumed_levels: { price: string; native_quantity: string; base_quantity: string; notional_quote: string }[];
   consumed_levels_omitted: number; book_asof: Reference; book_key: SubscriptionStatus['key']; book_revision: string;
 }
 export interface PaperPosition {

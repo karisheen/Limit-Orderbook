@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Destination } from '../navigation/commands';
 import { ProposalRiskPanel } from '../ProposalRiskPanel';
@@ -19,7 +19,7 @@ type WorkflowDestination = Extract<Destination, 'market' | 'microstructure' | 's
 const simulationTabs = [workflowTabs[4], workflowTabs[0], workflowTabs[5]] as const;
 const researchTabs = [workflowTabs[6], workflowTabs[1], workflowTabs[2], workflowTabs[3]] as const;
 
-export function NativeTools({ destination, actionHost }: { destination: Destination; actionHost: HTMLElement | null }) {
+export function NativeTools({ destination, actionHost, handoff }: { destination: Destination; actionHost: HTMLElement | null; handoff?: ReactNode }) {
   const { terminal, preferences: p, updatePreferences: update, financialInstruments, usable, selectInstrument: selectContextInstrument } = useNativeTerminal();
   const { frame } = terminal;
   const [selectedTabs, setSelectedTabs] = useState<Record<WorkflowDestination, WorkflowTab>>({
@@ -87,6 +87,7 @@ export function NativeTools({ destination, actionHost }: { destination: Destinat
       <section className="research-pane native-tools-content">
         {/* Keep these delegates in one subtree: navigation changes visibility, never draft or session ownership. */}
         <div className="research-scroll">
+          {fullPage && handoff}
           <div id="workflow-panel-costs" role="tabpanel" aria-labelledby="workflow-tab-costs" tabIndex={0} hidden={bottomTab !== 'costs'}><CostsPanel frame={frame} instruments={financialInstruments} connected={usable} calculate={terminal.costs} /><ProposalRiskPanel frame={frame} connected={usable} calculate={terminal.proposalRisk} /></div>
           <div id="workflow-panel-analytics" role="tabpanel" aria-labelledby="workflow-tab-analytics" tabIndex={0} hidden={bottomTab !== 'analytics'}><AnalyticsPanel analytics={visible && bottomTab === 'analytics' && usable ? frame?.analytics ?? null : null} /></div>
           <div id="workflow-panel-alerts" role="tabpanel" aria-labelledby="workflow-tab-alerts" tabIndex={0} hidden={bottomTab !== 'alerts'}><AlertsPanel {...workflow} active={visible && bottomTab === 'alerts'} /></div>

@@ -88,6 +88,7 @@ for (const scenario of ['none', 'periodic', 'events', 'freeze', 'liquidation'] a
       expect(configured.snapshot.run?.config.funding_models[0].mode).toBe(mode);
       const runId = configured.snapshot.run!.run_id;
       await pane.getByLabel('Native quantity — exact', { exact: true }).fill('0.001');
+      await pane.getByRole('button', { name: 'Review simulated order', exact: true }).click();
       const openRead = responseFor(page, 'paper/orders');
       await pane.getByRole('button', { name: 'Submit simulated order', exact: true }).click();
       const opened = await result<PaperResponse>(openRead);
@@ -95,6 +96,21 @@ for (const scenario of ['none', 'periodic', 'events', 'freeze', 'liquidation'] a
       expect(opened.snapshot.positions).toEqual([]);
       expect(opened.snapshot.perpetual_positions[0]).toMatchObject({ quantity: '0.001', settlement_asset_id: instrument.settlement.asset_id, debt: '0' });
       await expect(pane.getByRole('table', { name: 'Perpetual positions', exact: true })).toContainText('0.001');
+      if (scenario === 'none') {
+        const free = opened.snapshot.balances.find(balance => balance.venue === instrument.venue && balance.asset_id === instrument.settlement?.asset_id);
+        if (!free) throw new Error('Expected the configured native settlement balance');
+        const balances = pane.getByRole('region', { name: 'Available balances table', exact: true });
+        const amount = balances.getByText(free.available, { exact: true });
+        await expect(amount).toBeVisible();
+        // Visibility alone passes for text clipped by the old generic table minimum.
+        const fits = await amount.evaluate(node => {
+          const scroller = node.closest<HTMLElement>('[role="region"]')!;
+          const left = scroller.getBoundingClientRect().left + scroller.clientLeft;
+          const value = node.getBoundingClientRect();
+          return scroller.scrollLeft === 0 && value.left >= left && value.right <= left + scroller.clientWidth + 1;
+        });
+        expect(fits, 'Exact free collateral must be readable without horizontally scrolling the desktop worksheet').toBe(true);
+      }
       const target = (BigInt(opened.delivery_index) + BigInt(frame.source.streams * 3)).toString();
       const seekRead = responseFor(page, 'replay');
       await page.getByLabel('Seek delivery', { exact: true }).fill(target);
@@ -108,7 +124,7 @@ for (const scenario of ['none', 'periodic', 'events', 'freeze', 'liquidation'] a
         expect(advanced.snapshot.reasons).toContain('funding_catchup_limit');
         expect(BigInt(advanced.snapshot.delivery_index)).toBeLessThan(BigInt(frame.replay!.cursor.delivery_index));
         await expect(pane.getByRole('alert')).toContainText('PAPER FROZEN');
-        await expect(pane.getByRole('button', { name: 'Submit simulated order', exact: true })).toBeDisabled();
+        await expect(pane.getByRole('button', { name: 'Review simulated order', exact: true })).toBeDisabled();
         const frozenRead = responseFor(page, 'paper/query');
         await pane.getByRole('button', { name: 'Refresh native state', exact: true }).click();
         const frozen = await result<PaperResponse>(frozenRead);
@@ -128,12 +144,34 @@ for (const scenario of ['none', 'periodic', 'events', 'freeze', 'liquidation'] a
         expect(liquidation.instrument_id).toBe(instrument.instrument_id);
         expect(liquidation.settlement_asset_id).toBe(instrument.settlement.asset_id);
         await expect(pane.getByRole('table', { name: 'Protective liquidations', exact: true })).toContainText(instrument.instrument_id);
-        await expect(pane.getByRole('table', { name: 'Perpetual positions', exact: true })).toContainText(`Debt ${advanced.snapshot.perpetual_positions[0].debt}`);
+        const position = advanced.snapshot.perpetual_positions.find(item => item.instrument_id === liquidation.instrument_id);
+        if (!position) throw new Error('Liquidated native position missing from returned snapshot');
+        expect(position.settlement_asset_id).toBe(instrument.settlement.asset_id);
+        const settlement = position.instrument.settlement;
+        if (!settlement) throw new Error('Captured native settlement metadata missing from liquidated position');
+        expect(settlement.asset_id).toBe(position.settlement_asset_id);
+        const settlementTicker = settlement.ticker || settlement.asset_id;
+        const positionRow = pane.getByRole('table', { name: 'Perpetual positions', exact: true }).getByRole('row')
+          .filter({ has: page.locator('td > strong').filter({ hasText: ` · ${position.instrument.native_symbol}` }) });
+        await expect(positionRow).toHaveCount(1);
+        const debt = positionRow.locator('dt').filter({ hasText: /^Debt$/ }).locator('+ dd');
+        await expect(debt.locator('.paper-exact')).toHaveText(position.debt ?? 'unavailable');
+        await expect(debt).toHaveText(`${position.debt ?? 'unavailable'} ${settlementTicker}`);
+        if (settlementTicker !== settlement.asset_id) {
+          const assetDisclosure = positionRow.locator('.paper-asset');
+          await expect(assetDisclosure.locator('summary')).toHaveText(`${settlementTicker} · asset ID`);
+          await assetDisclosure.locator('summary').click();
+          await expect(assetDisclosure.locator('.paper-number-native')).toBeVisible();
+          await expect(assetDisclosure.locator('.paper-number-native')).toHaveText(settlement.asset_id);
+        } else {
+          await expect(positionRow.locator('.paper-native-id').first()).toContainText(`settlement ${settlement.asset_id}`);
+        }
         return;
       }
       await pane.getByRole('button', { name: 'Prepare full reduce-only close', exact: true }).click();
       await expect(pane.getByRole('combobox', { name: 'Side', exact: true })).toHaveValue('sell');
       await expect(pane.getByRole('checkbox', { name: /^Reduce only/ })).toBeChecked();
+      await pane.getByRole('button', { name: 'Review simulated order', exact: true }).click();
       const closeRead = responseFor(page, 'paper/orders');
       await pane.getByRole('button', { name: 'Submit simulated order', exact: true }).click();
       const closed = await result<PaperResponse>(closeRead);
@@ -141,6 +179,7 @@ for (const scenario of ['none', 'periodic', 'events', 'freeze', 'liquidation'] a
       expect(closed.snapshot.orders.at(-1)?.request.reduce_only).toBe(true);
       await pane.getByRole('checkbox', { name: /^Reduce only/ }).uncheck();
       await pane.getByLabel('Native quantity — exact', { exact: true }).fill('0.001');
+      await pane.getByRole('button', { name: 'Review simulated order', exact: true }).click();
       const shortRead = responseFor(page, 'paper/orders');
       await pane.getByRole('button', { name: 'Submit simulated order', exact: true }).click();
       const short = await result<PaperResponse>(shortRead);
@@ -157,7 +196,7 @@ for (const scenario of ['none', 'periodic', 'events', 'freeze', 'liquidation'] a
       await page.getByLabel('Seek delivery', { exact: true }).fill('0');
       await page.getByRole('button', { name: 'Seek', exact: true }).click();
       await result<Frame>(rewindRead);
-      await expect(pane.getByRole('button', { name: 'Submit simulated order', exact: true })).toBeDisabled();
+      await expect(pane.getByRole('button', { name: 'Review simulated order', exact: true })).toBeDisabled();
       const restoreRead = responseFor(page, 'replay');
       await page.getByLabel('Seek delivery', { exact: true }).fill(short.delivery_index);
       await page.getByRole('button', { name: 'Seek', exact: true }).click();

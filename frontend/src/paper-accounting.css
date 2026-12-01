@@ -1,0 +1,161 @@
+.paper-accounting {
+  min-width: 0;
+  container-type: inline-size;
+  color: var(--text);
+}
+.paper-accounting .paper-accounting-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(210px, 290px);
+  gap: 8px;
+  align-items: start;
+  border-bottom: 1px solid var(--line);
+  padding: 4px 2px 7px;
+}
+.paper-accounting .paper-eyebrow {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .09em;
+  line-height: 1.45;
+  margin: 0 0 4px;
+  text-transform: uppercase;
+}
+.paper-accounting .paper-accounting-head h3 {
+  font-size: 14px;
+  margin: 0 0 5px;
+}
+.paper-accounting .paper-accounting-lede,
+.paper-accounting .paper-frontiers p {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 0;
+}
+.paper-accounting .paper-frontiers {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.paper-accounting .paper-frontiers > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  border-left: 2px solid #78a8bd;
+  background: color-mix(in srgb, #78a8bd 10%, transparent);
+  padding: 5px 8px;
+  font-size: 10px;
+}
+.paper-accounting .paper-frontiers > div:nth-child(2) {
+  border-color: #b19871;
+  background: color-mix(in srgb, #b19871 10%, transparent);
+}
+.paper-accounting .paper-frontiers strong {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.paper-accounting .paper-provenance { margin: 8px 2px; }
+.paper-accounting .paper-worksheet {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+  min-width: 0;
+}
+.paper-accounting .paper-sheet {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--line) 8%, transparent);
+  padding: 8px;
+}
+.paper-accounting .paper-sheet-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 5px 12px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+}
+.paper-accounting .paper-sheet-heading h3 { font-size: 12px; margin: 0; }
+.paper-accounting .paper-sheet-heading .paper-eyebrow { margin: 0; }
+.paper-accounting .paper-sheet .caption { margin: 6px 0; line-height: 1.5; }
+.paper-accounting .paper-native-id {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+.paper-accounting .paper-sheet table { min-width: 0; width: 100%; font-size: 11px; }
+.paper-accounting .paper-sheet th { font-size: 10px; vertical-align: bottom; }
+.paper-accounting .paper-sheet td { vertical-align: top; line-height: 1.65; }
+.paper-accounting .paper-sheet--balances table { min-width: 290px; }
+.paper-accounting .paper-sheet--perps table { min-width: 480px; }
+.paper-accounting .paper-sheet--funding table,
+.paper-accounting .paper-sheet--liquidations table { min-width: 520px; }
+.paper-accounting .paper-measures { margin: 5px 0 0; }
+.paper-accounting .paper-measure { margin: 0 0 5px; overflow-wrap: anywhere; }
+.paper-accounting .paper-measure dt { color: var(--muted); font-size: 10px; line-height: 1.3; }
+.paper-accounting .paper-measure dd { margin: 1px 0 0; font-size: 11px; }
+.paper-accounting .paper-position-table td { width: 50%; min-width: 220px; }
+.paper-accounting .paper-risk-warning { color: var(--warning); }
+.paper-accounting .paper-spot-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 8px; }
+.paper-accounting .paper-spot-position {
+  min-width: 0;
+  padding: 8px;
+  border-left: 2px solid #78a8bd;
+  background: color-mix(in srgb, #78a8bd 6%, transparent);
+}
+.paper-accounting .paper-spot-position h4 { margin: 0 0 3px; font-size: 11px; overflow-wrap: anywhere; }
+.paper-accounting .paper-measures--grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); gap: 4px 10px; }
+.paper-accounting .paper-number { display: inline-block; max-width: 100%; vertical-align: top; }
+.paper-accounting .paper-number > summary {
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border-radius: 2px;
+}
+.paper-accounting .paper-number > summary:focus-visible { outline: 2px solid #91bce8; outline-offset: 2px; }
+.paper-accounting .paper-number-hint { color: var(--muted); font-size: 10px; }
+.paper-accounting .paper-number-native {
+  display: block;
+  padding: 3px 5px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--line) 16%, transparent);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+.paper-accounting .paper-table-scroll { overflow-x: auto; }
+.paper-accounting .paper-context,
+.paper-accounting .paper-empty-evidence { margin: 7px 0; font-size: 11px; overflow-wrap: anywhere; }
+.paper-accounting .paper-context > summary,
+.paper-accounting .paper-empty-evidence > summary,
+.paper-accounting .paper-asset > summary { cursor: pointer; color: var(--muted); }
+.paper-accounting .paper-context > summary:focus-visible,
+.paper-accounting .paper-empty-evidence > summary:focus-visible,
+.paper-accounting .paper-asset > summary:focus-visible,
+.paper-accounting .paper-table-scroll:focus-visible { outline: 2px solid #91bce8; outline-offset: 2px; }
+.paper-accounting .paper-empty-evidence { border-block: 1px solid var(--line); padding: 7px 0; }
+.paper-accounting .paper-empty-evidence .empty,
+.paper-accounting .paper-empty-evidence .caption { margin: 4px 0; padding: 0; }
+.paper-accounting .paper-asset { display: inline-block; max-width: 100%; vertical-align: top; }
+.paper-accounting--archive .paper-frontiers > div { border-color: var(--warning); }
+@container (min-width: 850px) {
+  .paper-accounting .paper-worksheet { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .paper-accounting .paper-worksheet--perpetual { grid-template-columns: minmax(220px, .8fr) minmax(0, 2.2fr); }
+  .paper-accounting .paper-worksheet > :only-child,
+  .paper-accounting .paper-worksheet--perpetual .paper-sheet--spot { grid-column: 1 / -1; }
+  .paper-accounting .paper-worksheet--receipts { grid-template-columns: minmax(0, 1fr); }
+}
+@container (min-width: 1120px) {
+  .paper-accounting .paper-worksheet--receipts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 540px) {
+  .paper-accounting .paper-accounting-head { grid-template-columns: minmax(0, 1fr); }
+  .paper-accounting .paper-sheet { padding: 8px; }
+  .paper-accounting .paper-sheet-heading { display: block; }
+  .paper-accounting .paper-sheet-heading h3 { margin: 3px 0 0; }
+}
