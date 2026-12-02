@@ -1,0 +1,96 @@
+.native-system-page.native-surface {
+  container-type: inline-size;
+  --sys-space: clamp(12px, 2vw, 24px);
+  line-height: 1.5;
+}
+.native-system-page .sys-page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 8px 24px;
+  padding-bottom: 6px;
+}
+.native-system-page .sys-page-heading h1 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.2; }
+.native-system-page .sys-page-heading > p { max-width: 62ch; margin: 0; }
+.native-system-page .sys-kicker { margin: 0 0 4px; color: var(--text-secondary); font-size: 10px; letter-spacing: .07em; text-transform: uppercase; }
+.native-task-page.native-system-page.native-surface .telemetry.sys-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--text-secondary);
+  font-size: 11px;
+}
+.native-task-page.native-system-page.native-surface .diagnostics { min-width: 0; border-top: 0; padding: 0; }
+.native-task-page.native-system-page.native-surface .diagnostics > summary { padding: 5px 0; font-size: 12px; color: var(--text-secondary); }
+.native-system-page .sys-navigation { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 0 6px; border-bottom: 1px solid var(--border); }
+.native-system-page .sys-navigation button { min-height: 32px; padding: 4px 16px; background: transparent; border-color: transparent; border-radius: 0; }
+.native-system-page .sys-navigation button[aria-pressed="true"] { color: var(--text-primary); background: var(--bg-panel-alt); border-color: var(--border); box-shadow: inset 0 -2px var(--text-primary); }
+.native-system-page :is(button, summary, a, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.native-system-page :is(button, summary) { overflow-wrap: anywhere; white-space: normal; }
+.native-system-page :is(.sys-overview, .sys-working, .sys-context) { min-width: 0; }
+.native-system-page .sys-section { min-width: 0; max-width: 100%; padding: var(--sys-space) 0; border-bottom: 1px solid var(--border); }
+.native-system-page .sys-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 10px; }
+.native-system-page :is(.sys-section h2, .sys-heading h2) { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.native-system-page .sys-heading h2 { margin-bottom: 0; }
+.native-system-page .sys-section h3 { margin: 12px 0 6px; font-size: 12px; font-weight: 600; }
+.native-system-page .sys-note { color: var(--text-secondary); font-size: 12px; line-height: 1.55; margin: 8px 0; }
+.native-system-page .sys-note strong { color: var(--text-primary); font-weight: 500; }
+.native-system-page .sys-warning { color: var(--warning); }
+.native-system-page .sys-incident { padding: 10px 14px; margin-top: 8px; border-left: 2px solid var(--text-secondary); background: var(--bg-panel-alt); }
+.native-system-page .sys-incident.sys-warning { border-left-color: var(--warning); }
+.native-system-page .sys-incident h3 { margin: 0 0 6px; }
+.native-system-page .sys-incident-reason { margin: 0; font-size: 13px; }
+.native-system-page .sys-incident .sys-note { margin-bottom: 0; }
+.native-system-page .sys-evidence-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--sys-space); min-width: 0; }
+.native-system-page .sys-facts { display: grid; grid-template-columns: minmax(90px, .7fr) minmax(0, 1.5fr); gap: 6px 14px; margin: 10px 0; font-size: 12px; }
+.native-system-page .sys-facts dt { min-width: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.native-system-page .sys-facts dd { min-width: 0; margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.native-system-page .sys-facts > div { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+.native-system-page .sys-reasons { padding-left: 18px; margin: 8px 0; }
+.native-system-page :is(code, .sys-reasons, .sys-note) { overflow-wrap: anywhere; }
+.native-system-page code { font-family: var(--font-mono); font-size: 11px; }
+.native-system-page .sys-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.native-system-page .sys-scroll { min-width: 0; max-width: 100%; overflow: auto; overscroll-behavior-x: contain; }
+.native-system-page .sys-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.native-system-page .sys-table :is(th, td) { padding: 8px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.native-system-page .sys-table th { color: var(--text-secondary); font-size: 11px; font-weight: 500; }
+.native-system-page .sys-table caption { padding: 8px 0; text-align: left; color: var(--text-secondary); }
+.native-system-page :is(.evidence, .all-provider-diagnostics) { min-width: 0; margin-top: 10px; }
+.native-system-page :is(.evidence, .all-provider-diagnostics) > summary { padding: 5px 0; font-size: 12px; }
+.native-system-page pre { box-sizing: border-box; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+@container (max-width: 740px) {
+  .native-system-page .sys-evidence-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}
+@media (max-width: 700px) {
+  .native-task-page.native-system-page.native-surface { padding: 12px; }
+  .native-system-page .sys-evidence-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .native-system-page .sys-facts { grid-template-columns: minmax(90px, .8fr) minmax(0, 1.2fr); gap: 6px 10px; }
+  .native-system-page .sys-navigation button { flex: 1; padding-inline: 8px; }
+  .native-system-page .sys-incident { padding: 10px; }
+}
+.native-task-page.native-system-page.native-surface .telemetry.sys-scope { margin-bottom: 6px; }
+.native-system-page .sys-incidents { padding-block: 8px; }
+.native-system-page .sys-incidents .sys-heading { margin-bottom: 4px; }
+.native-system-page .sys-filing > summary { font-size: 12px; font-weight: 600; }
+.native-task-page.native-system-page.native-surface > * { width: 100%; max-width: 2560px; }
+.native-system-page .sys-scope-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; list-style: none; margin: 6px 0; padding: 0; }
+.native-system-page .sys-scope-chips li { padding: 1px 6px; border: 1px solid var(--border); color: var(--text-secondary); font-size: 11px; }
+.native-system-page .sys-context .sys-evidence-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.native-system-page .sys-handoff p { max-width: 80ch; }
+@container (min-width: 1300px) {
+  .native-system-page .sys-overview { display: grid; grid-template-columns: minmax(920px, 1.8fr) minmax(340px, 1fr); gap: 0 24px; align-items: start; }
+  .native-system-page .sys-context { border-left: 1px solid var(--border); padding-left: 24px; }
+  .native-system-page .sys-handoff { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; }
+  .native-system-page .sys-handoff :is(.sys-heading, .sys-actions) { grid-column: 1 / -1; }
+}
+@media (max-width: 700px) {
+  .native-system-page .sys-page-heading { flex-wrap: nowrap; align-items: baseline; gap: 12px; }
+  .native-system-page .sys-page-heading > p { max-width: 22ch; font-size: 10px; line-height: 1.3; }
+  .native-task-page.native-system-page.native-surface .telemetry.sys-scope { gap: 2px 12px; font-size: 10px; line-height: 1.4; padding: 5px 8px; }
+  .native-system-page .sys-incidents .sys-heading { margin-bottom: 2px; }
+  .native-system-page .sys-incidents .sys-note { margin-block: 4px; }
+}

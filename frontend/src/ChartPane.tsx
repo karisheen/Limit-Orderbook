@@ -9,6 +9,8 @@ import { MarketCharts } from './MarketCharts';
 import { ChartFreshness } from './Freshness';
 import { useMarketView } from './useMarketView';
 import { useChartTelemetry } from './useChartTelemetry';
+import type { ChartMeasurement } from './useChartTelemetry';
+import { useNativeChartReceipts } from './integration/NativeContext';
 import { milliseconds } from './format';
 
 export interface ChartPaneProps {
@@ -81,7 +83,15 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     }
   }, [view, views.chart.loading]);
   const [presented, setPresented] = useState<{ identity: string; view: VisualGrid; receivedAtMs: number | null; rowViewport: ChartRowViewport; mode: ChartMode } | null>(null);
-  const telemetry = useChartTelemetry(frame, active && usable ? view : null, acknowledgeVisualization);
+  const chartReceipts = useNativeChartReceipts();
+  const retainMeasurement = useCallback((measurement: ChartMeasurement) => {
+    if (chartReceipts && (id === 'heatmap' || id === 'flow')) {
+      chartReceipts.current[id] = { ...measurement, pane_id: id, clock_scope_revision: clockScopeRevision };
+    }
+  }, [chartReceipts, id, clockScopeRevision]);
+  const telemetry = useChartTelemetry(frame, active && usable ? view : null, acknowledgeVisualization, {
+    clockScopeRevision, onMeasurement: retainMeasurement,
+  });
   const onPresented = useCallback((painted: VisualGrid | null, receivedAtMs: number | null, rowViewport: ChartRowViewport | null, mode: ChartMode | null) => {
     setPresented(previous => painted === null || rowViewport === null || mode === null ? null : previous?.view === painted && previous.receivedAtMs === receivedAtMs && previous.identity === identity && previous.mode === mode && previous.rowViewport.first === rowViewport.first && previous.rowViewport.count === rowViewport.count ? previous : { identity, view: painted, receivedAtMs, rowViewport, mode });
   }, [identity]);
@@ -209,7 +219,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
       inspectorOpen={inspectorOpen} inspectorId={`${id}-inspector`} onInspectorClose={closeContext} exactRequest={exactRequest}
       currentAdmission={frame ? `Current session ${frame.session_id} · generation ${frame.generation}${frame.replay ? ` · admission D${frame.replay.cursor.delivery_index} / event ${frame.replay.cursor.event_index}` : ' · live admission'}; not the historical sample reference` : 'Current session admission unavailable'}
       diagnostics={<details className="chart-pane-diagnostics"><summary>Paint & cursor diagnostics</summary>
-      <div className="chart-timing" data-testid="chart-telemetry" data-view-id={telemetry.measurement?.view_id}>Chart draw {milliseconds(telemetry.measurement?.draw_ms)} · Chart receive→paint {milliseconds(telemetry.measurement?.receive_ms)} · Chart publish→ACK ≤ {milliseconds(telemetry.measurement?.upper_bound_ms)}</div>
+      <div className="chart-timing" data-testid="chart-telemetry" data-view-id={telemetry.measurement?.view_id}>Chart draw {milliseconds(telemetry.measurement?.draw_ms)} · Chart receive→paint {milliseconds(telemetry.measurement?.receive_ms)} · Chart publish→ACK {telemetry.measurement?.upper_bound_ms == null ? 'unavailable' : `≤ ${telemetry.measurement.upper_bound_ms} ms`}</div>
       <p>CPU draw and two visible animation-frame paint opportunities; ACK is a conservative round-trip upper bound, not GPU completion or one-way latency.</p>
       <p>Last measured view: {telemetry.measurement?.view_id ?? 'unavailable'}</p>
       <div className="linked-readout">{linked ? 'Linked' : 'Local'} cursor · source monotonic ns {paneCursor?.time_ns ?? '—'} · exact price {paneCursor?.price ?? '—'}</div>

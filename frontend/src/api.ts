@@ -30,6 +30,7 @@ export interface Level { price: DecimalText; quantity: DecimalText }
 export interface Book {
   instrument_id: string; bids: Level[]; asks: Level[]; quality: Quality;
   asof: Reference; revision: string;
+  key?: SubscriptionStatus['key']; segment_id?: string; connection_epoch?: string; metadata_version?: string;
   presentation: { depth_limit: number; bids_omitted: number; asks_omitted: number };
 }
 export interface Metric {

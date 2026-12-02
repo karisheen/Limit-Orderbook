@@ -1,0 +1,317 @@
+[
+  {
+    "file": "qualified-system.png",
+    "subject": "Qualified main, default System",
+    "source": "In-memory synthetic demo",
+    "admission": "D169 / 6970",
+    "viewport_css": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "a25bf85df7b9a391ca856226d18af0c701cdf2f33797f6dd0b857372c0c7bb9d",
+    "app_css_sha256": "f5530f3351e44b4e5f3427efbe22d689eb6e4b09feb2fa622d98820e569f7f74",
+    "sha256": "6920cf077632fe7a3249d734338102805922a75b24da99c0627012d43cfc2f01",
+    "bytes": 123955,
+    "pixels": [
+      1440,
+      900
+    ],
+    "derivation": "original frame with opaque identifier masks"
+  },
+  {
+    "file": "system-overview.png",
+    "subject": "Explicit unconfigured financial read, selected book ready, no matching managed capture",
+    "source": "In-memory synthetic demo",
+    "admission": "D169 / 6970",
+    "viewport_css": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "269c2de6eb717e444bf11cdae9bdace99d0b39ce4a1cf01ca421e753ad859207",
+    "bytes": 190659,
+    "pixels": [
+      1440,
+      900
+    ],
+    "derivation": "original frame with opaque identifier masks"
+  },
+  {
+    "file": "raw-book-phone.png",
+    "subject": "Stage duration and common-scale marks on phone",
+    "source": "Controlled offline BTC book supervisor",
+    "admission": "One completed raw observation, not a replay delivery",
+    "viewport_css": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "b8205ca49ab724e84b42fa5a60e0ab38bbfd6b90c3ac1a103140b5daf324ba07",
+    "bytes": 40883,
+    "pixels": [
+      390,
+      508
+    ],
+    "derivation": "unscaled crop \u00b7 unmasked"
+  },
+  {
+    "file": "raw-context-absent.png",
+    "subject": "No completed observation alongside measured zero queued/processed frames",
+    "source": "Controlled offline BTC context supervisor",
+    "admission": "Same registry, independent context channel",
+    "viewport_css": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "a282183b9973f5ef753bbaa9b04936edd8fb10ef61c76dac124abf06e68f9dfa",
+    "bytes": 69504,
+    "pixels": [
+      390,
+      844
+    ],
+    "derivation": "original frame with opaque identifier masks"
+  },
+  {
+    "file": "analytical-loss.png",
+    "subject": "Affected market owner and independently recording capture; live financial read withheld",
+    "source": "Controlled offline two-owner BTC/ETH registry",
+    "admission": "Analytical admission closed for A",
+    "viewport_css": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "65b59c0b852cef4a6677755497dc4ea8be3de47bb88b541bad988452608abf02",
+    "bytes": 88550,
+    "pixels": [
+      1370,
+      405
+    ],
+    "derivation": "unscaled crop \u00b7 unmasked"
+  },
+  {
+    "file": "capture-complete.png",
+    "subject": "Owning Capture workflow after the single native Stop; analytical error persists",
+    "source": "Controlled offline BTC capture",
+    "admission": "Terminal capture status, not missing-history reconstruction",
+    "viewport_css": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "3aa27260ae7be61bebe4388f71910a53adb657f7870f440bf36a646bf37ce9e9",
+    "bytes": 79921,
+    "pixels": [
+      1370,
+      491
+    ],
+    "derivation": "unscaled crop with opaque identifier masks"
+  },
+  {
+    "file": "pane-receipts.png",
+    "subject": "Two independently acknowledged historical paints",
+    "source": "In-memory synthetic demo",
+    "admission": "D169 / 6970",
+    "viewport_css": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "79f61e75e56969ee6c6f02ab204f40325231693e849c00ce2f0337d0c8a7f6ec",
+    "bytes": 50386,
+    "pixels": [
+      1369,
+      337
+    ],
+    "derivation": "unscaled crop \u00b7 unmasked"
+  },
+  {
+    "file": "ambiguous-seek.png",
+    "subject": "Real seek committed on original owner while browser received no mutation acknowledgement",
+    "source": "In-memory synthetic demo, held response",
+    "admission": "D2 / 6970",
+    "viewport_css": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "ca7c6cb0b361aec8542037a9e0145587ca17b521cac6a257b3a0e4152efa8fcb",
+    "bytes": 136439,
+    "pixels": [
+      1370,
+      767
+    ],
+    "derivation": "unscaled crop with opaque identifier masks"
+  },
+  {
+    "file": "gap.png",
+    "subject": "Selected analytical book degraded; exposed accounting retained at D874",
+    "source": "Verified PR3 synthetic recording",
+    "admission": "D875 / 1744",
+    "viewport_css": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "de6a5429994b5368da2c0d6a9df4405e3a1955199536d79182e628e0e11639e9",
+    "bytes": 119864,
+    "pixels": [
+      1363,
+      585
+    ],
+    "derivation": "unscaled crop \u00b7 unmasked"
+  },
+  {
+    "file": "recovered-frozen.png",
+    "subject": "Recovered selected book, no retained non-history trade at this cut, still-frozen accounting",
+    "source": "Verified PR3 synthetic recording",
+    "admission": "D882 / 1744",
+    "viewport_css": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "deeea3a6b99e732fcb3dd898e70cb1de3b95ca527f142d5c3d45f470c2aa0a5d",
+    "bytes": 202864,
+    "pixels": [
+      1440,
+      1000
+    ],
+    "derivation": "original frame with opaque identifier masks"
+  },
+  {
+    "file": "frozen-phone.png",
+    "subject": "At 390 CSS pixels the two delivery frontiers and explicit warning remain visible",
+    "source": "Verified PR3 synthetic recording",
+    "admission": "D882 / 1744",
+    "viewport_css": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "2bbfbb813ab6da2ce179c6176672b6d84dcd8707a9cf548c55378bd4ce0ccbd1",
+    "bytes": 79975,
+    "pixels": [
+      390,
+      844
+    ],
+    "derivation": "original frame with opaque identifier masks"
+  },
+  {
+    "file": "retention-frontiers.png",
+    "subject": "Later market and retained D874 financial prefix; bounded cursor, inclusive floors, highwater and has_more",
+    "source": "Verified PR3 synthetic recording",
+    "admission": "D884 / 1744",
+    "viewport_css": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "d24e537dc282cb8831ddf20263f266720cdef49df667b0f5fe329f4d280d3944",
+    "bytes": 107227,
+    "pixels": [
+      1363,
+      658
+    ],
+    "derivation": "unscaled crop \u00b7 unmasked"
+  },
+  {
+    "file": "empty-admission.png",
+    "subject": "Explicit reset to an empty admitted demo prefix; no selected validated book",
+    "source": "In-memory synthetic demo",
+    "admission": "D0 / 6970",
+    "viewport_css": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "f2025385b77196de7772fb9e44fee629cd1d195f39d27a39c0f1403a7d09bb2b",
+    "bytes": 77146,
+    "pixels": [
+      1363,
+      390
+    ],
+    "derivation": "unscaled crop \u00b7 unmasked"
+  },
+  {
+    "file": "wide-channel.png",
+    "subject": "Three-region wide channel inspection: selected population, exact nanosecond spans and full-key supervisor measures",
+    "source": "Controlled offline BTC book supervisor",
+    "admission": "One native raw observation; no replay delivery",
+    "viewport_css": [
+      2560,
+      1440
+    ],
+    "dpr": 1,
+    "theme": "Graphite",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "ea353c1704c492f0478ac7425bf808fd478d537da3084aa84ef0efb87bc70219",
+    "bytes": 158621,
+    "pixels": [
+      2269,
+      580
+    ],
+    "derivation": "unscaled crop with opaque identifier masks"
+  },
+  {
+    "file": "paper-frontiers.png",
+    "subject": "Independent Paper-theme owner, same frozen/accounting scenario; unscaled high-density comparison",
+    "source": "Verified PR3 synthetic recording",
+    "admission": "D882 / 1744",
+    "viewport_css": [
+      1920,
+      1080
+    ],
+    "dpr": 2,
+    "theme": "Paper",
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "sha256": "5c2e2aca705d29863fcdf81342f9604539f2d388efadee135b11b4cba98542f9",
+    "bytes": 107358,
+    "pixels": [
+      2356,
+      634
+    ],
+    "derivation": "unscaled crop \u00b7 unmasked"
+  }
+]

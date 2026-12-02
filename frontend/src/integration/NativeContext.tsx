@@ -7,6 +7,7 @@ import { useWorkspacePreferences } from '../workspace';
 import type { WorkspacePreferences, WorkspaceState } from '../workspace';
 import { financialInstrumentsForSelection, retainConfirmedCatalog } from './nativeWorkspace';
 import type { ConfirmedCatalog, NativeMetadataFrame } from './nativeWorkspace';
+import type { ChartPaneReceipt } from '../useChartTelemetry';
 
 interface NativeContextValue {
   terminal: TerminalController;
@@ -21,6 +22,7 @@ interface NativeContextValue {
   workspace: WorkspaceState;
   fence: string;
   usable: boolean;
+  chartReceipts: { current: Record<'heatmap' | 'flow', ChartPaneReceipt | null> };
 }
 
 const NativeContext = createContext<NativeContextValue | null>(null);
@@ -32,6 +34,8 @@ export function NativeProvider({ children }: { children: ReactNode }) {
   const terminal = useTerminal(preferences);
   const { frame, select, source } = terminal;
   const confirmedCatalog = useRef<ConfirmedCatalog | null>(null);
+  // Two document-local receipts only; paint never schedules a provider render.
+  const chartReceipts = useRef<Record<'heatmap' | 'flow', ChartPaneReceipt | null>>({ heatmap: null, flow: null });
   const sessionId = frame?.session_id;
   const generation = frame?.generation;
   const sourceId = frame?.source.id;
@@ -107,7 +111,7 @@ export function NativeProvider({ children }: { children: ReactNode }) {
     }));
   }, [fence, sourceId, sourceMode, resetViews, setPreferences]);
   const value = useMemo(() => ({ terminal, preferences, updatePreferences, instrument, instruments, financialInstruments, connected,
-    selectInstrument, selectSource, workspace, fence, usable }),
+    selectInstrument, selectSource, workspace, fence, usable, chartReceipts }),
   [terminal, preferences, updatePreferences, instrument, instruments, financialInstruments, connected, selectInstrument, selectSource, workspace, fence, usable]);
   return <NativeContext.Provider value={value}>{children}</NativeContext.Provider>;
 }
@@ -116,4 +120,9 @@ export function useNativeTerminal() {
   const context = useContext(NativeContext);
   if (!context) throw new Error('useNativeTerminal must be used within NativeProvider.');
   return context;
+}
+
+// ChartPane also has standalone consumers outside NativeProvider.
+export function useNativeChartReceipts() {
+  return useContext(NativeContext)?.chartReceipts ?? null;
 }

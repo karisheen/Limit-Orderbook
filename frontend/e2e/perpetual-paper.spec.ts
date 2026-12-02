@@ -130,6 +130,40 @@ for (const scenario of ['none', 'periodic', 'events', 'freeze', 'liquidation'] a
         const frozen = await result<PaperResponse>(frozenRead);
         expect(frozen.snapshot.delivery_index).toBe(advanced.snapshot.delivery_index);
         expect(frozen.snapshot.perpetual_positions).toEqual(advanced.snapshot.perpetual_positions);
+        // A connected System read cannot promote the advanced market cursor into
+        // recovered accounting. Use the same genuine native frozen run and prefix.
+        await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
+        const system = page.getByRole('region', { name: 'System', exact: true });
+        await system.getByRole('button', { name: 'Overview', exact: true }).click();
+        const writes: string[] = [];
+        page.on('request', request => {
+          const path = new URL(request.url()).pathname;
+          if (request.method() === 'POST' && path.startsWith('/api/v1/')
+            && !['/api/v1/paper/query', '/api/v1/market-data'].includes(path)) writes.push(path);
+        });
+        for (let read = 0; read < 2; read++) {
+          const evidenceRead = responseFor(page, 'paper/query');
+          await system.getByRole('button', { name: 'Read workflow evidence', exact: true }).click();
+          const evidence = await result<PaperResponse>(evidenceRead);
+          expect(evidence.session_id).toBe(frame.session_id);
+          expect(evidence.generation).toBe(frame.generation);
+          expect(evidence.snapshot.run?.run_id).toBe(runId);
+          expect(evidence.snapshot.delivery_index).toBe(frozen.snapshot.delivery_index);
+          expect(evidence.snapshot.reasons).toEqual(frozen.snapshot.reasons);
+          const accounting = system.getByTestId('system-accounting');
+          await expect(accounting).toHaveAttribute('data-run-id', runId);
+          await expect(accounting).toHaveAttribute('data-accounting-delivery', evidence.snapshot.delivery_index);
+          await expect(accounting).toHaveAttribute('data-envelope-delivery', evidence.delivery_index);
+          await expect(accounting).toContainText('Frozen · last valid accounting prefix');
+          await expect(accounting.getByRole('alert')).toContainText('paper_frozen');
+          await expect(accounting.getByRole('alert')).toContainText('reading does not resume or revalue');
+          await accounting.getByText('Native reasons, read identity and accounting clock', { exact: true }).click();
+          await expect(accounting.getByText('funding_catchup_limit', { exact: true })).toBeVisible();
+          await expect(accounting).toContainText('Reading again does not settle skipped funding.');
+          await expect(accounting.getByRole('img')).toHaveAttribute('aria-label', `Accounting prefix D${evidence.snapshot.delivery_index}; Market envelope D${evidence.delivery_index}; accounting behind read-time market; ordinal comparison, not elapsed time`);
+          await expect(page.locator('.status')).toContainText('Connected');
+        }
+        expect(writes).toEqual([]);
         return;
       }
       if (mode === 'none') expect(advanced.snapshot.funding_payments).toEqual([]);

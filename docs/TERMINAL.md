@@ -82,7 +82,7 @@ command header:
 | **Capture & Replay** | Search managed recordings and registered replay sources, inspect frozen scope, deliberately load an eligible source, navigate exact deliveries, or read a bounded event window. |
 | **Simulation** | Full-page **Paper** by default, with **Costs & proposed risk** and **Journal** tabs. |
 | **Research** | Full-page read-only **Research** reports by default, with **Core analytics**, **Alerts** and **Context** tabs. Alert edits remain explicit; this is not browser research execution. |
-| **System** | Inline **Diagnostics**, selected-market reasons and provider/transport telemetry. |
+| **System** | One native evidence workbench: **Overview** incident triage and explicit workflow reads, **Channels** scoped book/trade and shared ingestion evidence, **Timing** latest owner observations and passive last-painted receipts. |
 
 The directory opens destinations, existing chart views and control surfaces.
 Its preset and saved-layout results only expose their controls; apply or load
@@ -294,7 +294,7 @@ popover and returns focus to its summary. Floating source/workspace, watchlist,
 DOM settings and tape settings disclosures close on outside interaction or
 **Escape**. Capture & Replay is an inline workspace, not a floating disclosure;
 opening Watchlist does not close its capture controls. **System → Diagnostics**
-opens inline and stays open across reconnects.
+opens the inline evidence workbench; its sections do not create another session.
 
 **Saved layouts** contains **Saved layout**, **Layout name**, **Save layout**,
 **Load layout**, **Rename layout** and **Delete layout**. Save up to **12** unique
@@ -929,12 +929,70 @@ The [PR5 decision](terminal-b2-pr5/decision.md) and
 [handoff](terminal-b2-pr5/handoff.md) describe these presentation boundaries,
 not executed verification or release approval.
 
+## System evidence workbench
+
+Open **System** from **Task navigation** or search for it in the **Function
+directory**. The session band's **Diagnostics** action opens the same inline
+workbench. Expand **Diagnostics** if collapsed, then select **Overview**,
+**Channels** or **Timing**. These named sections are the same on desktop and
+mobile; narrow layouts stack evidence rather than changing its native scope.
+Use Tab to reach buttons/disclosures and Enter/Space to activate them. Exact
+IDs and raw reasons are available in disclosures; no color-only health verdict
+is required.
+
+1. **Overview:** start with **Incident triage**, then compare selected book,
+   retained trades, pinned metadata and source provenance independently.
+   Provider availability is in **Directory & exact diagnostics**, not a verdict
+   on the selected channel. No reported incident is not proof of complete history.
+2. Press **Read workflow evidence** to request capture and bounded
+   market-retention evidence, plus Paper evidence **only in demo/replay**.
+   **Live Paper is unavailable in System:** its native query can advance
+   accounting time, settle funding or freeze a run, so System does not issue
+   it even when this button is pressed. **Inspect Simulation** navigates to
+   the existing workflow, which retains its own native accounting/read behavior.
+   Permitted System reads do not poll or mutate a workflow.
+   The requests are independent, not an atomic snapshot; one error does not
+   turn another population into zero. Compare accounting delivery with the
+   read's market frontier, not just the latest replay cursor. The PR5 continuity
+   example held accounting at **D874** while market reached **D882**: that
+   later book snapshot did not thaw accounting or prove trade-channel recovery.
+   Leaving Overview, hiding the document, an ownership/metadata boundary,
+   disconnect, seek/loading or mutation-busy state discards these reads.
+   Return and press the button deliberately for another observation.
+3. **Channels:** inspect selected-primary book/trade evidence separately from
+   registry-wide shared ingestion. Use **Venue evidence filter** and **Channel
+   evidence** to inspect the full venue/API/instrument/channel/depth/aggregation
+   key; filtering does not change subscriptions. Demo/replay has no live raw
+   ingestion population. An absent observation is unavailable, not a zero queue.
+4. **Timing:** distinguish owner analytical queued-plus-in-flight deliveries
+   from raw queued frames in Channels. Highwaters/counters are cumulative;
+   durations are latest observations, not averages or throughput. Frame
+   receive→two-rAF paint opportunity and publish→ACK bounds are not chart,
+   exchange or GPU latency. Passive pane receipts are explicitly **LAST, not
+   current**, can outlive a scope change within this document, and disappear
+   on reload. System does not query or paint charts to refresh them.
+
+**Inspect Simulation**, **Inspect Capture** and the **Market**, **Capture &
+Replay** and **Simulation** handoff buttons only navigate. They do not change
+the ledger, move replay, start/stop recording or repair missing evidence.
+**Reconnect** in the session band is a separate explicit lifecycle operation:
+it creates an independent owner, not recovered accounting. Inspect ambiguous
+mutations on the existing owner before considering any deliberate repeat.
+Capture owner retirement and writer finalization are separate; inspect the
+exact capture's terminal state rather than assuming an empty registry settled it.
+
+For native field populations, stage ordering, clocks, bounds and retention,
+see [System evidence contracts](terminal-b2-pr6/contracts.md). The
+[PR6 decision](terminal-b2-pr6/decision.md) records R8 rationale and limits;
+[retained adverse observations](terminal-b2-pr6/negative-outcomes.md) distinguish
+earlier unresolved failures from possible bounded observations on a future
+occurrence. These directions are not a new verification or release claim.
+
 ## Quality, lifecycle and safety
 
-Open **System** to inspect the already-open inline **Diagnostics**. The session
-band's **Diagnostics** action reaches the same surface; **Reconnect terminal**
-remains an explicit operation. Entering System does not reconnect or repair
-missing history.
+System's scoped evidence views are described above. **Reconnect terminal**
+remains an explicit operation. Entering System does not reconnect, thaw
+accounting or repair missing history.
 
 Transport connection, source readiness and market evidence quality are distinct.
 Exact source/instrument details retain quote, settlement, feed scope and native
