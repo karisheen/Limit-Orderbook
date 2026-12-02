@@ -1,0 +1,17 @@
+# Owner decision and PR 7 handoff
+
+**Stop here.** This candidate changes System presentation and qualification tooling, not native ingestion, playback, recorder policy or financial authority. The owner decision is whether to accept this exact local candidate and its [measured limitations](verification.md). Acceptance, preparing a publication candidate, pushing, opening a PR, merging and release are separate actions. No live connection or PR 7 implementation is part of this handoff.
+
+## What a later operator must preserve
+
+- Keep **one document, one native session**, the live display bridge and its independent page population. Changing a System section or a channel filter must not replace the owner, seek, subscribe, adopt a run, start/stop a capture, or generate analytical paints. Closing System, hiding the document, loss of authority or a changed generation invalidates one-shot workflow results. Re-entry is not consent to reread.
+- Keep market receipt, analytical admission, capture writer, Paper accounting and pane presentation separate. The representative fixture has a recovered book at **D882**, first later trade at **D884**, and frozen accounting at **D874**. Those are delivery coordinates; their difference is not milliseconds, a lost-message count or money. A complete recording can include genuine continuity gaps. Do not backfill or revalue the ledger.
+- Do not issue a live `/paper/query` from read-only System: despite its name it can advance native accounting time. Simulation owns that operation. Preserve exact input units, accounting clock/revision, financial commands, read-only archive semantics and run-source eligibility.
+- An ambiguous mutation stays ambiguous even when the requested cursor appears. Inspect the original owner and relevant generation. A reconnect replaces the owner, resets replay and can finalize a recording; it is not an acknowledgement or repair. Preserve the existing mutation deadlines. For uncertain Stop, inspect terminal status and release of the exact capture ID, not just the session registry.
+- The [historical adverse observations](negative-outcomes.md) remain unresolved on their original populations. A later successful controlled observation is not a diagnosis. Keep earlier failures and later corrective receipts separate.
+
+## First task **only if PR 7 is authorized**
+
+From the then-verified qualified main, build a release-decision matrix for R1–R8 using the **actual merged asset identities** and original retained evidence for PRs 1–6. Pick one real synthetic-recording journey across Market → Capture → Simulation → System and back. Match origin, primary, clock, generation/admission, preserved layout/theme, exact ledger frontier and teardown. Compare an independent second document; verify the hidden owner does not perform pane or diagnostic work and that a frozen ledger stays frozen. Assess keyboard/accessibility and operator-safe rollback on the actual build. Do not start by adding instrumentation, retuning capacities, rerunning unexplained historical faults, or connecting a venue. The matrix and evidence inform a separate owner release decision; they are not that decision.
+
+**Rollback:** revert only this milestone's presentation and supporting qualification tools at an operator-safe boundary. Keep ledgers, commands, archives, recordings, incident reasons and preferences intact. A code revert cannot cancel an order, undo a capture Stop, restore an earlier accounting prefix or decide the outcome of an outstanding mutation.
