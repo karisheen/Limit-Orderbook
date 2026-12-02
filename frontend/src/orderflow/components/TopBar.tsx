@@ -1,6 +1,6 @@
 // Adapted from zadescoxp/order-flow-screener (Apache-2.0), revision 2b451b5. Modified for Limit Orderbook: Vite integration, strict typing and local workspace.
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useSessionStore } from "@/lib/session/SessionContext";
 import type { PanelVisibility, Timeframe, VenueSelection } from "@/lib/types/market";
 import { THEME_OPTIONS, type Theme } from "@/lib/theme";
@@ -61,7 +61,7 @@ export function DisplayControls({ request }: { request: ControlRequest | null })
   );
 }
 
-export default function TopBar() {
+export default function TopBar({ children }: { children?: ReactNode }) {
   const { terminal, connected, instruments, instrument, selectInstrument, preferences, updatePreferences } = useNativeTerminal();
   const symbol = useSessionStore((s) => s.symbol);
   const venue = useSessionStore((s) => s.venue);
@@ -235,6 +235,7 @@ export default function TopBar() {
             </dl> : <p>Native primary unavailable</p>}
           </div>
         </details>
+        {children}
       </div>
     </header>
   );

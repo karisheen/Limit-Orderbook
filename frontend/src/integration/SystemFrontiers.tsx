@@ -111,7 +111,7 @@ export function SystemFrontiers({ navigate }: { navigate: (destination: Destinat
   const currentMarket = visible && connected && !busy && frame && !['loading', 'seeking'].includes(frame.status) ? frame : null;
   return <section className="system-frontiers" aria-label="Workflow evidence" data-testid="system-frontiers">
     <header className="system-frontiers-heading">
-      <div><h3>Workflow frontiers</h3><p className="caption">Independent native evidence · read once, never polled.</p></div>
+      <div><h2>Workflow frontiers</h2><p className="caption">Independent native evidence · read once, never polled.</p></div>
       <button type="button" onClick={read} disabled={!ownerReadable || !visible || pending}>Read workflow evidence</button>
     </header>
     {!ownerReadable && <p className="caption" role="status">A known connected owner is required. Evidence is cleared while changing source, disconnected, loading, seeking or busy.</p>}
@@ -125,11 +125,11 @@ export function SystemFrontiers({ navigate }: { navigate: (destination: Destinat
         <h4 role="rowheader">Financial</h4>
         <div role="cell">
           {frame?.source.mode === 'live' ? <>
-            <strong className="system-frontier-warning">Live accounting unavailable to read-only inspection</strong>
+            <strong className="system-frontier-state system-frontier-warning">Live accounting unavailable to read-only inspection</strong>
             <details><summary>Why System does not read live accounting</summary><p>Native /paper/query can advance accounting time and settle funding or freeze the run. System does not issue this request for live sources, even if accounting might already be frozen. Use Simulation for the deliberate existing operator workflow.</p></details>
           </> : <ReadState evidence={paper} idleText="Accounting not read · no prefix inferred." />}
           {financial && <>
-            <strong className={financial.reasons.includes('paper_frozen') ? 'system-frontier-warning' : undefined}>{financial.state}</strong>
+            <strong className={`system-frontier-state${financial.reasons.includes('paper_frozen') ? ' system-frontier-warning' : ''}`}>{financial.state}</strong>
             {financial.comparable ? <div className="system-frontier-graphic" role="img" aria-label={`Accounting prefix D${financial.accountingDelivery}; Market envelope D${financial.envelope.delivery_index}; ${financial.relation === 'same' ? 'same native delivery' : 'accounting behind read-time market'}; ordinal comparison, not elapsed time`}>
               <span>Accounting prefix <b>D{financial.accountingDelivery}</b></span><span className="system-frontier-link" aria-hidden="true" /><span>Market envelope <b>D{financial.envelope.delivery_index}</b></span>
               <small>{financial.relation === 'same' ? 'Same native delivery' : 'Accounting behind market'} · at paper read, not latest market · ordinal, not elapsed time</small>
@@ -148,15 +148,15 @@ export function SystemFrontiers({ navigate }: { navigate: (destination: Destinat
               <p>Retained balances and accounting exposure are separate from book marks and unrealized values. Exact balances, positions and valuation reasons belong in Simulation; no totals or browser valuation here.</p>
             </details>
           </>}
-          <button type="button" onClick={() => navigate('simulation')}>Inspect Simulation</button>
+          <div className="system-frontier-actions"><button type="button" onClick={() => navigate('simulation')}>Inspect Simulation</button><span>Navigation only</span></div>
         </div>
       </div>
       <div className="system-frontier-row" role="row">
         <h4 role="rowheader">Market</h4>
         <div role="cell">
           {currentMarket ? <>
-            <strong>Selected-market readiness: {currentMarket.health.ready ? 'ready' : 'not ready'}</strong>
-            <p className="system-frontier-market-state">Latest frame · {currentMarket.status}{currentMarket.replay ? ` · D${currentMarket.replay.cursor.delivery_index}` : ' · delivery unavailable in live frame'}{currentMarket.health.reasons.length > 0 && <> · <code>{currentMarket.health.reasons[0]}</code></>}</p>
+            <strong className="system-frontier-state">Selected-market readiness: {currentMarket.health.ready ? 'ready' : 'not ready'}</strong>
+            <p className="system-frontier-market-state"><span>Latest frame · {currentMarket.status}</span><b>{currentMarket.replay ? `D${currentMarket.replay.cursor.delivery_index}` : 'Delivery unavailable in live frame'}</b>{currentMarket.health.reasons.length > 0 && <code>{currentMarket.health.reasons[0]}</code>}</p>
             <details><summary>Selected market, native health and book quality</summary>
               <p>{currentMarket.source.mode} · {currentMarket.selection.instrument_id ?? 'Selected instrument unavailable'} · {currentMarket.source.synthetic ? 'synthetic' : 'not marked synthetic'}</p>
               <Reasons reasons={currentMarket.health.reasons} />
@@ -172,15 +172,15 @@ export function SystemFrontiers({ navigate }: { navigate: (destination: Destinat
         <div role="cell">
           <ReadState evidence={capture} idleText="Managed capture not read." />
           {captures && (captures.length ? captures.map(row => <div className="system-capture-evidence" key={row.id} data-recording-id={row.id} data-relation={row.relation}>
-            <strong>{row.status} · {row.relation === 'owner' ? 'owned at read' : row.relation === 'admitted-source' ? 'exact admitted recording source' : 'previously owned · now released'}</strong>
+            <strong className="system-frontier-state">{row.status} · {row.relation === 'owner' ? 'owned at read' : row.relation === 'admitted-source' ? 'exact admitted recording source' : 'previously owned · now released'}</strong>
             <details><summary>Capture identity, declared scope and native reasons</summary>
               <p>{row.label || 'Managed capture'} · {row.id}</p>
               <p>{row.scope === null ? 'Declared scope unavailable' : `Declared ${row.scope} scope · ${row.instruments} instruments · ${row.channels} channels`}{row.selectedIncluded === null ? '' : row.selectedIncluded ? ' · selected instrument included' : ' · selected instrument outside declared scope'}</p>
               <Reasons reasons={row.reasons} />
               <p>Exact admitted recording source is not ownership. Released ownership alone does not prove a complete capture.</p>
             </details>
-          </div>) : <strong>No capture matched this inspection scope.</strong>)}
-          <button type="button" onClick={() => navigate('capture')}>Inspect Capture</button>
+          </div>) : <strong className="system-frontier-state">No capture matched this inspection scope.</strong>)}
+          <div className="system-frontier-actions"><button type="button" onClick={() => navigate('capture')}>Inspect Capture</button><span>Navigation only</span></div>
         </div>
       </div>
     </div>

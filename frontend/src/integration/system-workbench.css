@@ -54,6 +54,8 @@
 .native-system-page :is(code, .sys-reasons, .sys-note) { overflow-wrap: anywhere; }
 .native-system-page code { font-family: var(--font-mono); font-size: 11px; }
 .native-system-page .sys-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.native-system-page .sys-actions button { min-height: 32px; padding: 5px 10px; color: var(--text-primary); background: transparent; border: 1px solid var(--border); box-shadow: none; }
+.native-system-page .sys-actions button:hover { background: var(--bg-panel-alt); border-color: var(--text-secondary); }
 .native-system-page .sys-scroll { min-width: 0; max-width: 100%; overflow: auto; overscroll-behavior-x: contain; }
 .native-system-page .sys-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .native-system-page .sys-table :is(th, td) { padding: 8px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
@@ -81,11 +83,17 @@
 .native-system-page .sys-scope-chips li { padding: 1px 6px; border: 1px solid var(--border); color: var(--text-secondary); font-size: 11px; }
 .native-system-page .sys-context .sys-evidence-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .native-system-page .sys-handoff p { max-width: 80ch; }
-@container (min-width: 1300px) {
-  .native-system-page .sys-overview { display: grid; grid-template-columns: minmax(920px, 1.8fr) minmax(340px, 1fr); gap: 0 24px; align-items: start; }
+.native-system-page .sys-handoff .sys-handoff-safety { margin: 0 0 12px; padding-left: 12px; border-left: 2px solid var(--text-secondary); }
+.native-system-page .sys-operating-constraints { margin-top: 16px; font-size: 12px; }
+.native-system-page .sys-operating-constraints > summary { padding-block: 5px; color: var(--text-secondary); }
+.native-system-page .sys-constraint-list { display: grid; gap: 12px; margin-top: 10px; }
+.native-system-page .sys-constraint-list > section { min-width: 0; padding-left: 12px; border-left: 1px solid var(--border); }
+.native-system-page .sys-constraint-list h3 { margin-top: 0; }
+@container (min-width: 1050px) {
+  .native-system-page .sys-overview { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(280px, 1fr); gap: 0 24px; align-items: start; }
   .native-system-page .sys-context { border-left: 1px solid var(--border); padding-left: 24px; }
-  .native-system-page .sys-handoff { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; }
-  .native-system-page .sys-handoff :is(.sys-heading, .sys-actions) { grid-column: 1 / -1; }
+  .native-system-page .sys-handoff { grid-column: 1 / -1; }
+  .native-system-page .sys-constraint-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
 }
 @media (max-width: 700px) {
   .native-system-page .sys-page-heading { flex-wrap: nowrap; align-items: baseline; gap: 12px; }

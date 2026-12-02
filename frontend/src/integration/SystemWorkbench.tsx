@@ -176,10 +176,16 @@ export function SystemWorkbench({ navigate, diagnosticsRef, providerDiagnostics 
         </div>
         <section className="sys-section sys-handoff" aria-labelledby="sys-handoff-heading">
           <div className="sys-heading"><h2 id="sys-handoff-heading">Inspect with the owner</h2><span className="sys-kicker">Navigation only</span></div>
+          <p className="sys-note sys-handoff-safety"><strong>No recovery or mutation runs here.</strong> Market recovery does not resume or revalue accounting. Inspect paper and capture state before any deliberate reselection.</p>
           <div className="sys-actions"><button onClick={() => navigate('market')}>Market</button><button onClick={() => navigate('capture')}>Capture &amp; Replay</button><button onClick={() => navigate('simulation')}>Simulation</button></div>
-          <p className="sys-note">System does not query live paper accounting: the native query can advance settlement or freeze the run. Live accounting state stays unavailable here; inspect it only in its owning workflow, whose native read semantics still apply. Connected transport and advancing market evidence cannot establish accounting health.</p>
-          <p className="sys-note">No recovery or mutation runs here. Reconnection creates a NEW independent owner and resets replay; the old owner’s active capture finalizes separately. Owner absence alone does not prove capture finalization: inspect that capture’s terminal state.</p>
-          <p className="sys-note">Analytical queue overflow is loss of analytical history and requires investigation of native ingestion; reconnecting cannot recover missing observations or fix capacity. Reselection starts fresh observed history, not recovery of the missing period, and resets analytical views. No automatic reset is performed; inspect paper and capture state before any deliberate reselection.</p>
+          <details className="sys-operating-constraints">
+            <summary>Native operating constraints · accounting, owner &amp; history</summary>
+            <div className="sys-constraint-list">
+              <section><h3>Live accounting</h3><p className="sys-note">System does not query live paper accounting: the native query can advance settlement or freeze the run. Live accounting state stays unavailable here; inspect it only in its owning workflow, whose native read semantics still apply. Connected transport and advancing market evidence cannot establish accounting health.</p></section>
+              <section><h3>Owner &amp; capture</h3><p className="sys-note">No recovery or mutation runs here. Reconnection creates a NEW independent owner and resets replay; the old owner’s active capture finalizes separately. Owner absence alone does not prove capture finalization: inspect that capture’s terminal state.</p></section>
+              <section><h3>Lost analytical history</h3><p className="sys-note">Analytical queue overflow is loss of analytical history and requires investigation of native ingestion; reconnecting cannot recover missing observations or fix capacity. Reselection starts fresh observed history, not recovery of the missing period, and resets analytical views. No automatic reset is performed; inspect paper and capture state before any deliberate reselection.</p></section>
+            </div>
+          </details>
         </section>
       </div>}
       {section === 'Channels' && <SystemChannels />}

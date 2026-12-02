@@ -199,8 +199,9 @@ test('live recording ownership survives a generation-fenced response and replays
     expect(secondFinished.input).toMatchObject({ id: secondCapture.body.recording_id, session_id: other.session_id });
 
     const row = page.locator('.native-recording-row').filter({ has: page.locator('strong').filter({ hasText: complete!.label }) });
-    const replay = row.getByRole('button', { name: 'Replay recording', exact: true });
+    const replay = row.getByRole('button', { name: 'Load recording', exact: true });
     await expect(replay).toBeEnabled();
+    await expect(replay).toHaveAccessibleDescription(/replaces this document's native session.*Inspect and preview do not load/);
     const replayCreated = page.waitForResponse(response => response.url().endsWith('/api/v1/sessions') && response.request().method() === 'POST');
     await replay.click();
     const replayResponse = await replayCreated;

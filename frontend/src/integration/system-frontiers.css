@@ -1,45 +1,46 @@
 .system-frontiers { container: system-frontiers / inline-size; min-width: 0; color: var(--text-primary); }
-.system-frontiers-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 12px; }
-.system-frontiers-heading h3 { margin: 0; font-size: 14px; }
+.system-frontiers-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-top: 12px; }
+.system-frontiers-heading h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .system-frontiers-heading p { margin: 5px 0 0; }
 .system-frontiers p { max-width: 70ch; margin: 6px 0; line-height: 1.5; }
 .system-frontiers :is(p, dd, li, code, strong, details) { overflow-wrap: anywhere; }
 .system-frontiers .caption { color: var(--text-secondary); }
-.system-frontier-ledger { max-width: 1500px; margin-top: 12px; border-block: 1px solid var(--border); }
-.system-frontier-row { display: grid; grid-template-columns: minmax(72px, .15fr) minmax(0, 1fr); gap: 12px; padding: 12px 0; }
+.system-frontier-ledger { margin-top: 12px; border-block: 1px solid var(--border); }
+.system-frontier-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 12px; padding: 16px 0; }
 .system-frontier-row + .system-frontier-row { border-top: 1px solid var(--border); }
-.system-frontier-row h4 { margin: 0; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.system-frontier-row h4 { margin: 2px 0 0; color: var(--text-secondary); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 .system-frontier-row > [role="cell"] { min-width: 0; }
-.system-frontier-row button { margin-top: 8px; }
+.system-frontier-state { display: block; font-size: 13px; font-weight: 600; }
+.system-frontier-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 12px; }
+.system-frontier-actions > span { color: var(--text-secondary); font-size: 10px; }
+.native-system-page .system-frontier-actions button { min-height: 32px; margin: 0; padding: 5px 10px; color: var(--text-primary); background: transparent; border: 1px solid var(--border); box-shadow: none; }
+.native-system-page .system-frontier-actions button:hover { background: var(--bg-panel-alt); border-color: var(--text-secondary); }
 .system-frontier-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; margin: 12px 0; }
 .system-frontier-values dt { color: var(--text-secondary); font-size: 11px; }
-.system-frontier-values dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+.system-frontier-values dd { margin: 4px 0 0; font-family: var(--font-mono); font-size: 13px; font-variant-numeric: tabular-nums; }
 .system-frontier-reasons { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0; padding-left: 18px; }
 .system-frontier-reasons code { font-size: 11px; }
-.system-frontier-warning { color: var(--warn); }
+.system-frontier-warning { color: var(--warning); }
 .system-capture-evidence + .system-capture-evidence { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-.system-frontier-graphic { display: grid; grid-template-columns: minmax(0, 1fr) 40px minmax(0, 1fr); align-items: center; gap: 8px 12px; max-width: 560px; margin: 8px 0; padding: 10px; border: 1px solid var(--border); }
-.system-frontier-graphic > span { min-width: 0; font-size: 11px; overflow-wrap: anywhere; }
-.system-frontier-graphic b { display: block; margin-top: 4px; font-size: 17px; font-variant-numeric: tabular-nums; }
+.system-frontier-graphic { display: grid; grid-template-columns: minmax(0, 1fr) 32px minmax(0, 1fr); align-items: center; gap: 8px 16px; max-width: 560px; margin: 12px 0; padding: 12px 0; border-block: 1px solid var(--border); }
+.system-frontier-graphic > span { min-width: 0; color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.system-frontier-graphic b { display: block; margin-top: 4px; color: var(--text-primary); font-family: var(--font-mono); font-size: clamp(24px, 3vw, 32px); font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .system-frontier-graphic .system-frontier-link { height: 1px; background: var(--text-secondary); position: relative; }
 .system-frontier-link::before,
 .system-frontier-link::after { content: ''; position: absolute; top: -3px; width: 7px; height: 7px; border: 1px solid var(--text-secondary); background: var(--bg-panel); }
 .system-frontier-link::before { left: 0; }
 .system-frontier-link::after { right: 0; }
 .system-frontier-graphic small { grid-column: 1 / -1; color: var(--text-secondary); font-size: 11px; }
-.system-frontiers details { margin-top: 8px; font-size: 11px; }
-.system-frontiers summary { cursor: pointer; color: var(--text-secondary); }
+.system-frontiers details { margin-top: 8px; font-size: 12px; }
+.system-frontiers summary { cursor: pointer; color: var(--text-secondary); padding-block: 3px; }
+.system-frontier-market-state { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.system-frontier-market-state > span { color: var(--text-secondary); font-size: 12px; }
+.system-frontier-market-state b { font-family: var(--font-mono); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .system-frontier-retention { padding-top: 4px; }
 .system-frontier-retention h4 { margin-bottom: 8px; }
-@container system-frontiers (min-width: 900px) {
-  .system-frontier-ledger { display: grid; grid-template-columns: minmax(0, 1.2fr) repeat(2, minmax(0, 1fr)); }
-  .system-frontier-row { min-width: 0; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px; padding: 14px 18px; }
-  .system-frontier-row:first-child { padding-left: 0; }
-  .system-frontier-row:last-child { padding-right: 0; }
-  .system-frontier-row + .system-frontier-row { border-top: 0; border-left: 1px solid var(--border); }
-}
 @container system-frontiers (max-width: 540px) {
-  .system-frontier-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .system-frontier-values { grid-template-columns: minmax(0, 1fr); }
-  .system-frontier-graphic { grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr); gap: 8px; }
+  .system-frontier-row { grid-template-columns: minmax(0, 1fr); gap: 8px; padding-block: 12px; }
+  .system-frontier-values { gap: 12px; }
+  .system-frontier-graphic { grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr); gap: 8px; }
+  .system-frontier-graphic b { font-size: 26px; }
 }

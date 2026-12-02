@@ -487,16 +487,20 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
         plot.current?.scrollIntoView({ block: 'center', inline: 'nearest' });
         plot.current?.focus({ preventScroll: true });
       }}>View chart</button>}
-      <div className="price-chart__view-actions" role="group" aria-label="Candle source">
+      <div className="price-chart__view-actions price-chart__modes" role="group" aria-label="Candle source">
         <button type="button" aria-pressed={preferences.source === 'auto'} onClick={() => onPreferencesChange({ source: 'auto' })}>Auto source</button>
         <button type="button" aria-pressed={preferences.source === 'session_trades'} onClick={() => onPreferencesChange({ source: 'session_trades' })}>Session trades</button>
         <button type="button" aria-pressed={preferences.source === 'venue_ohlcv'} onClick={() => onPreferencesChange({ source: 'venue_ohlcv' })}>Venue history</button>
       </div>
-      <div className="price-chart__view-actions" role="group" aria-label="Candle viewport">
-        <button type="button" aria-pressed={preferences.autoScale} onClick={() => onPreferencesChange({ autoScale: !preferences.autoScale })}>Auto scale</button>
-        <button type="button" aria-pressed={preferences.scale === 'log'} onClick={() => onPreferencesChange({ scale: preferences.scale === 'log' ? 'linear' : 'log' })}>{preferences.scale === 'log' ? 'Log' : 'Linear'}</button>
-        <button type="button" onClick={fit} disabled={!candles.length || !!prepared.error}>Fit</button>
-        <button type="button" className={follow ? 'is-following' : ''} onClick={latest} disabled={!candles.length} aria-pressed={follow}>{query.historyLimitReached ? 'Latest / reset' : 'Latest'}</button>
+      <div className="price-chart__view-actions price-chart__viewport" role="group" aria-label="Candle viewport">
+        <div className="price-chart__view-actions price-chart__modes" role="group" aria-label="Price scale">
+          <button type="button" aria-pressed={preferences.autoScale} onClick={() => onPreferencesChange({ autoScale: !preferences.autoScale })}>Auto scale</button>
+          <button type="button" aria-pressed={preferences.scale === 'log'} onClick={() => onPreferencesChange({ scale: preferences.scale === 'log' ? 'linear' : 'log' })}>{preferences.scale === 'log' ? 'Log' : 'Linear'}</button>
+        </div>
+        <div className="price-chart__view-actions price-chart__commands">
+          <button type="button" onClick={fit} disabled={!candles.length || !!prepared.error}>Fit</button>
+          <button type="button" className={follow ? 'is-following' : ''} onClick={latest} disabled={!candles.length} aria-pressed={follow}>{query.historyLimitReached ? 'Latest / reset' : 'Latest'}</button>
+        </div>
         <label className="price-chart__margin">Margin <input aria-label="Chart right margin in bars" type="number" min={0} max={50} step={1} value={preferences.rightOffset} onChange={event => { const value = event.currentTarget.valueAsNumber; if (Number.isFinite(value)) onPreferencesChange({ rightOffset: Math.max(0, Math.min(50, value)) }); }} /></label>
         <button type="button" aria-pressed={showPositioning} disabled={source !== 'session_trades'} title={source === 'session_trades' ? 'Observed receive-time context; drag separators to resize panes' : 'Observed positioning cannot share the exchange-time axis'} onClick={() => onPreferencesChange({ positioning: !preferences.positioning })}>OI &amp; funding</button>
       </div>

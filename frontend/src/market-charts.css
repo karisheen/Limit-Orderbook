@@ -9,10 +9,17 @@
 .chart-pane-header select { max-width: 110px; }
 .chart-pane-header select[aria-label="Chart mode"] { font-weight: 600; }
 .chart-pane-follow { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
-.chart-pane-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.chart-pane-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; margin-left: auto; padding-inline-start: 8px; border-inline-start: 1px solid var(--border-muted); }
 .chart-pane-header button, .chart-pane-header select, .chart-pane-settings :is(button, select), .m4-chart-inspector-header button { min-height: 30px; padding: 2px 6px; font: 13px var(--font-ui); background: var(--bg-panel-alt); color: var(--text-primary); border: 1px solid var(--control-edge); border-radius: var(--radius-sm); }
 .chart-pane-header button[aria-pressed="true"], .chart-pane-header button[aria-expanded="true"] { color: var(--text-primary); border-color: var(--control-edge); background: var(--bg-active); }
 .chart-pane :is(button, select, input, summary, [tabindex="0"]):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* Independent view state and disclosures are quieter than commands and selectors. */
+.chart-pane .chart-pane-actions > :is(.chart-pane-mode, .chart-pane-disclosure) { border-color: transparent; border-radius: 0; background: transparent; box-shadow: inset 0 -1px var(--border-muted); cursor: pointer; }
+.chart-pane .chart-pane-actions > :is(.chart-pane-mode, .chart-pane-disclosure):hover:not(:disabled) { border-color: transparent; background: var(--bg-hover); color: var(--text-primary); }
+.chart-pane .chart-pane-actions > :is(.chart-pane-mode[aria-pressed="true"], .chart-pane-disclosure[aria-expanded="true"]) { border-color: transparent; background: var(--bg-active); color: var(--text-primary); font-weight: 600; box-shadow: inset 0 -2px var(--text-primary); }
+.chart-pane-disclosure::after { content: ""; display: inline-block; margin-inline-start: 5px; border: 3px solid transparent; border-top-color: currentColor; vertical-align: middle; }
+.chart-pane-disclosure[aria-expanded="true"]::after { transform: rotate(180deg); transform-origin: center 25%; }
+.chart-pane .chart-pane-toolbar .chart-pane-header :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .chart-pane-settings { position: absolute; z-index: 8; top: 100%; right: 0; width: min(100%, 640px); box-sizing: border-box; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; padding: 10px; border: 1px solid var(--border); border-top: 0; background: var(--bg-panel-alt); max-height: min(240px, 40dvh); overflow: auto; overscroll-behavior: contain; box-shadow: 0 6px 14px var(--shadow); }
 .chart-pane-context-actions { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; }
 .chart-pane-context-actions button:last-child { margin-left: auto; }

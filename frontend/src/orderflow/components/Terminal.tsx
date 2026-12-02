@@ -239,19 +239,21 @@ function SessionTerminal() {
             <label className="analytical-side-choice" hidden={!analytical}><span>Side evidence</span><select aria-label="Side evidence" title={sideEvidenceNotice} disabled={nativeInspection || !sidePanelsAvailable} value={sideEvidence} onChange={event => setSideChoice(event.target.value as "display" | "native")}><option value="display">Display book &amp; tape</option><option value="native" aria-label="Native book & tape · selected primary only" disabled={!preferences.rightOpen}>Native primary only{!preferences.rightOpen ? " · unavailable" : ""}</option></select></label>
           </div>
         </div>
-        <div className="command-inspector-host" ref={setInspectorHost} hidden={!analytical} />
-        <DisplayControls request={request} />
+        <div className="command-utilities">
+          <div className="command-inspector-host" ref={setInspectorHost} hidden={!analytical} />
+          <DisplayControls request={request} />
+        </div>
       </header>
       <div className="terminal-body">
         <TaskRail destination={destination} navigate={navigate} />
         <div className="terminal-content">
           <div className="scope-strip">
-            <TopBar />
-            {destination === "microstructure" && <span className="scope-task-label">Microstructure</span>}
-            {(analytical || destination === "capture") && <FinancialHandoffEntry
-              origin={destination === "market" ? "Market" : destination === "microstructure" ? "Microstructure" : "Capture & Replay"}
-              scope={handoffScope} sourceLabel={terminal.frame?.source.label ?? "unavailable"} reason={handoffAuthority.reason}
-              onContinue={continueHandoff} />}
+            <TopBar>
+              {(analytical || destination === "capture") && <FinancialHandoffEntry
+                origin={destination === "market" ? "Market" : destination === "microstructure" ? "Microstructure" : "Capture & Replay"}
+                scope={handoffScope} sourceLabel={terminal.frame?.source.label ?? "unavailable"} reason={handoffAuthority.reason}
+                onContinue={continueHandoff} />}
+            </TopBar>
           </div>
           <main ref={main} className="task-stage" aria-label={destinationLabel} tabIndex={-1}>
             <div className="analytical-docket-layout" hidden={!analytical}>

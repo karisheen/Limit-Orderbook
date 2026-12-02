@@ -332,13 +332,19 @@ async function contrastSample(control: Locator) {
   });
 }
 
-async function keyboardFocus(page: Page, control: Locator) {
-  // Actual Tab navigation, not element.focus() or synthesized focus styling.
-  for (let step = 0; step < 100; step++) {
-    await page.keyboard.press('Tab');
-    if (await control.evaluate(node => node === document.activeElement)) return;
+async function keyboardFocus(page: Page, control: Locator, key: 'Tab' | 'Shift+Tab' = 'Tab') {
+  // Resolve once per traversal; each step still uses a real keyboard event.
+  const target = await control.elementHandle();
+  if (!target) throw new Error(`Required shell control is missing: ${control}`);
+  try {
+    for (let step = 0; step < 100; step++) {
+      await page.keyboard.press(key);
+      if (await target.evaluate(node => node === document.activeElement)) return;
+    }
+    throw new Error('Required shell control is not reachable within one bounded keyboard traversal');
+  } finally {
+    await target.dispose();
   }
-  throw new Error('Required shell control is not reachable within one bounded keyboard traversal');
 }
 
 for (const [value, label] of themes.filter(([value]) => value === 'dark-dull' || value === 'light-dull')) {
@@ -535,11 +541,20 @@ test('balanced laptop tiles expose both primary touches, the latest print and us
     expect(radios.length, group.toString()).toBeGreaterThan(0);
     controls.push(...radios);
   }
-  for (const size of [{ width: 1280, height: 800 }, { width: 1440, height: 900 }]) {
+  for (const [size, key] of [
+    [{ width: 1280, height: 800 }, 'Tab'],
+    [{ width: 1440, height: 900 }, 'Shift+Tab'],
+  ] as const) {
     await page.setViewportSize(size);
+    if (key === 'Shift+Tab') {
+      controls.reverse();
+      // Step past the retained last control, then genuinely keyboard-focus it
+      // again before traversing backward: no full-document wrap at this width.
+      await page.keyboard.press('Tab');
+    }
     for (const control of controls) {
       await expect(control).toBeEnabled();
-      await keyboardFocus(page, control);
+      await keyboardFocus(page, control, key);
       await expect(control).toBeFocused();
       expect(await control.evaluate(element => element.matches(':focus-visible'))).toBe(true);
       await expect.poll(() => readableAtRest(control),

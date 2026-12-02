@@ -63,7 +63,7 @@ Open an incident disclosure for its reason and recovery controls; use **System**
 | --- | --- |
 | Observe live | Start with `--network`; select live in **Source / workspace → Data source**. Provider access/readiness still applies. |
 | Practice offline | Omit `--network`. The synthetic demo starts paused; **Play** advances invented fixture data. |
-| Replay a managed capture | Inspect it in **Capture & Replay**, then choose **Replay recording** only on a ready eligible row. Inspecting does not load. |
+| Replay a managed capture | Inspect it in **Capture & Replay**, then choose **Load recording** on a ready eligible row to replace this document’s session. Inspecting does not load; **Play** advances the admitted replay. |
 | Register an existing capture | Start with `serve --capture /absolute/path/to/capture --state-dir data/workstation-state`. The recording library also lists registered sources; they are not owned managed captures. |
 
 `/?source=live` or `/?source=<catalog ID>` overrides saved source preference.
@@ -203,7 +203,7 @@ conversion evidence, never replacement executable depth.
    Stop again blindly: listing refresh reconciles that same recording's released
    final state and clears a resolved timeout. Incomplete/error reasons remain
    visible; a missing row alone is not proof of success.
-3. **Replay recording** requires a completed usable capture and ready replay
+3. **Load recording** requires a completed usable capture and ready replay
    source. Incomplete/error is not complete history, even after a successful stop.
 4. Use the shared **Play / Pause / Step / Speed / Reset / Delivery → Seek**.
    It appears in **Delivery transport** on Capture & Replay and in the session band

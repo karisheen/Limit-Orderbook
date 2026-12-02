@@ -23,6 +23,7 @@
 .command-brand { flex: none; color: var(--text-primary); font-size: 12px; font-weight: 650; white-space: nowrap; }
 .command-layout-host { min-width: 0; margin-left: auto; }
 .command-inspector-host { display: flex; align-items: center; flex: none; }
+.command-utilities { display: flex; flex: none; align-items: center; gap: 5px; margin-left: auto; min-width: 0; }
 .command-header .grid-toolbar { padding: 0; border: 0; border-radius: 0; background: transparent; }
 .command-header .grid-saved-controls { right: 0; left: auto; }
 .command-header :is(button, select, .grid-saved summary) { min-height: 26px; font-size: 12px; }
@@ -33,17 +34,14 @@
 .scope-strip {
   position: relative;
   z-index: 6;
-  display: flex;
+  display: block;
   flex: none;
-  align-items: center;
-  gap: 8px;
   min-width: 0;
   padding: 2px 8px;
   border-bottom: 1px solid var(--border-muted);
   background: var(--bg-surface);
 }
-.terminal-shell .scope-strip .topbar { flex: 1; min-height: 32px; padding: 0; gap: 5px 8px; }
-.scope-task-label { flex: none; color: var(--text-secondary); font-size: 11px; border-left: 1px solid var(--border); padding-left: 8px; }
+.terminal-shell .scope-strip .topbar { width: 100%; min-width: 0; min-height: 32px; padding: 0; gap: 4px 8px; border-bottom: 0; }
 .task-stage { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; min-height: 0; padding: 4px; }
 .task-stage:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
 .analytic-workspace { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; min-height: 0; }
@@ -103,24 +101,24 @@
   .terminal.terminal-shell { height: auto; min-height: 100dvh; overflow: visible; padding-bottom: 42px; }
   .command-header {
     display: grid;
-    grid-template-columns: max-content max-content max-content minmax(0, 1fr);
+    grid-template-columns: max-content max-content minmax(0, 1fr);
     gap: 5px 6px;
     padding-inline: 8px;
   }
   .command-brand { grid-column: 1; grid-row: 1; font-size: 11px; }
   .command-header .function-directory-trigger { grid-column: 2; grid-row: 1; }
-  .command-inspector-host { grid-column: 3; grid-row: 1; }
+  .command-utilities { grid-column: 3; grid-row: 1; justify-content: flex-end; }
   .command-header .workflow-inspector-trigger { padding-inline: 6px; }
   .command-header .workflow-inspector-long { display: none; }
   .command-header .workflow-inspector-label { display: inline-block; }
   .command-header .workflow-inspector-label::first-letter { text-transform: uppercase; }
-  .command-header .global-display-controls { grid-column: 4; grid-row: 1; justify-content: flex-end; position: relative; }
+  .command-header .global-display-controls { justify-content: flex-end; position: relative; }
   .command-header .global-display-controls .menu { position: static; }
   .command-header .global-display-controls .menu > .ui-button { width: 28px; padding-inline: 0; }
   .command-header .global-display-controls .menu > .ui-button > span { display: none; }
   .command-header .global-display-controls .theme-select { width: 100px; min-width: 0; padding-inline: 6px 22px; background-position: right 5px center; }
   .command-header .global-display-controls .menu-popover { left: auto; right: 0; }
-  .command-layout-host { grid-column: 1 / -1; grid-row: 2; margin-left: 0; }
+  .command-header :is(button, select, .grid-saved summary, .analytical-precision > summary) { min-height: 28px; }
   .command-layout-host:empty { display: none; }
   .command-header .grid-saved { position: static; }
   .command-header .grid-saved-controls { left: 0; right: auto; max-width: 100%; }
@@ -145,8 +143,7 @@
   .task-rail[data-expanded="true"] .task-rail-link { min-width: 0; }
   .task-rail .task-rail-toggle { flex: 0 0 46px; width: 46px; min-height: 44px; }
   .task-rail[data-expanded="true"] .task-rail-toggle { flex: none; align-self: flex-end; width: 85px; }
-  .scope-strip { flex-wrap: wrap; }
-  .scope-task-label { margin-block: 2px; }
+  .scope-strip { padding-block: 3px; }
   .task-stage { flex: 1 0 auto; min-height: 55dvh; scroll-margin-top: 4px; }
   .analytic-workspace { flex: 1 0 auto; }
   .task-page-host { flex: 1 0 auto; overflow: visible; }
@@ -154,4 +151,10 @@
   .terminal-shell:is([data-destination="simulation"], [data-destination="research"]) .native-tools-content { overflow: visible; }
   .terminal-shell:is([data-destination="simulation"], [data-destination="research"]) .research-scroll { overflow: visible; }
   .session-band :is(.native-control-body, .workspace-configuration-body, .source-inspector-body) { max-height: 65dvh; }
+}
+
+@media (max-width: 380px) {
+  .command-header { grid-template-columns: minmax(0, 1fr) max-content; }
+  .command-utilities { grid-column: 1 / -1; grid-row: 2; }
+  .terminal-shell .command-header .analytical-layout-row { grid-row: 3; }
 }
