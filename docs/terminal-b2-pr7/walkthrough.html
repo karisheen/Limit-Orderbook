@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>From the book to the ledger · B.2 workstation field guide</title>
+  <style>
+    :root { color-scheme: light dark; --page: #f5f5f5; --surface: #fff; --ink: #202020; --muted: #535353; --rule: #b6b6b6; --accent: #343434; --focus: #171717; }
+    @media (prefers-color-scheme: dark) { :root { --page: #111; --surface: #191919; --ink: #ededed; --muted: #b8b8b8; --rule: #525252; --accent: #dcdcdc; --focus: #fff; } }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body { margin: 0; background: var(--page); color: var(--ink); font: 1rem/1.65 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    a { color: var(--accent); text-underline-offset: .2em; text-decoration-thickness: .08em; }
+    a:hover { text-decoration-thickness: .16em; }
+    a:focus-visible { outline: 3px solid var(--focus); outline-offset: 5px; }
+    .skip { position: absolute; top: .75rem; left: 1rem; z-index: 1; padding: .5rem 1rem; background: var(--surface); transform: translateY(-200%); }
+    .skip:focus { transform: none; }
+    .wrap { width: min(100% - 3rem, 76rem); margin-inline: auto; }
+    header { padding-block: 2.2rem 1.4rem; border-bottom: 1px solid var(--rule); }
+    .eyebrow { margin: 0 0 1rem; color: var(--accent); font-size: .78rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+    h1, h2, h3 { line-height: 1.15; }
+    h1 { margin: 0; font-size: clamp(2.1rem, 4.5vw, 3.8rem); font-weight: 650; letter-spacing: -.04em; }
+    .intro { max-width: 70ch; margin-block: 1rem; font-size: 1.1rem; }
+    .boundary { max-width: 80ch; padding-left: 1rem; border-left: 3px solid var(--accent); color: var(--muted); }
+    .packet-links { display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; margin-top: .8rem; font-size: .9rem; }
+    nav { padding-block: .7rem; border-bottom: 1px solid var(--rule); }
+    nav ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .2rem .8rem; margin: 0; padding: 0; list-style: none; }
+    nav a { display: block; padding: .5rem 0; }
+    .index { color: var(--muted); margin-right: .6rem; font-variant-numeric: tabular-nums; }
+    .scene { padding-block: 3rem; border-bottom: 1px solid var(--rule); scroll-margin-top: 1rem; }
+    .scene-heading { display: flex; align-items: baseline; gap: 1rem; }
+    .scene-heading .index { margin: 0; font-size: 1.1rem; }
+    h2 { margin: 0; font-size: clamp(1.8rem, 3vw, 2.6rem); letter-spacing: -.025em; }
+    .question { max-width: 62ch; font-size: 1.2rem; margin: 1rem 0 1.5rem; }
+    figure { margin: 0; }
+    .image-link { display: block; background: var(--surface); border: 1px solid var(--rule); }
+    img { display: block; width: 100%; height: auto; }
+    figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; margin-top: .65rem; color: var(--muted); font-size: .88rem; }
+    .reading { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 1rem 3rem; margin-top: 1.5rem; }
+    h3 { margin: 0 0 .65rem; font-size: 1rem; }
+    .reading p { margin: 0; }
+    .reading ul { margin: 0; padding-left: 1.2rem; }
+    .reading li + li { margin-top: .35rem; }
+    .limit { border-left: 1px solid var(--rule); padding-left: 1.25rem; color: var(--muted); }
+    .limit h3 { color: var(--ink); }
+    .decision { padding-block: 3rem; }
+    .decision p { max-width: 75ch; }
+    footer { padding-block: 1.5rem 2.5rem; border-top: 1px solid var(--rule); color: var(--muted); font-size: .9rem; }
+    @media (max-width: 42rem) { .wrap { width: min(100% - 2rem, 76rem); } header { padding-top: 2.5rem; } nav ol { grid-template-columns: repeat(2, minmax(0, 1fr)); } .scene { padding-block: 2rem; } .reading { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; } .limit { padding-left: 1rem; } }
+    .observed { margin: 0 0 1.5rem; padding: .8rem 1rem; border-left: 3px solid var(--accent); background: var(--surface); font-variant-numeric: tabular-nums; }
+    .observed strong { font-weight: 650; }
+    @media print { :root { --page: white; --surface: white; --ink: #111; --muted: #444; --rule: #888; --accent: #222; } .wrap { width: 100%; } .skip { display: none; } header, .scene, .decision { padding-block: 1rem; } figure { break-inside: avoid; } h2, h3 { break-after: avoid; } }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#tour">Skip to the six-workspace tour</a>
+  <header class="wrap" id="top">
+    <p class="eyebrow">B.2 · PR7 · local owner-review candidate</p>
+    <h1>From the book to the ledger</h1>
+    <p class="intro">At delivery 1672, the spot book is current and a trade gap at delivery 584 is historical. Follow that distinction through all six desks. Then inspect a different owner whose book recovered but whose ledger stayed frozen.</p>
+    <p class="boundary">Offline, synthetic recordings. The research report and the perpetual recovery case are separate populations—not returns or successive states of the spot account.</p>
+    <div class="packet-links" aria-label="Owner packet references">
+      <a href="verification.md">Verification &amp; receipts</a>
+      <a href="gallery.md">Photos &amp; provenance</a>
+      <a href="acceptance.md">Acceptance decision</a>
+      <a href="rollback.md">Safe rollback boundary</a>
+    </div>
+  </header>
+  <nav class="wrap" aria-label="Six-destination tour">
+    <ol>
+      <li><a href="#market"><span class="index">01</span>Market</a></li>
+      <li><a href="#microstructure"><span class="index">02</span>Microstructure</a></li>
+      <li><a href="#capture"><span class="index">03</span>Capture &amp; Replay</a></li>
+      <li><a href="#simulation"><span class="index">04</span>Simulation</a></li>
+      <li><a href="#research"><span class="index">05</span>Research</a></li>
+      <li><a href="#system"><span class="index">06</span>System</a></li>
+    </ol>
+  </nav>
+  <main class="wrap" id="tour">
+    <section class="scene" id="market" aria-labelledby="market-title">
+      <div class="scene-heading"><span class="index">01</span><h2 id="market-title">Market</h2></div>
+      <p class="question">Fit the spot chart without changing the replay position.</p>
+      <p class="observed"><strong>D1672 / 1744 · native 1m</strong><br>Coinbase BTC-USD spot: bid <strong>60031 USD</strong>, ask <strong>60035 USD</strong>; spread <strong>4 USD / 400 ticks</strong>.</p>
+      <figure>
+        <a class="image-link" href="evidence/market.png"><img src="evidence/market.png" alt="Fitted native 1-minute Coinbase BTC-USD spot chart at D1672 of 1744; bid 60031 USD, ask 60035 USD, spread 4 USD or 400 ticks."></a>
+        <figcaption><span>Recorded spot route · fitted native 1m view at D1672.</span><a href="evidence/market.png">Inspect Market PNG at native size</a></figcaption>
+      </figure>
+      <div class="reading">
+        <div><h3>Action → observed result</h3><ul><li>The operator selected the native 1m view and used <strong>Fit</strong>. The presentation fitted the chart; Fit did not seek the recording.</li><li>The visible native bid/ask established a 4 USD spread, also expressed as 400 ticks. Those are two units for the same price difference, not a quantity of BTC.</li><li>The route continued to Microstructure on the controlled recording to inspect the observations behind the picture.</li></ul></div>
+        <aside class="limit"><h3>Unit &amp; limit</h3><p>BTC-USD spot prices are USD per BTC. This recorded source is not a live venue receipt. A fitted price chart does not prove continuity, trading eligibility or financial health.</p></aside>
+      </div>
+    </section>
+    <section class="scene" id="microstructure" aria-labelledby="microstructure-title">
+      <div class="scene-heading"><span class="index">02</span><h2 id="microstructure-title">Microstructure</h2></div>
+      <p class="question">Turn on Resting and distinguish observed points from an interpolated story.</p>
+      <p class="observed"><strong>35 native close points</strong><br>The Resting overlay displayed discrete, noninterpolated observations from the same controlled recording.</p>
+      <figure>
+        <a class="image-link" href="evidence/microstructure.png"><img src="evidence/microstructure.png" alt="Microstructure Resting overlay on the controlled recording with 35 noninterpolated native close points." loading="lazy"></a>
+        <figcaption><span>Recorded spot route · native close observations, not reconstructed history.</span><a href="evidence/microstructure.png">Inspect Microstructure PNG at native size</a></figcaption>
+      </figure>
+      <div class="reading">
+        <div><h3>Action → observed result</h3><ul><li>The operator inspected the <strong>Resting</strong> overlay: 35 native close points remained discrete rather than filling the intervals between observations.</li><li>A <a href="evidence/native-footprint.png">separate native-footprint shot</a> preserves an exact occupied bucket at <strong>60005 USD</strong>: sell <strong>0.004 BTC</strong>, buy <strong>0.002 BTC</strong>, unknown <strong>0.006 BTC</strong>.</li><li>The footprint is a different view, not extra evidence painted into the Resting scene. Its unknown-side quantity remains separately labeled.</li></ul></div>
+        <aside class="limit"><h3>Unit &amp; limit</h3><p>The footprint price is in USD and its quantities are in BTC. Unknown side is neither zero nor an inferred buy/sell allocation. Later valid observations do not restore missing analytical history or establish complete recording coverage.</p></aside>
+      </div>
+    </section>
+    <section class="scene" id="capture" aria-labelledby="capture-title">
+      <div class="scene-heading"><span class="index">03</span><h2 id="capture-title">Capture &amp; Replay</h2></div>
+      <p class="question">Inspect the recording, stage a real gap, then distinguish selection from execution.</p>
+      <p class="observed"><strong>Six-stream synthetic recording · no managed writer</strong><br>The capture scene shows the registered source at <strong>D1672</strong>, not an active capture owned by this document.</p>
+      <figure>
+        <a class="image-link" href="evidence/capture.png"><img src="evidence/capture.png" alt="Capture and Replay at D1672: registered six-stream synthetic recording source, with no managed writer." loading="lazy"></a>
+        <figcaption><span>Recorded-source inspection · registration is not writer ownership.</span><a href="evidence/capture.png">Inspect Capture PNG at native size</a></figcaption>
+      </figure>
+      <div class="reading">
+        <div><h3>Action → observed result</h3><ul><li>In the same-owner end-to-end route, the operator selected the actual <strong>D584 trade Gap</strong>. Staging that Seek left the admitted cursor at <strong>D1672</strong>; only the explicit seek changed generation.</li><li>A <a href="evidence/capture-keyboard.png">separate 390px keyboard route</a> activated <strong>Load recording</strong> and replaced the demo owner. That action was source loading, not Play.</li><li>These are separate moments and populations: the main photo is the source inspection at D1672, not a composite of the subsequent seek and phone load.</li></ul></div>
+        <aside class="limit"><h3>Coordinate &amp; limit</h3><p>D584 and D1672 are delivery coordinates, not elapsed time. A registered recording is not an owned writer; a complete file can still contain market gaps. For an uncertain Stop, inspect the exact capture’s terminal state and release rather than inferring finalization from owner absence.</p></aside>
+      </div>
+    </section>
+    <section class="scene" id="simulation" aria-labelledby="simulation-title">
+      <div class="scene-heading"><span class="index">04</span><h2 id="simulation-title">Simulation</h2></div>
+      <p class="question">Hand off scope—then distinguish that handoff from deliberate financial preparation.</p>
+      <p class="observed"><strong>1000 USD · 10 bps fee assumption</strong><br>The prepared active spot ledger showed <strong>zero orders and fills</strong>, with accounting and market both at <strong>D1672</strong>.</p>
+      <figure>
+        <a class="image-link" href="evidence/simulation.png"><img src="evidence/simulation.png" alt="Cropped active spot ledger after native qualification preparation: 1000 USD, 10 bps fee assumption, zero orders and fills, accounting and market at D1672." loading="lazy"></a>
+        <figcaption><span>Prepared spot ledger · cropped scene; Handoff did not provide its funding.</span><a href="evidence/simulation.png">Inspect Simulation PNG at native size</a></figcaption>
+      </figure>
+      <div class="reading">
+        <div><h3>Action → observed result</h3><ul><li><strong>Handoff</strong> transferred scope only. It did not deposit the 1000 USD, apply a fee model or place an order.</li><li>A distinct, named step—<strong>native qualification preparation</strong>—configured the real spot ledger with 1000 USD and a 10 bps fee assumption. The cropped photo shows that prepared state, not the result of navigation alone.</li><li>The observed ledger had zero orders/fills and equal D1672 account/market frontiers. The System chapter below contrasts a <strong>different perpetual owner and trade</strong>; this spot account was not migrated into it.</li></ul></div>
+        <aside class="limit"><h3>Unit &amp; limit</h3><p>The funding is USD; 10 bps is a fee assumption, not a charged fee or realized return. Equal frontiers with no fills do not demonstrate recovery. Live native paper queries can advance settlement or freeze a run; read-only System must not issue them.</p></aside>
+      </div>
+    </section>
+    <section class="scene" id="research" aria-labelledby="research-title">
+      <div class="scene-heading"><span class="index">05</span><h2 id="research-title">Research</h2></div>
+      <p class="question">Open the exact value, then remove the fee assumption without replacing missing evidence with zero.</p>
+      <p class="observed"><strong>Row 441 · known-fee result ≈ −10.6665 bps</strong><br>The selection contained <strong>60 observations; 59 net</strong>. With the fee unknown, the same row’s net value was <strong>null, not zero</strong>.</p>
+      <figure>
+        <a class="image-link" href="evidence/research.png"><img src="evidence/research.png" alt="Research trial 441: approximate net payoff minus 10.6665 basis points, 60 selected and 59 net samples; the exact-value disclosure has keyboard focus." loading="lazy"></a>
+        <figcaption><span>Known-fee trial index with the exact-value disclosure closed. This is not portfolio P&amp;L.</span><a href="evidence/research.png">Inspect Research PNG at native size</a></figcaption>
+      </figure>
+      <div class="reading">
+        <div><h3>Action → observed result</h3><ul><li>The operator opened <strong>Exact native value</strong> for row 441. The known-fee result was approximately −10.6665 bps; the <a href="evidence/exact-payoff.png">exact-value detail</a> preserves the native precision behind that rounded description.</li><li>Under the <a href="evidence/unknown-fee.png">unknown-fee case</a>, the same row’s net result stayed null. A missing assumption did not become a zero-cost estimate.</li><li>The immutable, independent synthetic report remained <strong>insufficient_evidence</strong>, with no portfolio results. That report is not a result of funding the spot ledger or of the later perpetual trade.</li></ul></div>
+        <aside class="limit"><h3>Unit &amp; limit</h3><p>Basis points express the row’s analytical result, not USD balances or portfolio returns. The selected and net counts are distinct populations. Neither a known-fee row nor an insufficient-evidence report authorizes execution.</p></aside>
+      </div>
+    </section>
+    <section class="scene" id="system" aria-labelledby="system-title">
+      <div class="scene-heading"><span class="index">06</span><h2 id="system-title">System</h2></div>
+      <p class="question">Switch to the separate perpetual recovery case: did the ledger follow the recovered book?</p>
+      <p class="observed"><strong>Book ready at D882 · accounting frozen at D874</strong><br>The first later trade arrived at <strong>D884</strong>. Neither market advance thawed the retained accounting.</p>
+      <figure>
+        <a class="image-link" href="evidence/system.png"><img src="evidence/system.png" alt="Separate controlled recorded perpetual owner: ready book and market envelope D882 versus frozen accounting prefix D874." loading="lazy"></a>
+        <figcaption><span>Separate perpetual recovery population · D874 accounting versus D882 market, not the D1672 spot ledger.</span><a href="evidence/system.png">Inspect System PNG at native size</a></figcaption>
+      </figure>
+      <div class="reading">
+        <div><h3>Action → observed result</h3><ul><li>On the <strong>separate controlled recorded perpetual owner with its own trade</strong>, the operator inspected workflow evidence. The book was ready at D882 while accounting remained frozen at D874.</li><li>The first later trade at D884 did not thaw the ledger. Book recovery and later trade observation were separate from financial eligibility.</li><li>Contrast this unequal pair with the prepared spot ledger’s equal D1672 frontiers. They are different runs and populations, not successive states of one transferred account.</li></ul></div>
+        <aside class="limit"><h3>Unit &amp; limit</h3><p>The perpetual uses <strong>USDT quote</strong> and <strong>USDC collateral</strong>; do not collapse them into the spot ledger’s USD. Delivery ordinals are not time, lost-message counts or money. Recovered market evidence does not revalue frozen balances, settle skipped funding or acknowledge an ambiguous mutation.</p></aside>
+      </div>
+    </section>
+    <section class="decision" aria-labelledby="decision-title">
+      <p class="eyebrow">End of tour · decision remains separate</p>
+      <h2 id="decision-title">Review the receipts, not just the pictures.</h2>
+      <p>Each image opens the admitted PNG at its native size. These selected images may be unscaled crops or identifier-masked derivatives, not raw originals. The <a href="gallery.md">gallery</a> records photo provenance and derivation; <a href="verification.md">verification</a> binds the candidate, served assets and observed routes. The page scales the admitted images for reading.</p>
+      <p>Read the <a href="performance.md">final performance sampling and its limits</a>, <a href="negative-outcomes.md">retained negative outcomes</a>, <a href="review-visual.md">visual review</a> and <a href="review-technical.md">technical review, including quantitative recovery</a> alongside the <a href="acceptance.md">acceptance decision</a>. Screenshots alone do not establish writer release, accounting conservation, keyboard behavior or hidden-owner lifecycle. Earlier or adverse observations are not erased by these selected scenes.</p>
+      <p class="boundary">Local owner review only. Acceptance, publication preparation, push, PR, merge, deployment and release are separate milestones. Raw WebM remains owner-local; no raw video, private runtime identifiers or local receipt paths are published or linked here.</p>
+      <p><a href="#top">Return to the tour introduction</a></p>
+    </section>
+  </main>
+  <footer class="wrap">Static owner packet · no scripts, external assets, embedded application or operational controls. <a href="rollback.md">Read the rollback precautions before changing code.</a></footer>
+</body>
+</html>

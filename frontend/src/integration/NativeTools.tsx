@@ -26,11 +26,16 @@ export function NativeTools({ destination, actionHost, handoff }: { destination:
     market: 'costs', microstructure: 'analytics', simulation: 'paper', research: 'research',
   });
   const [microOpen, setMicroOpen] = useState<boolean | null>(null);
+  const [microRecommendedOpen, setMicroRecommendedOpen] = useState<boolean | null>(null);
   const inspectorButton = useRef<HTMLButtonElement>(null);
   const tabButtons = useRef<Partial<Record<WorkflowTab, HTMLButtonElement | null>>>({});
   const analytical = destination === 'market' || destination === 'microstructure';
   const fullPage = destination === 'simulation' || destination === 'research';
-  const drawerOpen = destination === 'microstructure' ? microOpen ?? (p.nativeView !== undefined || p.bottomOpen) : p.bottomOpen;
+  // Chart intent present before the first visit may recommend an open inspector.
+  // Later lens choices are display-only, including after leaving and returning.
+  const microRecommendation = microRecommendedOpen ?? (p.nativeView !== undefined);
+  if (destination === 'microstructure' && microRecommendedOpen === null) setMicroRecommendedOpen(microRecommendation);
+  const drawerOpen = destination === 'microstructure' ? microOpen ?? (microRecommendation || p.bottomOpen) : p.bottomOpen;
   const visible = fullPage || (analytical && drawerOpen);
   const bottomTab = analytical || fullPage ? selectedTabs[destination as WorkflowDestination] : null;
   const tabs = destination === 'simulation' ? simulationTabs : destination === 'research' ? researchTabs : workflowTabs;
@@ -57,16 +62,17 @@ export function NativeTools({ destination, actionHost, handoff }: { destination:
       data-mode={fullPage ? 'page' : 'drawer'} hidden={!visible}
       aria-label={fullPage ? destination === 'simulation' ? 'Simulation workflows' : 'Research workflows' : 'Workflow inspector'}
       style={{ '--bottom-height': `${p.bottomHeight}px` } as CSSProperties}>
-      <header className="workflow-page-heading" hidden={!fullPage}>
-        <h1>{destination === 'simulation' ? 'Simulation' : 'Research'}</h1>
-        <p>{destination === 'simulation'
-          ? 'Paper runs, cost and proposed-risk estimates, and journal. Simulation only; no live execution.'
-          : 'Native reports, core analytics, alert rules, and instrument context. Research execution remains offline.'}</p>
-      </header>
       <div className="bottom-resizer" hidden={!analytical}>
         <ResizeHandle axis="vertical" reverse name="Research pane height" value={p.bottomHeight} min={170} max={460}
           onChange={bottomHeight => update({ bottomHeight })} />
       </div>
+      <div className="workflow-masthead">
+      <header className="workflow-page-heading" hidden={!fullPage}>
+        <h1>{destination === 'simulation' ? 'Simulation' : 'Research'}</h1>
+        <p>{destination === 'simulation'
+          ? 'Simulation only · no live execution.'
+          : 'Reports & analysis · research runs offline.'}</p>
+      </header>
       <div className="workflow-dock">
         <div className="tabs research-tabs native-tools-tabs" role="tablist" aria-label="Research pane">
           {tabs.map(([id, name], index) => <button key={id} ref={node => { tabButtons.current[id] = node; }}
@@ -83,6 +89,7 @@ export function NativeTools({ destination, actionHost, handoff }: { destination:
             }}>{name}</button>)}
         </div>
         <button className="drawer-toggle" hidden={!analytical} aria-label="Collapse workflow drawer" onClick={collapse}>Collapse</button>
+      </div>
       </div>
       <section className="research-pane native-tools-content">
         {/* Keep these delegates in one subtree: navigation changes visibility, never draft or session ownership. */}

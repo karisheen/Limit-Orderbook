@@ -1,0 +1,386 @@
+[
+  {
+    "file": "market.png",
+    "subject": "Market · operator-fitted one-minute admitted candles and native side evidence",
+    "source": "TEST ONLY six-stream recording · Coinbase BTC-USD spot",
+    "admission": "D1672 / 1744",
+    "theme": "Graphite",
+    "viewport_css": [
+      1920,
+      1080
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Captured served HTTP body digests from this collection.",
+    "original_sha256": "8c92904bda83f2aada722757ac3b9698bb4418c49b25568c5e87f4f66b8cf570",
+    "sha256": "8c92904bda83f2aada722757ac3b9698bb4418c49b25568c5e87f4f66b8cf570",
+    "pixels": [
+      1920,
+      1080
+    ],
+    "bytes": 302038,
+    "crop": [
+      0,
+      0,
+      1920,
+      1080
+    ],
+    "masks": []
+  },
+  {
+    "file": "microstructure.png",
+    "subject": "Microstructure · Resting with compatible observed closes",
+    "source": "TEST ONLY six-stream recording · Coinbase BTC-USD spot",
+    "admission": "D1672 / 1744",
+    "theme": "Graphite",
+    "viewport_css": [
+      1920,
+      1080
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Captured served HTTP body digests from this collection.",
+    "original_sha256": "d70ae3445a98ae72461e865abe92671f816bb0e792060e63b768d71f0cfbdc47",
+    "sha256": "d70ae3445a98ae72461e865abe92671f816bb0e792060e63b768d71f0cfbdc47",
+    "pixels": [
+      1920,
+      1080
+    ],
+    "bytes": 344030,
+    "crop": [
+      0,
+      0,
+      1920,
+      1080
+    ],
+    "masks": []
+  },
+  {
+    "file": "capture.png",
+    "subject": "Capture & Replay · registered six-stream source, no owned writer",
+    "source": "TEST ONLY six-stream recording · Coinbase BTC-USD spot",
+    "admission": "D1672 / 1744",
+    "theme": "Graphite",
+    "viewport_css": [
+      1920,
+      1080
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Captured served HTTP body digests from this collection.",
+    "original_sha256": "ab1a8e1e31a06b376402cb15057aef7e73c8cffc2ff19b59a9fb6f51b7a7120a",
+    "sha256": "ab1a8e1e31a06b376402cb15057aef7e73c8cffc2ff19b59a9fb6f51b7a7120a",
+    "pixels": [
+      1920,
+      1080
+    ],
+    "bytes": 150527,
+    "crop": [
+      0,
+      0,
+      1920,
+      1080
+    ],
+    "masks": []
+  },
+  {
+    "file": "simulation.png",
+    "subject": "Explicitly prepared native spot run; 1000 USD available, zero orders/fills. Upper viewport crop excludes private ledger identifiers.",
+    "source": "TEST ONLY six-stream recording · Coinbase BTC-USD spot",
+    "admission": "D1672 / 1744; native account D1672",
+    "theme": "Graphite",
+    "viewport_css": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "crop": [
+      0,
+      0,
+      1440,
+      524
+    ],
+    "binding": "Per-stage served asset-set digest and retained original HTTP body bytes. This scene precedes a separately recorded unsuccessful teardown-read outcome.",
+    "original_sha256": "88c8935da40049c9620dc2c2977e2fe219f918be3a0cbd792161238722d757ff",
+    "sha256": "b5b2fa63f9d7a390c2a3789707c15d9d9dbd5a487cac9db2cc560888db363a16",
+    "pixels": [
+      1440,
+      524
+    ],
+    "bytes": 78533,
+    "masks": []
+  },
+  {
+    "file": "research.png",
+    "subject": "Research · known-fee synthetic trial 441, approximate index readout; 59 net samples",
+    "source": "Independent CLI-issued Coinbase synthetic study; recorded viewing owner",
+    "admission": "D1672 / 1744",
+    "theme": "Graphite",
+    "viewport_css": [
+      1440,
+      900
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Captured served HTTP body digests from this collection.",
+    "original_sha256": "77c3bc488dc4f3d94c7185f97eb0221aa88b81164204e9b9a1f25676b052a619",
+    "sha256": "77c3bc488dc4f3d94c7185f97eb0221aa88b81164204e9b9a1f25676b052a619",
+    "pixels": [
+      1440,
+      900
+    ],
+    "bytes": 200210,
+    "crop": [
+      0,
+      0,
+      1440,
+      900
+    ],
+    "masks": []
+  },
+  {
+    "file": "system.png",
+    "subject": "System · recovered book and retained financial prefix",
+    "source": "TEST ONLY recording · Hyperliquid BTC perpetual",
+    "admission": "Market D882 / paper accounting D874",
+    "theme": "Graphite",
+    "viewport_css": [
+      1440,
+      1000
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Same production dist served on this native process; the incident collector did not independently hash its HTTP asset bodies.",
+    "masks": [
+      [
+        148,
+        184,
+        211,
+        202
+      ]
+    ],
+    "original_sha256": "c3d01240706dc780da2928032ced795cae22f9bc77292aeeaf79106aa23a6743",
+    "sha256": "d7583e2e89ad825bf82f4108ecbb6165e7ddb0c71838d7baa9291c0df8c78943",
+    "pixels": [
+      1440,
+      1000
+    ],
+    "bytes": 166297,
+    "crop": [
+      0,
+      0,
+      1440,
+      1000
+    ]
+  },
+  {
+    "file": "phone-before.png",
+    "subject": "Qualified main · Paper resting view at phone width",
+    "source": "TEST ONLY six-stream recording · Coinbase BTC-USD spot",
+    "admission": "D1672 / 1744",
+    "theme": "Paper",
+    "viewport_css": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "app_js_sha256": "d449247d9db48e79b1760857e8daa776893f38b11d5b5f45eabd38eb243f74fb",
+    "app_css_sha256": "195a9049e13580d446b17a8138fdfefade06892793fd9f92e027cce6e4c07647",
+    "binding": "Captured served HTTP body digests from this collection.",
+    "original_sha256": "18f1d9afa969e70438e3afb607c9dd845858af6c1e2faf41d24d1fc6e0cab7c9",
+    "sha256": "18f1d9afa969e70438e3afb607c9dd845858af6c1e2faf41d24d1fc6e0cab7c9",
+    "pixels": [
+      390,
+      844
+    ],
+    "bytes": 68268,
+    "crop": [
+      0,
+      0,
+      390,
+      844
+    ],
+    "masks": []
+  },
+  {
+    "file": "phone-after.png",
+    "subject": "PR7 · same phone cut, distinct browser document",
+    "source": "TEST ONLY six-stream recording · Coinbase BTC-USD spot",
+    "admission": "D1672 / 1744",
+    "theme": "Paper",
+    "viewport_css": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Captured served HTTP body digests from this collection.",
+    "original_sha256": "6d087e47b8df71c14861580286b480ce2309b29197094c902c0f2cbc55819137",
+    "sha256": "6d087e47b8df71c14861580286b480ce2309b29197094c902c0f2cbc55819137",
+    "pixels": [
+      390,
+      844
+    ],
+    "bytes": 77076,
+    "crop": [
+      0,
+      0,
+      390,
+      844
+    ],
+    "masks": []
+  },
+  {
+    "file": "exact-payoff.png",
+    "subject": "Research · native exact negative payoff beneath its projection",
+    "source": "Known-fee synthetic offline report, row 441",
+    "admission": "D1672 / 1744",
+    "theme": "Graphite",
+    "viewport_css": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Captured served HTTP body digests from this collection.",
+    "original_sha256": "07a4018552bb9a7fa0888d7aba39e3acd5ec5df892d34830c861c12f1aaecb33",
+    "sha256": "07a4018552bb9a7fa0888d7aba39e3acd5ec5df892d34830c861c12f1aaecb33",
+    "pixels": [
+      390,
+      844
+    ],
+    "bytes": 80585,
+    "crop": [
+      0,
+      0,
+      390,
+      844
+    ],
+    "masks": []
+  },
+  {
+    "file": "unknown-fee.png",
+    "subject": "Research · same row and population with unknown fees; no net estimate",
+    "source": "Unknown-fee synthetic offline report, row 441",
+    "admission": "D1672 / 1744",
+    "theme": "Graphite",
+    "viewport_css": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Captured served HTTP body digests from this collection.",
+    "original_sha256": "54eb6a7438f4292762b89c0a4341ca40a2ddbb68f9582688f67017a4a4382ed5",
+    "sha256": "54eb6a7438f4292762b89c0a4341ca40a2ddbb68f9582688f67017a4a4382ed5",
+    "pixels": [
+      390,
+      844
+    ],
+    "bytes": 79813,
+    "crop": [
+      0,
+      0,
+      390,
+      844
+    ],
+    "masks": []
+  },
+  {
+    "file": "capture-keyboard.png",
+    "subject": "Keyboard focus on Load recording before the deliberate source change",
+    "source": "In-memory synthetic demo inspecting a registered recording",
+    "admission": "D169 / 6970",
+    "theme": "Graphite",
+    "viewport_css": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Captured served HTTP body digests from this collection.",
+    "original_sha256": "483f079a52f334b8cc2f7e4373c4ea29eab9cb54c75d22a0ef12133c9045d3a7",
+    "sha256": "483f079a52f334b8cc2f7e4373c4ea29eab9cb54c75d22a0ef12133c9045d3a7",
+    "pixels": [
+      390,
+      844
+    ],
+    "bytes": 52422,
+    "crop": [
+      0,
+      0,
+      390,
+      844
+    ],
+    "masks": []
+  },
+  {
+    "file": "native-footprint.png",
+    "subject": "Selected native footprint values; plot crop only, not a full inspector or timestamp proof",
+    "source": "TEST ONLY six-stream recording · Coinbase BTC-USD spot",
+    "admission": "D1672 / 1744",
+    "theme": "Graphite",
+    "viewport_css": [
+      1920,
+      1080
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Captured served HTTP body digests from this collection.",
+    "crop": [
+      66,
+      151,
+      1075,
+      706
+    ],
+    "original_sha256": "6261ca23b0b0875b95e14d7914be7f9d96b80e6ce4ba504910b2317ce2629d05",
+    "sha256": "1b0fbc6318014c1cc879969ac9c71689764008687320d2750b2672b54087b7fd",
+    "pixels": [
+      1009,
+      555
+    ],
+    "bytes": 62132,
+    "masks": []
+  },
+  {
+    "file": "raw-processing.png",
+    "subject": "One controlled book-channel receive-to-publish sample; exact adjacent stage differences",
+    "source": "Synthetic live-schema feed; no venue connection",
+    "admission": "Single raw ordinal, not a replay delivery",
+    "theme": "Graphite",
+    "viewport_css": [
+      390,
+      844
+    ],
+    "dpr": 1,
+    "app_js_sha256": "1a38c0b6df609a62c0f6107495a69592f15ee1e8a2b3e56114d8ac5502002571",
+    "app_css_sha256": "24b1ab24c345856952135b15da610a0cf62f53ce09ed57381bf940b83321cb91",
+    "binding": "Same production dist served on this native process; the incident collector did not independently hash its HTTP asset bodies.",
+    "crop": [
+      4,
+      4,
+      386,
+      475
+    ],
+    "original_sha256": "da11711c5615259285e2ec1a6240c55c4dccd825bfebd6bcef771c34cbb40392",
+    "sha256": "ed1a0ce67a33c7a77fe3b9d57648ce2444ea7dc0ca5550703282dfcec01688bf",
+    "pixels": [
+      382,
+      471
+    ],
+    "bytes": 37555,
+    "masks": []
+  }
+]

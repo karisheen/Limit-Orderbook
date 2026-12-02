@@ -357,6 +357,12 @@ button, select, input { font: inherit; color: inherit; }
 .panel[data-canvas-panel] > .panel-header :focus-visible { outline-offset: -2px; }
 .panel[data-canvas-panel] > .panel-header :is(button, select, summary) { scroll-margin-inline: 8px; }
 .panel[data-canvas-panel] > .panel-header .segmented-xs button { padding-inline: 8px; }
+/* Study modes share a baseline, not a box per option. Keep the existing hit
+   targets and header geometry; shell and workflow controls retain their own chrome. */
+.panel[data-canvas-panel] > .panel-header .segmented { border-color: transparent; border-bottom-color: var(--border-muted); border-radius: 0; background: transparent; }
+.panel[data-canvas-panel] > .panel-header .segmented button + button { border-left-color: transparent; }
+.panel[data-canvas-panel] > .panel-header .segmented button.is-active { background: var(--bg-active); color: var(--text-primary); font-weight: 600; box-shadow: inset 0 -2px var(--text-primary); }
+.panel[data-canvas-panel] > .panel-header .segmented button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 .canvas-host { position: relative; flex: 1; min-height: 0; min-width: 0; overflow: hidden; cursor: crosshair; background: var(--bg-chart); }
 .canvas-host canvas { position: absolute; inset: 0; display: block; }

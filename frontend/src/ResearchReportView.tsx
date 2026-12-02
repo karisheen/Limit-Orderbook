@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import type { ResearchReport, ResearchStatistics, ResearchTrial } from './workflow-api';
 import { Details, Empty, Reasons } from './WorkflowUI';
-import { label } from './format';
+import { formatDisplayDecimal, label } from './format';
 import './research-workbench.css';
 
 export interface TrialPin {
@@ -23,7 +23,19 @@ type ReportProps = {
 };
 
 function Native({ value }: { value: string | null }) {
-  return <span className="research-native">{value === null ? 'Unavailable' : value}</span>;
+  return <span className={`research-native${value === null ? ' research-unavailable' : ''}`}>{value === null ? 'Unavailable' : value}</span>;
+}
+
+function IndexNetPayoff({ value, number }: { value: string | null; number: number }) {
+  const display = value !== null && value.length > 12 ? formatDisplayDecimal(value, '4') : value;
+  return <div className="research-trial-net">Net payoff
+    {value !== null && display !== value ? <details className="research-trial-net-detail">
+      <summary aria-label={`Trial ${number} net payoff: ${display} bps; exact native value`}>
+        <span className="research-trial-net-value"><Native value={display} /> bps</span><small>Exact native value</small>
+      </summary>
+      <div className="research-trial-net-exact">Exact net payoff · trial {number}: <Native value={value} /> bps</div>
+    </details> : <span className="research-trial-net-value"><Native value={value} />{value !== null && ' bps'}</span>}
+  </div>;
 }
 
 function Pairs({ title, values }: { title: string; values: [string, string][] }) {
@@ -60,14 +72,14 @@ function TrialCard({ trial, index, heading }: { trial: ResearchTrial; index: num
     <h4>{heading} · trial {index + 1}</h4>
     <p className="research-trial-title">{label(trial.hypothesis)} · threshold {trial.threshold}</p>
     <dl className="research-facts">
-      <div><dt>Horizon</dt><dd>{trial.horizon_ns} ns</dd></div><div><dt>Scenario</dt><dd>{trial.scenario}</dd></div>
-      <div><dt>Split</dt><dd>{trial.split}</dd></div><div><dt>Native group</dt><dd>{trial.group}</dd></div>
-    </dl>
-    <dl className="research-facts">
       <div><dt>Expected net payoff · bps</dt><dd><Native value={s.expected_net_payoff_bps} /></dd></div>
       <div><dt>Mean gross markout · bps</dt><dd><Native value={s.mean_gross_bps} /></dd></div>
     </dl>
     <SampleSupport statistics={s} />
+    <dl className="research-facts">
+      <div><dt>Horizon</dt><dd>{trial.horizon_ns} ns</dd></div><div><dt>Scenario</dt><dd>{trial.scenario}</dd></div>
+      <div><dt>Split</dt><dd>{trial.split}</dd></div><div><dt>Native group</dt><dd>{trial.group}</dd></div>
+    </dl>
     <details className="research-disclosure"><summary>Baselines, exclusions and exact native trial</summary>
     <dl className="research-facts">
       <div><dt>Hit rate · native fraction</dt><dd><Native value={s.hit_rate} /></dd></div>
@@ -227,11 +239,11 @@ export function ResearchReportView({ report, disabled, page, pins, pin, clearCom
         return <li key={number}>
           <div className="research-trial-row"><div><small>Trial {number + 1} · native row</small><strong>{label(trial.hypothesis)} · threshold {trial.threshold}</strong><small>{trial.horizon_ns} ns · {trial.scenario} · {trial.split} · {trial.group}</small></div>
             <div className="research-trial-sample"><span>Selected {trial.statistics.selected_samples} / eligible {trial.statistics.eligible_samples}</span><small>Net {trial.statistics.net_samples} · non-overlap {trial.statistics.nonoverlapping_samples}</small></div>
-            <div className="research-trial-net">Net · bps <Native value={trial.statistics.expected_net_payoff_bps} /></div>
-            <div className="research-trial-actions"><button type="button" aria-label={`Inspect trial ${number + 1}`} onClick={() => setInspection({ index: number, trial })}>Inspect trial</button>
-              <button type="button" aria-label={`Pin trial ${number + 1} as trial A`} onClick={() => pin('a', number, trial)}>Pin as trial A{currentPin('a', number) ? ' ✓' : ''}</button>
-              <button type="button" aria-label={`Pin trial ${number + 1} as trial B`} onClick={() => pin('b', number, trial)}>Pin as trial B{currentPin('b', number) ? ' ✓' : ''}</button>
-              <a href={`#${comparisonId}`} onClick={() => document.getElementById(comparisonId)?.focus()}>Inspect comparison</a></div>
+            <IndexNetPayoff value={trial.statistics.expected_net_payoff_bps} number={number + 1} />
+            <div className="research-trial-actions"><button type="button" aria-label={`Inspect trial ${number + 1}`} onClick={() => setInspection({ index: number, trial })}>Inspect</button>
+              <button type="button" aria-label={`Pin trial ${number + 1} as trial A`} aria-pressed={currentPin('a', number)} onClick={() => pin('a', number, trial)}>Pin A</button>
+              <button type="button" aria-label={`Pin trial ${number + 1} as trial B`} aria-pressed={currentPin('b', number)} onClick={() => pin('b', number, trial)}>Pin B</button>
+              <a href={`#${comparisonId}`} aria-label="Inspect comparison" onClick={() => document.getElementById(comparisonId)?.focus()}>Compare</a></div>
           </div>
         </li>;
       })}</ol>}

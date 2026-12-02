@@ -252,6 +252,59 @@ test('fresh Market and Microstructure recommendations are reversible and never c
   await sameOwner(page, frame, writes);
 });
 
+test('explicit Executed after fresh Microstructure entry keeps the inspector closed until keyboard authorization', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const frame = await pinnedDemo(page);
+  const writes = [...ledgers.get(page)!.writes];
+  await expect(lens(page, 'Price action')).toHaveAttribute('aria-selected', 'true');
+  expect((await saved(page))?.nativeView).toBeUndefined();
+  await task(page, 'Microstructure');
+  const inspector = page.getByRole('button', { name: 'Workflow inspector', exact: true });
+  const workflow = page.getByRole('tablist', { name: 'Research pane', exact: true });
+  const core = page.getByRole('tabpanel', { name: 'Core analytics', exact: true });
+  const chart = pane(page, 'heatmap').getByTestId('market-charts');
+  await expect(lens(page, 'Resting')).toHaveAttribute('aria-selected', 'true');
+  await expect(inspector).toHaveAttribute('aria-expanded', 'false');
+  await expect(workflow).toBeHidden();
+  await expect(core).toBeHidden();
+  await expect(chart).toHaveAttribute('data-mode', 'heatmap');
+  await paintedGrid(page, 'heatmap', frame);
+
+  // A chart display preference is not authorization to consume chart height
+  // with the workflow drawer, even though it persists nativeView.
+  await lens(page, 'Executed').click();
+  await expect(lens(page, 'Executed')).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(async () => (await saved(page))?.nativeView).toBe('orderflow');
+  await expect(inspector).toHaveAttribute('aria-expanded', 'false');
+  await expect(workflow).toBeHidden();
+  await expect(core).toBeHidden();
+  await expect(pane(page, 'heatmap')).toHaveCount(1);
+  await expect(pane(page, 'heatmap')).toBeVisible();
+  await expect(pane(page, 'flow')).toBeHidden();
+  await expect(chart).toHaveAttribute('data-mode', 'profile');
+  await paintedGrid(page, 'heatmap', frame);
+  await expect(chart).toHaveAttribute('data-drawn-mode', 'profile');
+  await sameOwner(page, frame, writes);
+
+  await inspector.focus();
+  await expect(inspector).toBeFocused();
+  await inspector.press('Enter');
+  await expect(inspector).toHaveAttribute('aria-expanded', 'true');
+  await expect(workflow.getByRole('tab', { name: 'Core analytics', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(core.getByRole('tablist', { name: 'Analytics view', exact: true })).toBeVisible();
+  await expect(core.getByRole('columnheader', { name: 'Quality / provenance', exact: true })).toBeVisible();
+  await task(page, 'Market');
+  await expect(lens(page, 'Executed')).toHaveAttribute('aria-selected', 'true');
+  await task(page, 'Microstructure');
+  await expect(lens(page, 'Executed')).toHaveAttribute('aria-selected', 'true');
+  await expect(inspector).toHaveAttribute('aria-expanded', 'true');
+  await expect(core.getByRole('tablist', { name: 'Analytics view', exact: true })).toBeVisible();
+  await expect(chart).toHaveAttribute('data-mode', 'profile');
+  await paintedGrid(page, 'heatmap', frame);
+  await expect(chart).toHaveAttribute('data-drawn-mode', 'profile');
+  await sameOwner(page, frame, writes);
+});
+
 for (const action of ['same-value tab', 'same-value named layout'] as const) {
   test(`${action} pins Price before the first Microstructure visit without native mutations`, async ({ page }) => {
     const frame = await openDemo(page);
@@ -269,6 +322,8 @@ for (const action of ['same-value tab', 'same-value named layout'] as const) {
     await expect.poll(async () => (await saved(page))?.nativeView).toBe('price');
     await task(page, 'Microstructure');
     await expect(lens(page, 'Price action')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('button', { name: 'Workflow inspector', exact: true })).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('tabpanel', { name: 'Core analytics', exact: true })).toBeVisible();
     await task(page, 'Market');
     await expect(lens(page, 'Price action')).toHaveAttribute('aria-selected', 'true');
     await sameOwner(page, frame, writes);
@@ -276,9 +331,10 @@ for (const action of ['same-value tab', 'same-value named layout'] as const) {
 }
 
 for (const scenario of [
-  { name: 'legacy default-looking desktop Price', input: { version: 1, desktopView: 'price' }, initial: 'Price action', micro: 'Resting' },
-  { name: 'legacy explicit Footprint', input: { version: 1, nativeView: 'footprint' }, initial: 'Footprint', micro: 'Footprint' },
-  { name: 'current explicit Price', input: { version: 2, nativeView: 'price' }, initial: 'Price action', micro: 'Price action' },
+  { name: 'legacy default-looking desktop Price', input: { version: 1, desktopView: 'price' }, initial: 'Price action', micro: 'Resting', inspector: false },
+  { name: 'legacy explicit Footprint', input: { version: 1, nativeView: 'footprint' }, initial: 'Footprint', micro: 'Footprint', inspector: true },
+  { name: 'current explicit Price', input: { version: 2, nativeView: 'price' }, initial: 'Price action', micro: 'Price action', inspector: true },
+  { name: 'saved open inspector without chart intent', input: { version: 2, bottomOpen: true }, initial: 'Price action', micro: 'Resting', inspector: true },
 ] as const) {
   test.describe(scenario.name, () => {
     // Legitimate historical browser input before document creation, not app-state injection.
@@ -292,6 +348,9 @@ for (const scenario of [
       await expect(lens(page, scenario.initial)).toHaveAttribute('aria-selected', 'true');
       await task(page, 'Microstructure');
       await expect(lens(page, scenario.micro)).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByRole('button', { name: 'Workflow inspector', exact: true })).toHaveAttribute('aria-expanded', String(scenario.inspector));
+      if (scenario.inspector) await expect(page.getByRole('tabpanel', { name: 'Core analytics', exact: true })).toBeVisible();
+      else await expect(page.getByRole('tabpanel', { name: 'Core analytics', exact: true })).toBeHidden();
       await task(page, 'Market');
       await expect(lens(page, scenario.initial)).toHaveAttribute('aria-selected', 'true');
       await sameOwner(page, frame, writes);

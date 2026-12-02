@@ -329,8 +329,12 @@ preferences and native workspace preferences remain browser-origin-local.
    finalizes all active captures. The server owns paths under
    `--state-dir/recordings`; the browser never chooses filesystem paths.
 4. Use **Search recordings**, **Filter** and **Sort** in the recording library.
-   Inspecting a row reveals metadata; it never selects that source. **Replay recording**
-   explicitly replaces the document's native owner with the selected ready source.
+   **Inspect** reveals row metadata without changing the owner. **Load recording**
+   explicitly replaces the document's native session with the selected ready source;
+   its separate action area identifies this consequence before activation. Inspection
+   and delivery preview are not loads. **Play** and **Seek** operate the already
+   loaded source. Loading stays disabled until eligibility and capture ownership
+   are confirmed; stop an owned capture deliberately before loading another source.
    An externally registered `serve --capture` source need not have a managed row,
    frozen-scope summary or owner. A synthetic recording is still synthetic.
 
@@ -636,8 +640,9 @@ inspector with seven tabs: **Costs & proposed risk**, **Core analytics**,
 **Collapse workflow drawer** closes it without discarding drafts or creating
 another session. Fresh Price/Resting recommendations do not force open this
 drawer; a saved open-drawer preference is still respected. Explicitly opening it
-in Microstructure selects **Core analytics**. Restored or previously chosen
-analytical views retain prior drawer behavior; an explicit drawer choice wins.
+in Microstructure selects **Core analytics**. A view chosen before the first
+Microstructure visit retains its previous drawer behavior. Switching lenses
+after arrival does not open the drawer; an explicit drawer choice wins.
 This workflow drawer is separate from
 native **Exact measurement** and its chart sidebar.
 
@@ -886,6 +891,10 @@ activate **Go to trial** to open its containing 12-row page. The allowed range i
 1 through the smaller of the native trial total and 50,000; invalid targets are
 rejected. Typing alone does not query, filter or rank trials. **Native rows A–B
 of total** and **Trial N · native row** identify the returned native population.
+For long net-payoff decimals, the trial index shows a four-place bps readout.
+If digits are rounded, **≈** marks the estimate. Open **Exact native value** in
+that row to read the original string. Missing net payoff is **Unavailable**,
+not zero; pinning or inspecting a trial always uses the native report.
 
 Use **Inspect trial N**, then **Pin trial N as trial A** or **Pin trial N as trial B** for
 **Compare pinned native trials**. Pins may span pages/attempts within the current

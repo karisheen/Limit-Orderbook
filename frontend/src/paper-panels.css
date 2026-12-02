@@ -9,30 +9,34 @@
 .paper-workflow textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .paper-workflow input[type="checkbox"] { width: auto; flex: 0 0 auto; }
 .paper-workflow .paper-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 11px; }
-.paper-workflow .paper-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; margin: 9px 0; }
+.paper-workflow .paper-field > span { color: var(--text-secondary); line-height: 1.35; }
+.paper-workflow .paper-field :is(input, select, textarea) { color: var(--text-primary); font-size: 13px; font-variant-numeric: tabular-nums; }
+.paper-workflow .paper-field input:is([inputmode="decimal"], [inputmode="numeric"], [pattern], [maxlength="128"], [maxlength="20"]) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.paper-workflow .paper-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 7px 0; }
 .paper-workflow .paper-fields > .paper-field { flex: 1 1 min(155px, 100%); }
-.paper-workflow .paper-draft-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr)); align-items: end; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.paper-workflow .paper-draft-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr)); align-items: end; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
 .paper-workflow .paper-draft-row legend { padding: 0 6px 0 0; font-weight: 650; }
 .paper-workflow .paper-check { display: flex; align-items: start; gap: 7px; font-size: 11px; line-height: 1.5; margin: 8px 0; }
 .paper-workflow .paper-check input { margin-top: 3px; }
-.paper-workflow .paper-intro { margin: 8px 12px; }
-.paper-workflow .paper-section, .paper-workflow .paper-order-form, .paper-workflow .paper-journal-form { padding: 12px; border-top: 1px solid var(--line); }
-.paper-workflow .paper-section > summary { font-weight: 650; font-size: 12px; color: var(--text-primary); padding: 5px 0; cursor: pointer; }
+.paper-workflow .paper-intro { margin: 5px 12px; }
+.paper-workflow .caption { margin-block: 6px; }
+.paper-workflow .paper-section, .paper-workflow .paper-order-form, .paper-workflow .paper-journal-form { padding: 8px 12px; border-top: 1px solid var(--line); }
+.paper-workflow .paper-section > summary { font-weight: 650; font-size: 12px; color: var(--text-primary); padding: 3px 0; cursor: pointer; }
 .paper-workflow .paper-section[open]:not(.paper-journal-index) { border-left: 2px solid var(--accent); background: var(--bg-panel-alt); }
-.paper-workflow .paper-provenance { color: var(--muted); font-size: 11px; line-height: 1.55; margin: 6px 10px; overflow-wrap: anywhere; }
-.paper-workflow .paper-identity { min-width: 0; padding: 6px 12px; font-size: 11px; line-height: 1.55; }
-.paper-workflow .paper-identity > summary { cursor: pointer; color: var(--text-primary); padding: 4px 0; }
+.paper-workflow .paper-provenance { color: var(--muted); font-size: 11px; line-height: 1.45; margin: 5px 10px; overflow-wrap: anywhere; }
+.paper-workflow .paper-identity { min-width: 0; padding: 3px 12px; font-size: 11px; line-height: 1.45; }
+.paper-workflow .paper-identity > summary { cursor: pointer; color: var(--text-secondary); padding: 3px 0; }
 .paper-workflow summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .paper-workflow .paper-identity .paper-provenance { margin-inline: 0; }
 .paper-workflow .paper-exact { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
 .paper-workflow .paper-notice { color: var(--warning); font-size: 11px; line-height: 1.55; padding: 7px 10px; border-left: 2px solid var(--warning); margin: 8px 0; background: var(--bg-panel-alt); }
-.paper-workflow .paper-run-state { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; row-gap: 4px; min-width: 0; padding: 11px 13px; margin: 8px 0; border-block: 1px solid var(--line); background: var(--bg-panel-alt); }
+.paper-workflow .paper-run-state { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; row-gap: 4px; min-width: 0; padding: 8px 12px; margin: 5px 0; border-block: 1px solid var(--line); background: var(--bg-panel-alt); }
 .paper-workflow .paper-run-state > span { font-size: 10px; font-weight: 750; letter-spacing: .08em; color: var(--accent); }
-.paper-workflow .paper-run-state > strong { font-size: 12px; font-weight: 700; min-width: 0; }
+.paper-workflow .paper-run-state > strong { font-size: 14px; font-weight: 650; min-width: 0; }
 .paper-workflow .paper-run-state > small { color: var(--muted); font-size: 11px; }
-.paper-workflow .paper-capability { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 12px; min-width: 0; padding: 5px 12px; font-size: 11px; border-left: 2px solid var(--line); }
+.paper-workflow .paper-capability { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; padding: 3px 12px; font-size: 11px; color: var(--text-secondary); }
 .paper-workflow .paper-capability .reasons { flex: 1 1 100%; }
-.paper-workflow .paper-workbench-main, .paper-workflow .paper-journal-main { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px; margin-top: 10px; }
+.paper-workflow .paper-workbench-main, .paper-workflow .paper-journal-main { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 8px; margin-top: 8px; }
 .paper-workflow .paper-ticket, .paper-workflow .paper-account, .paper-workflow .paper-journal-index { min-width: 0; border: 1px solid var(--line); }
 .paper-workflow .paper-ticket > .paper-order-form { border-top: 0; }
 .paper-workflow .paper-order-form .paper-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); }
@@ -44,7 +48,7 @@
 .paper-workflow .paper-review dl, .paper-workflow .paper-journal-list dl { display: grid; grid-template-columns: minmax(105px, 1fr) minmax(0, 2fr); gap: 6px 10px; line-height: 1.55; font-size: 11px; }
 .paper-workflow .paper-review dt, .paper-workflow .paper-journal-list dt { color: var(--muted); }
 .paper-workflow .paper-review dd, .paper-workflow .paper-journal-list dd { margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.paper-workflow .paper-table-scroll { max-width: 100%; overflow: auto; scrollbar-gutter: stable; }
+.paper-workflow .paper-table-scroll { min-width: 0; max-width: 100%; overflow: auto; scrollbar-gutter: stable; overscroll-behavior-x: contain; }
 .paper-workflow .paper-table-scroll td { max-width: 310px; overflow-wrap: anywhere; }
 .paper-workflow .paper-table-scroll th { white-space: normal; min-width: 90px; }
 .paper-workflow .paper-table-scroll .evidence { padding: 6px 0; }
@@ -58,6 +62,8 @@
 .paper-workflow .paper-journal-list article > .paper-notice { font-size: 10px; letter-spacing: .02em; }
 .paper-workflow .paper-archive { margin: 12px 0; padding: 12px; border: 2px solid var(--warning); background: var(--bg-panel-alt); min-width: 0; }
 .paper-workflow .paper-archive > h3 { color: var(--warning); }
+.paper-workflow .paper-workbench .evidence pre { max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.paper-workflow .paper-review :is(button, input):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @container (min-width: 875px) {
   .paper-workflow .paper-journal-main { grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr); align-items: start; }
 }

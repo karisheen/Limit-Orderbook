@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, errorMessage, request } from '../api';
 import type { ManagedRecording, RecordingMutationResponse, RecordingsResponse } from '../workflow-api';
 import { useNativeTerminal } from './NativeContext';
@@ -24,6 +24,7 @@ export function NativeRecording({ active }: { active: boolean }) {
   const [filter, setFilter] = useState<RecordingFilter>('all');
   const [sort, setSort] = useState<RecordingSort>('label');
   const [inspectedKey, setInspectedKey] = useState<string | null>(null);
+  const loadNoticeId = useId();
   useLayoutEffect(() => {
     operation.current?.abort();
     setPending(false);
@@ -127,19 +128,25 @@ export function NativeRecording({ active }: { active: boolean }) {
       {confirmed && library.directoryKnown && !library.entries.some(entry => entry.kind === 'registered') && <p className="caption">No registered recording sources.</p>}
       {confirmed && library.entries.length > 0 && rows.length === 0 && <p className="caption" role="status">No recordings match these filters.</p>}
       {!!rows.length && <p className="caption recording-count">{rows.length} shown · {library.entries.length} discovered{ownedId ? ' · owned capture stays visible' : ''}</p>}
+      <div id={loadNoticeId} className="caption recording-load-notice">
+        <p><strong>Load recording</strong> replaces this document's native session with the selected source. Inspect and preview do not load. Play and Seek operate the loaded source.</p>
+        {ownedId ? <p>Stop recording deliberately before loading another source.</p> : ambiguousStop.current ? <p>Loading is disabled until Stop ownership settles.</p> : null}
+      </div>
       <div className="recording-library-list">
-        {rows.map(entry => <section key={entry.key} className="native-recording-row" data-entry-kind={entry.kind} data-warning={recordingFailure(entry) || undefined}>
+        {rows.map((entry, index) => <section key={entry.key} className="native-recording-row" data-entry-kind={entry.kind} data-warning={recordingFailure(entry) || undefined}>
           <button className="recording-inspect" aria-label={`Inspect ${recordingLabel(entry)}`} aria-pressed={inspectedKey === entry.key} onClick={() => setInspectedKey(entry.key)}>
-            <strong>{recordingLabel(entry)}</strong>
+            <span className="recording-inspect-label">Inspect · read-only</span>
+            <strong id={`${loadNoticeId}-label-${index}`}>{recordingLabel(entry)}</strong>
             <span className="recording-row-status">{entry.managed && !entry.availability.startsWith(entry.managed.status) ? `${entry.managed.status} · ${entry.availability}` : entry.availability}{entry.owned ? ' · this session owns capture' : entry.managed?.session_id ? ' · another session owns capture' : ''}</span>
             <span>{entry.managed ? recordingScopeKnown(entry.managed) ? `${entry.managed.scope === 'cohort' ? 'Cohort' : 'Instrument'} capture · ${countLabel(entry.managed.instruments.length, 'instrument')} · ${countLabel(entry.managed.channels.length, 'channel')}` : 'Declared scope and membership unavailable' : `Registered · ${entry.source?.status === 'ready' ? `${countLabel(entry.source.streams, 'stream')} · ${entry.source.synthetic ? 'synthetic' : 'not marked synthetic'}` : 'stream metadata unavailable'}`}</span>
           </button>
           <div className="recording-row-action">
-            <button disabled={loadBlocked || !entry.eligible} onClick={() => { if (!loadBlocked && entry.eligible && entry.source) selectSource(entry.source); }}>Replay recording</button>
+            <span className="recording-load-consequence">Replaces native session</span>
+            <button aria-describedby={`${loadNoticeId}-label-${index} ${loadNoticeId}`} disabled={loadBlocked || !entry.eligible} onClick={() => { if (!loadBlocked && entry.eligible && entry.source) selectSource(entry.source); }}>Load recording</button>
           </div>
         </section>)}
       </div>
-      <p className="caption recording-load-notice">{ownedId ? 'Stop recording deliberately before loading another source.' : ambiguousStop.current ? 'Loading is disabled until Stop ownership settles.' : 'Inspect for details; Replay recording replaces the native session.'}</p>
+      {inspected && <RecordingDetails key={inspected.key} entry={inspected} />}
     </section>
     <section className="recording-operator" aria-label="Capture controls">
       <p className="recording-ownership" role="status">{!confirmed ? 'Recording ownership awaiting confirmation.' : ownedRecording ? `This session owns an active capture: ${ownedRecording.label} · ${ownedRecording.status}` : ambiguousStop.current ? 'Stop outcome awaiting native confirmation.' : 'This session has no active capture.'}</p>
@@ -165,7 +172,6 @@ export function NativeRecording({ active }: { active: boolean }) {
     {error && <p role="alert" className="error">{error}</p>}
     {listingError && listingError !== error && <p role="alert" className="error">{listingError}</p>}
     {terminal.error && terminal.error !== error && <p role="alert" className="error">Native session: {terminal.error}</p>}
-    {inspected && <RecordingDetails key={inspected.key} entry={inspected} />}
   </div></section>;
 }
 

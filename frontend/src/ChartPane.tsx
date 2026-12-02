@@ -182,10 +182,10 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
       {mode === 'heatmap' ? <label className="chart-pane-overlay-toggle"><input type="checkbox" checked={observedPriceOverlay} onChange={event => setObservedPriceOverlay(event.target.checked)} />Observed price overlay</label> : null}
       <div className="chart-pane-actions">
         <button aria-label="Exact measurement" aria-expanded={inspectorOpen} aria-controls={`${id}-inspector`} onClick={() => { setInspectorOpen(true); setSettingsOpen(false); setExactRequest(value => value + 1); }}>Exact measurement</button>
-        <button aria-label={`Link ${title} cursor`} aria-pressed={linked} onClick={onLinked} title="Link exact source time and price with other panes">Cursor</button>
+        <button className="chart-pane-mode" aria-label={`Link ${title} cursor`} aria-pressed={linked} onClick={onLinked} title="Link exact source time and price with other panes">Cursor</button>
         <button data-testid="view-freeze" aria-pressed={p.paused} onClick={() => update({ paused: !p.paused })}>{p.paused ? 'Resume' : 'Freeze'}</button>
         <button aria-label={`${maximized ? 'Restore' : 'Maximize'} ${title}`} onClick={onMaximize}>{maximized ? 'Restore' : 'Max'}</button>
-        <button ref={settingsTrigger} aria-label={`${title} settings`} aria-expanded={settingsOpen || inspectorOpen} aria-controls={inspectorOpen ? `${id}-inspector` : `${id}-settings`} onClick={() => { if (inspectorOpen) closeContext(); else setSettingsOpen(value => !value); }}>More</button>
+        <button className="chart-pane-disclosure" ref={settingsTrigger} aria-label={`${title} settings`} aria-expanded={settingsOpen || inspectorOpen} aria-controls={inspectorOpen ? `${id}-inspector` : `${id}-settings`} onClick={() => { if (inspectorOpen) closeContext(); else setSettingsOpen(value => !value); }}>More</button>
       </div>
     </header>
     {settingsOpen && <div id={`${id}-settings`} className="chart-pane-settings" role="region" aria-label={`${title} settings`}>

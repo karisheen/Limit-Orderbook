@@ -99,25 +99,31 @@
 .analytical-layout-row { margin-left: auto; }
 .analytical-presentation-controls { flex: none; }
 .analytical-side-choice { display: inline-flex; align-items: center; flex-shrink: 0; gap: 4px; color: var(--text-secondary); font-size: 11px; }
-.analytical-side-choice select { max-width: 150px; font-size: 11px; }
+.analytical-side-choice select { width: 156px; font-size: 11px; }
 .analytical-evidence-controls:empty { display: none; }
 @media (max-width: 965px) {
-  .command-header .analytical-layout-row { grid-column: 1 / -1; grid-row: 2; margin-left: 0; justify-content: space-between; gap: 3px; }
+  .command-header .analytical-layout-row { grid-column: 1 / -1; grid-row: 2; margin-left: 0; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
   .analytical-layout-row .command-layout-host { margin-left: 0; }
-  .analytical-layout-row .grid-toolbar { gap: 3px; }
-  .analytical-layout-row .grid-toolbar:not([data-editing="true"]) { flex-wrap: nowrap; }
+  .analytical-layout-row .grid-toolbar { gap: 4px; }
+  .analytical-layout-row .grid-toolbar:not([data-editing="true"]) { flex-wrap: wrap; }
   .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label { font-size: 0; gap: 0; }
-  .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label select { width: 70px; min-width: 0; }
-  .analytical-presentation-controls { gap: 3px; }
-  .analytical-side-choice > span { display: none; }
-  .analytical-side-choice select { width: 82px; padding-inline: 3px; }
-  .analytical-layout-row :is(button, summary, select) { font-size: 10px; padding-inline: 4px; }
+  .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label select { width: 116px; min-width: 0; }
+  .analytical-presentation-controls { gap: 6px; }
+  .analytical-layout-row :is(button, summary, select) { font-size: 11px; padding-inline: 4px; }
+  .analytical-layout-row .grid-saved > summary { white-space: nowrap; }
+}
+@media (max-width: 700px) {
+  .command-header .analytical-layout-row { flex-direction: column; align-items: stretch; }
+  .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label { flex: 1; }
+  .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label select { width: 100%; }
+  .analytical-presentation-controls { justify-content: space-between; }
+  .command-header .analytical-precision__options { left: 0; right: auto; box-sizing: border-box; max-width: calc(100vw - 32px); }
 }
 .analytical-local-side-slot .dom-pane,
 .analytical-local-side-slot .tape-pane { flex: 1; }
 
-/* Keep analytical controls on the existing desktop header line. Menus remain
-   positioned by their owners; neither clipping nor a second toolbar row hides them. */
+/* Desktop command clusters share one line when they fit. The intermediate
+   width gets a layout row rather than truncated preset and evidence choices. */
 @media (min-width: 966px) {
   .terminal-shell .command-header { flex-wrap: nowrap; gap: 4px; padding-inline: 6px; }
   .terminal-shell .command-header :is(button, select, .grid-saved summary, .analytical-precision > summary) { font-size: 11px; padding-inline: 5px; }
@@ -126,13 +132,16 @@
   .terminal-shell .command-header .analytical-presentation-controls { gap: 4px; }
   .terminal-shell .command-header .grid-toolbar[data-editing="false"] { flex-wrap: nowrap; gap: 4px; white-space: nowrap; font-size: 11px; }
   .terminal-shell .command-header .grid-toolbar > label { gap: 3px; }
-  .terminal-shell .command-header select[aria-label="Layout preset"] { width: 104px; }
+  .terminal-shell .command-header select[aria-label="Layout preset"] { width: 120px; }
   .terminal-shell .command-header .analytical-side-choice { gap: 3px; font-size: 11px; white-space: nowrap; }
-  .terminal-shell .command-header .analytical-side-choice select { width: 136px; }
+  .terminal-shell .command-header .analytical-side-choice select { width: 156px; }
   .terminal-shell .command-header .function-directory-trigger { min-width: 0; gap: 4px; white-space: nowrap; }
   .terminal-shell .command-header .theme-select { width: 100px; min-width: 100px; }
 }
-@media (min-width: 966px) and (max-width: 1200px) {
+@media (min-width: 966px) and (max-width: 1279px) {
+  .terminal-shell .command-header { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); gap: 4px 8px; }
+  .terminal-shell .command-header .command-utilities { grid-column: 3; grid-row: 1; }
+  .terminal-shell .command-header .analytical-layout-row { grid-column: 1 / -1; grid-row: 2; justify-content: flex-end; }
   .terminal-shell .command-header .function-directory-trigger-full,
   .terminal-shell .command-header .function-directory-trigger kbd,
   .terminal-shell .command-header .workflow-inspector-long { display: none; }
