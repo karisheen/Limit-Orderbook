@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ControlRequest, Destination } from '../navigation/commands';
 import '../navigation/session.css';
-import { label, milliseconds, venueLabel } from '../format';
+import { label, venueLabel } from '../format';
 import { searchPickerGroups } from '../picker-search';
 import { terminalDiagnosticReasons, terminalIncidents, terminalSourceLabel } from '../terminal-incident';
 import { Details, Empty, Panel, Reasons, Value } from '../WorkflowUI';
@@ -11,6 +11,7 @@ import { NativeRecording } from './NativeRecording';
 import { useNativeTerminal } from './NativeContext';
 import { metadataNotice, nativeReadinessEvidence, selectableInstrument } from '../instrument-metadata';
 import type { ReplaySeekIntent } from './replay-position';
+import { SystemWorkbench } from './SystemWorkbench';
 
 const instrumentPageSize = 100;
 const abbreviateCaptureLabel = (value: string) => value.replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, id => `${id.slice(0, 8)}…`);
@@ -160,10 +161,10 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
     }
   };
   const liveSource = catalog?.sources.find(source => source.mode === 'live' && source.status === 'ready');
-  const { selectedReasons: qualityReasons, providerReasons } = terminalDiagnosticReasons(frame);
+  const { selectedReasons: qualityReasons, sourceReasons, providerReasons } = terminalDiagnosticReasons(frame);
   const incidents = terminalIncidents({ terminalError: terminal.error, frameError: frame?.error ?? null,
     catalogError: terminal.catalogError, storageError, connection: terminal.connection, status: frame?.status ?? null,
-    ready: frame?.health.ready ?? false, qualityReasons, source: frame?.source ?? null });
+    ready: frame?.health.ready ?? false, qualityReasons, sourceReasons, source: frame?.source ?? null });
   const incident = incidents[0];
   const incidentHint = incident?.recovery === 'wait'
     ? incident.id === 'catalog' ? 'Retrying automatically · current session retained' : 'Reconstruction in progress'
@@ -222,13 +223,14 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
         <p className="caption">Selected-market evidence reasons</p>
         <p className="caption">Catalog symbols are subscription candidates, not received data. Book and trade observations are independent, retained evidence, not freshness guarantees. Verified session-pinned metadata does not guarantee financial support. Aggregate charts and studies are indicative, never execution inputs; costs and paper target the exact native primary.</p>
         <div data-testid="selected-market-reasons">{qualityReasons.length ? <Reasons reasons={qualityReasons} /> : <p className="caption">No selected-market quality reasons reported.</p>}</div>
+        {sourceReasons.length > 0 && <Details title="Non-live source reasons · not selected-book quality" value={sourceReasons} />}
         {frame?.book && <p className="caption" data-testid="native-depth">Native retained depth: {frame.book.quality.coverage.retained_bid_levels} bid / {frame.book.quality.coverage.retained_ask_levels} ask levels · frame shows {frame.book.bids.length} / {frame.book.asks.length}. Grouped DOM and chart rows are presentation buckets, not a count of individual orders.</p>}
         <dl className="metadata"><dt>Native feed mode</dt><dd>{frame?.book?.quality.source_mode ?? 'Awaiting evidence'}</dd><dt>Recorded source mode</dt><dd>{frame?.book?.quality.recorded_source_mode ?? '—'}</dd><dt>Capture complete</dt><dd>{frame?.book ? String(frame.book.quality.capture_complete) : 'Unknown'}</dd><dt>Coverage</dt><dd>{frame?.book?.quality.coverage.full_depth ? 'Full depth' : 'Bounded / unknown outside scope'}</dd><dt>Source state</dt><dd>{frame?.source.status ?? 'Loading'}</dd><dt>Settlement</dt><dd>{selected?.settlement?.ticker ?? 'None declared'}</dd><dt>Tick / lot</dt><dd><Value value={selected?.tick_size} /> / <Value value={selected?.lot_size} /></dd><dt>Execution access</dt><dd>{selected?.execution_access ?? 'Unknown'}</dd></dl>
         {frame?.book && (frame.book.presentation.bids_omitted > 0 || frame.book.presentation.asks_omitted > 0) && <p className="caption">Frame carries the first {frame.book.presentation.depth_limit} levels per side. Native reconstruction, grouped ladder and cost walks retain full source depth.</p>}
         <Details title="Exact instrument metadata" value={selected ?? null} /><Details title="Source & capture descriptor" value={frame?.source ?? null} />
         <Details title="Session-pinned metadata identity" value={frame?.selection ?? null} />
         {providerDiagnostics}
-        <Details title={`Live ingestion evidence · ${frame?.telemetry.ingestion.length ?? 0} streams`} value={frame?.telemetry.ingestion ?? []} />
+        <Details title={frame?.telemetry.ingestion.length ? `Live ingestion evidence · ${frame.telemetry.ingestion.length} subscriptions` : 'Live ingestion evidence · unavailable / not observed'} value={frame?.telemetry.ingestion.length ? frame.telemetry.ingestion : null} />
         <Details title="All terminal incidents and exact causes" value={{ incidents, selectedMarketReasons: qualityReasons }} />
       </div></details>
     </div>
@@ -263,17 +265,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
         </section>
       </div>
     </section>
-    <section className="native-task-page native-system-page native-surface" hidden={destination !== 'system'} aria-label="System">
-      <header className="native-task-heading"><h1>System</h1><p>Selected-market health, provider availability and transport diagnostics.</p></header>
-      <div className="system-session-context"><span>Transport: {terminal.connection} · {label(frame?.status ?? 'loading')}</span></div>
-      <details ref={diagnostics} className="diagnostics" open><summary>Diagnostics</summary>
-      <Details title="All terminal incidents and exact causes" value={{ incidents, selectedMarketReasons: qualityReasons }} />
-      <p className="caption">Selected-market evidence reasons</p>
-      <Reasons reasons={qualityReasons} />
-      {providerDiagnostics}
-      <p className="caption">Transport connection and browser rendering timings do not establish market-data freshness. Analytical queue overflow is loss of analytical history and requires investigation of native ingestion; reconnecting cannot recover missing observations or fix capacity. Reselection starts fresh observed history, not recovery of the missing period, and resets analytical views. No automatic reset is performed; inspect paper and capture state before any deliberate reselection.</p>
-      <footer className="telemetry"><span>Session {frame?.session_id.slice(0, 8) ?? '—'} · generation {frame?.generation ?? '—'}</span><span>Queue {frame?.telemetry.queue_depth ?? '—'} / high {frame?.telemetry.queue_highwater ?? '—'}</span><span>Coalesced {frame?.telemetry.coalesced ?? '—'} · overflow {frame?.telemetry.overflows ?? '—'}</span><span title="ACKs evicted from the bounded server buffer">ACK expired {frame?.telemetry.ack_expired ?? '—'}</span><span>Observer {milliseconds(frame?.telemetry.observer_duration_ms)}</span><span title="Two paint opportunities; not GPU completion">Receive→paint {milliseconds(frame?.telemetry.browser_receive_to_paint_ms)}</span><span title="Conservative round-trip upper bound">Publish→ACK ≤ {milliseconds(frame?.telemetry.publish_to_ack_upper_bound_ms)}</span></footer><Details title={`Live ingestion evidence · ${frame?.telemetry.ingestion.length ?? 0} streams`} value={frame?.telemetry.ingestion ?? []} /></details>
-    </section>
+    {destination === 'system' && <SystemWorkbench navigate={navigate} diagnosticsRef={diagnostics} providerDiagnostics={providerDiagnostics} />}
   </>, pageHost)}
   </>;
 }

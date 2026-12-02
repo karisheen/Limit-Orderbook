@@ -428,8 +428,23 @@ test('late session creation is deleted without replacing the newer document scop
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const { promise: firstCaptured, resolve: captured } = Promise.withResolvers<Frame>();
   const deleted: string[] = [];
+  const mutations: string[] = [];
+  const readPosts: Readonly<Record<string, true>> = {
+    '/api/v1/market-data': true, '/api/v1/visualization': true, '/api/v1/visualization/ack': true,
+    '/api/v1/ladder': true, '/api/v1/candles': true, '/api/v1/positioning': true,
+    '/api/v1/costs': true, '/api/v1/proposal-risk': true, '/api/v1/paper/query': true,
+    '/api/v1/paper/runs': true, '/api/v1/paper/archive': true, '/api/v1/journal/query': true,
+    '/api/v1/alerts/query': true, '/api/v1/alerts/evidence': true, '/api/v1/context': true,
+    '/api/v1/research/query': true,
+  };
   let holdFirst = true;
-  page.on('request', request => { if (request.method() === 'DELETE') deleted.push(new URL(request.url()).pathname); });
+  page.on('request', request => {
+    const method = request.method();
+    const path = new URL(request.url()).pathname;
+    if (method === 'DELETE') deleted.push(path);
+    if (path.startsWith('/api/v1/') && !['GET', 'HEAD', 'OPTIONS'].includes(method)
+      && !(method === 'POST' && readPosts[path])) mutations.push(`${method} ${path}`);
+  });
   await page.route('**/api/v1/sessions', async route => {
     if (!holdFirst || route.request().method() !== 'POST') { await route.continue(); return; }
     holdFirst = false;
@@ -448,9 +463,32 @@ test('late session creation is deleted without replacing the newer document scop
     await expect(page.locator('.status')).toContainText('Connected');
     release();
     await expect.poll(() => deleted).toContain(`/api/v1/sessions/${obsolete.session_id}`);
-    await expect(page.locator('.telemetry')).toContainText(replacement.session_id.slice(0, 8));
+    await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
+    const system = page.getByRole('region', { name: 'System', exact: true });
+    const scope = system.getByTestId('system-scope');
+    await expect(system).toBeVisible();
+    await expect(scope).toBeVisible();
+    await expect(scope).toContainText(replacement.session_id.slice(0, 8));
+    await expect(scope).toHaveAttribute('data-session-id', replacement.session_id);
+    await expect(scope).toHaveAttribute('data-generation', replacement.generation);
+    await expect(scope).toHaveAttribute('data-source-id', replacement.source.id);
+    await expect.poll(async () => {
+      const response = await page.request.get('/api/v1/sessions');
+      expect(response.ok()).toBe(true);
+      const registry = await response.json() as { sessions: { id: string }[] };
+      return {
+        obsolete: registry.sessions.some(session => session.id === obsolete.session_id),
+        replacement: registry.sessions.some(session => session.id === replacement.session_id),
+      };
+    }).toEqual({ obsolete: false, replacement: true });
+    await expect(page.locator('.status')).toContainText('Connected');
     expect(deleted).not.toContain(`/api/v1/sessions/${replacement.session_id}`);
     await expect(page.getByTestId('replay-step')).toBeEnabled();
+    expect(mutations).toEqual([
+      'POST /api/v1/sessions',
+      'POST /api/v1/sessions',
+      `DELETE /api/v1/sessions/${obsolete.session_id}`,
+    ]);
   } finally { release(); }
 });
 

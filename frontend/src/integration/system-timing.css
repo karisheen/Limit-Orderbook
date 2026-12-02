@@ -1,0 +1,42 @@
+.sys-timing {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.sys-timing-wide { grid-column: 1 / -1; }
+.sys-timing > *, .sys-timing .sys-facts > div { min-width: 0; }
+.sys-timing .sys-heading { margin: 0 0 8px; }
+.sys-timing .sys-note { line-height: 1.5; }
+.sys-timing .sys-facts { margin: 8px 0; }
+.sys-timing .sys-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 8px;
+  padding: 5px 0;
+}
+.sys-timing .sys-facts dt { opacity: .75; }
+.sys-timing .sys-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.sys-timing-raw { margin-top: 10px; }
+.sys-timing-raw summary { cursor: pointer; }
+.sys-timing-raw pre {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+@media (max-width: 900px) {
+  .sys-timing { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 480px) {
+  .sys-timing .sys-facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}

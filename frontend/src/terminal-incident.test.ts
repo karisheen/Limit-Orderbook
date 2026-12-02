@@ -6,7 +6,7 @@ import type { Frame } from './api';
 
 const ready: TerminalIncidentInput = {
   terminalError: null, frameError: null, catalogError: null, storageError: null,
-  connection: 'Connected', status: 'playing', ready: true, qualityReasons: [], source: { mode: 'live', recording: false, synthetic: false },
+  connection: 'Connected', status: 'playing', ready: true, qualityReasons: [], sourceReasons: [], source: { mode: 'live', recording: false, synthetic: false },
 };
 
 const syntheticDemo = { mode: 'demo', recording: false, synthetic: true } as const;
@@ -72,12 +72,15 @@ test('all-provider availability never becomes selected Coinbase or Hyperliquid e
   }
 });
 
-test('non-live source errors remain selected evidence and empty frames stay empty', () => {
+test('non-live source reasons stay separate from selected-book evidence and empty frames stay empty', () => {
   const scoped = terminalDiagnosticReasons({ ...liveDiagnostics,
     source: { ...liveDiagnostics.source, mode: 'replay', reasons: ['capture_incomplete'] },
   });
-  assert.deepEqual(scoped, { selectedReasons: ['capture_incomplete'], providerReasons: [] });
-  assert.deepEqual(terminalDiagnosticReasons(null), { selectedReasons: [], providerReasons: [] });
+  assert.deepEqual(scoped, { selectedReasons: [], sourceReasons: ['capture_incomplete'], providerReasons: [] });
+  assert.deepEqual(terminalDiagnosticReasons(null), { selectedReasons: [], sourceReasons: [], providerReasons: [] });
+  const incidents = terminalIncidents({ ...ready, source: syntheticReplay, sourceReasons: scoped.sourceReasons });
+  assert.equal(incidents[0].id, 'source');
+  assert.match(incidents[0].message, /capture_incomplete/);
 });
 
 test('provider diagnostics never remove the same raw reason from selected health', () => {
@@ -118,7 +121,7 @@ test('normal bounded depth stays compact quality rather than an incident', () =>
 
 test('collector overflow reported only as an error never offers reconnect as its recovery', () => {
   for (const failure of [{ terminalError: 'HTTP 503: analytical_queue_overflow' }, { frameError: 'analytical_queue_overflow' },
-    { qualityReasons: ['analytical_queue_overflow: reselect to establish fresh history'] }]) {
+    { sourceReasons: ['analytical_queue_overflow'] }, { qualityReasons: ['analytical_queue_overflow: reselect to establish fresh history'] }]) {
     const incidents = terminalIncidents({ ...ready, ...failure });
     assert.equal(incidents[0].id, 'overflow');
     assert.equal(incidents[0].recovery, 'diagnostics');
@@ -134,4 +137,14 @@ test('seeking takes precedence over ancillary notices and clears on reconstructi
   assert.equal(terminalIncidents(input)[0].id, 'seeking');
   assert.equal(terminalIncidents({ ...input, ready: true, status: 'paused' })[0].id, 'catalog');
   assert.equal(terminalIncidents({ ...input, ready: true, status: 'paused', catalogError: null })[0].id, 'storage');
+});
+
+test('an ambiguous mutation deadline preserves the owner and never proposes reconnect as repair', () => {
+  const terminalError = 'Mutation response timed out after 15 seconds. Outcome is ambiguous: the server may have committed it. Inspect current selection, replay or paper run state before any deliberate retry. No automatic retry or session replacement was made.';
+  const incidents = terminalIncidents({ ...ready, terminalError });
+  assert.equal(incidents[0].id, 'ambiguous');
+  assert.equal(incidents[0].message, terminalError);
+  assert.equal(incidents[0].recovery, 'diagnostics');
+  assert.ok(incidents.every(incident => incident.recovery !== 'reconnect'));
+  assert.equal(terminalIncidents({ ...ready, terminalError: 'socket failed' })[0].recovery, 'reconnect');
 });
