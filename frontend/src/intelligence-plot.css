@@ -4,7 +4,16 @@
   color: var(--text-primary);
   font-size: 12px;
   line-height: 1.45;
+  --flow-spot: color-mix(in srgb, #21a99a 78%, var(--text-primary));
+  --flow-perp: color-mix(in srgb, #c47d8e 78%, var(--text-primary));
 }
+.intelligence-plot [data-risk-palette="model-long"] { --risk-color: color-mix(in srgb, #d99a24 80%, var(--text-primary)); }
+.intelligence-plot [data-risk-palette="model-short"] { --risk-color: color-mix(in srgb, #a081df 80%, var(--text-primary)); }
+.intelligence-plot [data-risk-palette="threshold"] { --risk-color: color-mix(in srgb, #409bc9 80%, var(--text-primary)); }
+.intelligence-plot [data-risk-palette="report"] { --risk-color: color-mix(in srgb, #d77992 80%, var(--text-primary)); }
+.intelligence-plot .intelligence-risk-alternative .projection-surface [data-tone="model"],
+.intelligence-plot[data-lane="forced"] .projection-surface [data-tone="positive"],
+.intelligence-plot[data-lane="thresholds"] .projection-surface [data-tone="positive"] { color: var(--risk-color); }
 .intelligence-plot > p { margin: 7px 0; overflow-wrap: anywhere; }
 .intelligence-plot-help, .intelligence-plot-axis-title, .intelligence-plot-selection-status { color: var(--muted); }
 .intelligence-plot-warning { border-left: 2px solid currentColor; padding-left: 9px; }
@@ -17,42 +26,130 @@
 .intelligence-plot-scroll { max-width: 100%; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; }
 .intelligence-plot-scroll:focus-visible { outline: 2px solid var(--focus, currentColor); outline-offset: -2px; }
 .intelligence-plot-chart { display: grid; min-width: 820px; grid-template-columns: 160px minmax(0, 1fr); }
-.intelligence-plot-svg { display: block; width: 100%; height: 210px; overflow: hidden; }
+.intelligence-plot-svg { display: block; width: 100%; height: 150px; overflow: hidden; }
+.intelligence-plot-histogram .intelligence-plot-chart { grid-template-columns: minmax(550px, 1fr) 78px 132px; min-width: 760px; --risk-field-height: 360px; }
+.intelligence-plot-histogram .intelligence-plot-svg { grid-column: 1; grid-row: 1; height: var(--risk-field-height); color: var(--risk-color); background: color-mix(in srgb, var(--risk-color) 3%, var(--bg-surface, var(--panel))); }
+.intelligence-price-ladder { grid-column: 2; grid-row: 1; position: relative; height: var(--risk-field-height); border-inline: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.intelligence-price-ladder > span { position: absolute; left: 0; right: 0; padding-inline: 6px; transform: translateY(-50%); overflow-wrap: anywhere; font-size: 11px; line-height: 1.2; }
+.intelligence-price-ladder .intelligence-selected-price { z-index: 1; background: var(--text-primary); color: var(--bg-surface, var(--panel)); padding-block: 3px; }
+.intelligence-plot-histogram .intelligence-plot-glyph { stroke-width: .65; stroke-opacity: .35; }
+.intelligence-plot-histogram .intelligence-plot-mark { color: var(--risk-color); }
 .intelligence-plot-divergence .intelligence-plot-svg { height: 120px; }
 .intelligence-plot-y-axis { position: relative; min-width: 0; font-variant-numeric: tabular-nums; color: var(--muted); }
 .intelligence-plot-y-axis > span { position: absolute; right: 0; width: 100%; transform: translateY(-50%); overflow-wrap: anywhere; text-align: right; }
-.intelligence-plot-time-axis { grid-column: 2; display: grid; grid-template-columns: minmax(0, 1fr); position: relative; min-height: 6em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.intelligence-plot-time-axis { grid-column: 2; display: grid; grid-template-columns: minmax(0, 1fr); position: relative; min-height: 3.5em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.intelligence-plot-histogram .intelligence-plot-time-axis { grid-column: 1; grid-row: 2; }
+.intelligence-selected-time { grid-column: 1; grid-row: 3; position: relative; min-height: 2.5em; font-variant-numeric: tabular-nums; }
+.intelligence-selected-time time { position: absolute; top: 0; max-width: 48%; padding: 3px 6px; background: var(--text-primary); color: var(--bg-surface, var(--panel)); overflow-wrap: anywhere; font-size: 11px; }
 .intelligence-plot-time-axis time { grid-column: 1; position: relative; width: max-content; max-width: 48%; overflow-wrap: anywhere; padding-top: 6px; }
 .intelligence-plot-time-axis time::before { content: ''; position: absolute; top: 0; left: 0; height: 5px; border-left: 1px solid currentColor; }
 .intelligence-plot-time-axis time[style*="translateX"]::before { left: auto; right: 0; }
 .intelligence-plot-intensity { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); margin-top: 8px; }
-.intelligence-plot-intensity > span { width: 64px; height: 10px; background: linear-gradient(to right, transparent, var(--accent, var(--text-primary))); border: 1px solid var(--line); }
+.intelligence-plot-intensity > span:first-child { width: 120px; height: 12px; background: linear-gradient(to right, var(--bg-surface, var(--panel)), var(--risk-color, var(--text-primary))); border: 1px solid var(--line); }
+.intelligence-intensity-scale { font-variant-numeric: tabular-nums; color: var(--text-primary); }
 .intelligence-plot-alternative { display: grid; gap: 5px; min-width: 0; }
 .intelligence-plot-alternative select { min-width: 0; max-width: 100%; width: 100%; font: inherit; color: var(--text-primary); background: var(--panel, #171717); border: 1px solid var(--line); padding: 6px; }
 .intelligence-plot-help, .intelligence-plot-secondary { margin-top: 10px; }
 .intelligence-plot-help summary, .intelligence-plot-secondary summary { cursor: pointer; }
 .intelligence-plot-help p { overflow-wrap: anywhere; }
-.intelligence-plot-axis { fill: none; stroke: var(--muted); stroke-width: 1; }
-.intelligence-plot-grid { fill: none; stroke: var(--line); stroke-dasharray: 3 5; stroke-width: 1; }
-.intelligence-plot-line { fill: none; stroke: var(--accent, currentColor); stroke-width: 1.5; vector-effect: non-scaling-stroke; pointer-events: none; }
-.intelligence-plot-perp { stroke: currentColor; stroke-dasharray: 6 4; }
-.intelligence-plot-mark { color: var(--accent, var(--text-primary)); cursor: pointer; outline: none; }
+.intelligence-plot-axis { fill: none; stroke: var(--muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.intelligence-plot-grid { fill: none; stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
+.intelligence-plot-minor { stroke-opacity: .5; stroke-width: .5; }
+.intelligence-plot-zero { fill: none; stroke: var(--muted); stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
+.intelligence-plot-zero-label { color: var(--text-primary); font-size: 10px; }
+.intelligence-plot-line { fill: none; stroke: var(--flow-spot); stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }
+.intelligence-plot-perp { stroke: var(--flow-perp); stroke-dasharray: 6 4; }
+.intelligence-plot-mark { color: var(--flow-spot); cursor: pointer; outline: none; }
 .intelligence-plot-hit { fill: transparent; stroke: transparent; pointer-events: all; }
 .intelligence-plot-glyph { fill: currentColor; stroke: currentColor; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-.intelligence-plot-mark.is-perp { color: var(--text-primary); }
-.intelligence-plot-pattern { opacity: .3; pointer-events: none; }
+.intelligence-plot-mark.is-perp { color: var(--flow-perp); }
+.intelligence-plot-pattern { opacity: .12; pointer-events: none; color: var(--risk-color); }
 .intelligence-plot-mark.is-missing .intelligence-plot-glyph { fill: none; stroke-dasharray: 2 2; }
-.intelligence-plot-symbol { fill: none; stroke: var(--text-primary); stroke-width: 2; pointer-events: none; }
-.intelligence-plot-hatch { fill: none; stroke: var(--text-primary); stroke-width: 1; }
+.intelligence-plot-symbol { fill: none; stroke: var(--text-primary); stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }
+.intelligence-plot-hatch { fill: none; stroke: currentColor; stroke-width: .7; vector-effect: non-scaling-stroke; }
 .intelligence-plot-selection { fill: none; stroke: var(--text-primary); stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }
 .intelligence-plot-instant { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke; pointer-events: none; }
 .intelligence-plot-mark:focus-visible .intelligence-plot-hit { stroke: var(--focus, currentColor); stroke-width: 3; }
 .intelligence-plot-mark:hover .intelligence-plot-hit { stroke: currentColor; stroke-width: 1; }
 .intelligence-plot-legend { display: flex; flex-wrap: wrap; gap: 5px 18px; padding: 0; margin: 8px 0 0; list-style: none; }
 .intelligence-plot-legend li { overflow-wrap: anywhere; }
-.intelligence-plot-legend li > span { font-size: 16px; color: var(--accent, var(--text-primary)); }
-.intelligence-plot-legend li > .intelligence-plot-perp-key { color: var(--text-primary); }
+.intelligence-plot-legend li > span { font-size: 16px; color: var(--risk-color, var(--flow-spot)); }
+.intelligence-plot-legend li > .intelligence-plot-perp-key { color: var(--flow-perp); }
 .intelligence-plot-legend small { color: var(--muted); font-size: inherit; margin-left: 5px; }
+.intelligence-plot-cursor { fill: none; stroke: var(--focus, var(--text-primary)); stroke-width: 1.5; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; pointer-events: none; }
+.flow-slice, .intelligence-native-slice { min-width: 0; margin-block: 14px; padding-block: 12px; border-block: 1px solid var(--line); }
+.flow-slice > header { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+.flow-slice h4, .intelligence-native-slice h4 { margin: 0 0 6px; font-size: 13px; }
+.flow-slice p, .intelligence-native-slice p { overflow-wrap: anywhere; }
+.flow-slice > header > span, .flow-slice > p, .intelligence-native-slice > p { color: var(--muted); }
+.flow-slice-picker { display: grid; gap: 5px; margin-block: 10px; }
+.flow-slice select, .flow-slice button, .intelligence-native-slice button { color: var(--text-primary); background: var(--panel, Canvas); border: 1px solid var(--line); font: inherit; padding: 7px; max-width: 100%; min-height: 36px; }
+.flow-slice select { width: 100%; min-width: 0; }
+.flow-slice button, .intelligence-native-slice button { cursor: pointer; overflow-wrap: anywhere; }
+.flow-slice :is(button, select):focus-visible, .intelligence-native-slice button:focus-visible { outline: 2px solid var(--focus, currentColor); outline-offset: 2px; }
+.flow-slice button[aria-pressed="true"], .intelligence-native-slice button[aria-pressed="true"] { border-color: var(--accent, currentColor); font-weight: 600; }
+.flow-slice table, .intelligence-native-slice table { width: 100%; min-width: 740px; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
+.flow-slice :is(th, td), .intelligence-native-slice :is(th, td) { padding: 8px; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; max-width: 320px; }
+.flow-slice th, .intelligence-native-slice th { font-weight: 600; }
+.flow-slice tr[aria-selected="true"], .intelligence-native-slice tr[aria-selected="true"] { outline: 1px solid var(--accent, currentColor); outline-offset: -1px; }
+.flow-slice dl, .intelligence-plot-intensity dl { margin: 0; }
+.flow-slice dl > div { margin-bottom: 7px; }
+.flow-slice dt, .intelligence-plot-intensity dt { color: var(--muted); }
+.flow-slice dd, .intelligence-plot-intensity dd { margin: 0; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.intelligence-plot-intensity dl { display: flex; flex-wrap: wrap; gap: 8px 20px; width: 100%; }
+.intelligence-plot-intensity p { margin: 0; }
+.flow-slice tr[data-flow-leg="spot"] > th { border-inline-start: 3px solid var(--flow-spot); }
+.flow-slice tr[data-flow-leg="perp"] > th { border-inline-start: 3px dashed var(--flow-perp); }
+.intelligence-native-slice > .intelligence-plot-scroll { max-height: 360px; overflow-y: auto; }
+.intelligence-native-slice thead { position: sticky; top: 0; background: var(--bg-panel, var(--panel)); z-index: 1; }
+.intelligence-native-profile { grid-column: 3; grid-row: 1 / 4; min-width: 0; color: var(--risk-color); background: var(--bg-surface, var(--panel)); }
+.intelligence-native-profile svg { display: block; width: 100%; height: var(--risk-field-height); }
+.intelligence-profile-caption { display: grid; gap: 3px; padding: 6px 8px; font-size: 10px; color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.intelligence-profile-caption strong { color: var(--text-primary); font-weight: 600; }
+.intelligence-native-profile-bin { color: var(--risk-color); cursor: pointer; }
+.intelligence-native-profile-bin > rect { fill: currentColor; stroke: currentColor; stroke-opacity: .4; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.intelligence-native-profile-bin:is(.is-selected, :focus-visible) > rect { stroke: var(--focus, var(--text-primary)); stroke-width: 2; }
+.intelligence-native-profile-bin:focus-visible { outline: 1px solid var(--focus, var(--text-primary)); }
+.intelligence-risk-navigation { display: flex; align-items: end; flex-wrap: wrap; gap: 6px; margin-block: 6px; }
+.intelligence-risk-navigation label { display: grid; gap: 3px; flex: 1 1 220px; min-width: 0; color: var(--muted); }
+.intelligence-risk-navigation :is(select, button) { min-height: 32px; max-width: 100%; min-width: 0; padding: 5px 7px; font: inherit; color: var(--text-primary); border: 1px solid var(--line); background: var(--bg-surface, var(--panel)); }
+.intelligence-risk-navigation button { cursor: pointer; }
+.intelligence-risk-navigation button:disabled { opacity: .45; cursor: default; }
+.intelligence-risk-navigation :is(select, button):focus-visible { outline: 2px solid var(--focus, var(--text-primary)); outline-offset: 2px; }
+.intelligence-flow-stack { min-width: 760px; border-top: 1px solid var(--line); }
+.intelligence-flow-scroll .intelligence-plot-scroll { overflow: visible; }
+.intelligence-flow-legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 16px; padding-block: 8px; color: var(--muted); }
+.intelligence-flow-legend strong { color: var(--text-primary); margin-right: auto; }
+.intelligence-flow-legend span:nth-child(2) { color: var(--flow-spot); }
+.intelligence-flow-legend span:nth-child(3) { color: var(--flow-perp); }
+.intelligence-flow-stack .intelligence-plot-panel { margin: 0; border-top: 0; padding-block: 8px; }
+.intelligence-flow-stack .intelligence-plot-svg { height: 152px; }
+.intelligence-flow-comparison-note { margin: 4px 0; color: var(--muted); font-size: 11px; }
+.intelligence-flow-populations > summary { padding-block: 8px; cursor: pointer; color: var(--muted); }
+.intelligence-flow-stack .intelligence-plot-panel > header strong { font-size: 11px; letter-spacing: .02em; }
+.intelligence-flow-stack .intelligence-plot-chart { grid-template-columns: 120px minmax(0, 1fr); min-width: 760px; }
+.intelligence-flow-stack .intelligence-plot-axis-title { font-size: 10px; margin-block: 2px; }
+.intelligence-flow-stack .intelligence-plot-legend { font-size: 10px; margin-top: 2px; gap: 4px 12px; }
+.intelligence-flow-stack .intelligence-plot-time-axis { font-size: 10px; min-height: 2.5em; }
+.intelligence-price-scale { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--text-primary); }
+.intelligence-price-scale select { max-width: 210px; padding: 4px 6px; border: 1px solid var(--line); background: var(--bg-surface, var(--panel)); color: inherit; font: inherit; }
+.intelligence-price-scale select:focus-visible { outline: 2px solid var(--focus, currentColor); outline-offset: 2px; }
+.intelligence-price-scope { font-variant-numeric: tabular-nums; }
+.intelligence-unpainted-dot { fill: var(--muted); opacity: .18; }
+.intelligence-heatmap-field { pointer-events: none; }
+.intelligence-unpainted-key { padding-inline-start: 10px; border-left: 1px dotted var(--muted); }
+.intelligence-plot-histogram .intelligence-plot-axis-title { align-items: center; margin-block: 0 8px; }
+.intelligence-risk-alternative .projection-surface[data-mode="plan"] > .projection-heading { justify-content: flex-end; padding-block: 3px; }
+.intelligence-plot-histogram > header,
+.intelligence-plot-histogram > .intelligence-plot-legend,
+.intelligence-risk-navigation > p,
+.intelligence-risk-alternative .projection-surface[data-mode="plan"] > .projection-heading > h3,
+.intelligence-risk-alternative .projection-surface[data-mode="plan"] > .projection-axis-summary,
+.intelligence-risk-alternative .projection-surface[data-mode="plan"] > .projection-selection,
+.intelligence-plot-axis-title > .intelligence-panel-clock,
+.intelligence-flow-stack .intelligence-plot-legend {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
 @container (max-width: 520px) {
   .intelligence-plot-panel > header { display: grid; }
   .intelligence-plot-legend { gap: 4px 12px; }
@@ -60,6 +157,8 @@
 @media (forced-colors: active) {
   .intelligence-plot-glyph, .intelligence-plot-line, .intelligence-plot-hatch, .intelligence-plot-axis { stroke: CanvasText; }
   .intelligence-plot-glyph { fill: CanvasText; }
+  .intelligence-native-profile-bin > rect { fill: CanvasText; stroke: CanvasText; }
+  .intelligence-native-profile text { fill: CanvasText; }
   .intelligence-plot-mark:focus-visible .intelligence-plot-hit, .intelligence-plot-selection { stroke: Highlight; }
 }
 @media (prefers-reduced-motion: reduce) {

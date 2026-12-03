@@ -327,8 +327,27 @@ def forced_lane(records, request, check):
     )
 
 
+def _scenario_family(payload):
+    """Stable structural identity, never snapshot prose or private lot IDs."""
+    schedule = payload["schedule"]
+    structure = {
+        "instrument": native.Instrument(**payload["instrument"]).projection(),
+        "population": payload["population"],
+        "input_vintage": payload["input_vintage"],
+        "schedule": {
+            key: value for key, value in schedule.items() if key != "known_ns"
+        },
+        "price_role": "modeled_liquidation_threshold",
+        "mark_source": None if payload["mark"] is None else payload["mark"]["source"],
+        "grid": payload["grid"],
+    }
+    return sha256(
+        json.dumps(structure, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()[:16]
+
+
 def scenario_lane(records, request, check):
-    selected: dict[tuple[str, str, str, int], dict] = {}
+    selected: dict[tuple[str, str, str, str, int], dict] = {}
     for record in records:
         p = record["payload"]
         if (
@@ -340,6 +359,7 @@ def scenario_lane(records, request, check):
             record["source"],
             record["evidence_class"],
             p["scenario_id"],
+            _scenario_family(p),
             record["valid_ns"],
         )
         prior = selected.get(key)
@@ -350,7 +370,7 @@ def scenario_lane(records, request, check):
     rows: list[dict] = []
     tiles = []
     alternatives: dict[tuple[str, str, str], list[dict]] = {}
-    for index, (_, record) in enumerate(sorted(selected.items())):
+    for index, (identity, record) in enumerate(sorted(selected.items())):
         check()
         if len(rows) >= MAX_ROWS:
             raise ViewLimit("scenario row bound exceeded")
@@ -383,7 +403,7 @@ def scenario_lane(records, request, check):
         grid = zones.PriceTimeGrid(**p["grid"])
         cutoff = record["valid_ns"]
         vintage = sha256(p["input_vintage"].encode()).hexdigest()[:8]
-        series = f"{record['source']}:{p['scenario_id']}:{schedule.version}:{vintage}"
+        series = f"{record['source']}:{p['scenario_id']}:{schedule.version}:{vintage}:family-{identity[3]}"
         if (
             max(
                 inventory.known_ns,
@@ -486,6 +506,9 @@ def scenario_lane(records, request, check):
             record["evidence_class"],
             json.dumps([snapshot[k] for k in comparison_fields], sort_keys=True),
         )
+        # Range comparisons identify alternatives, not just scenario names:
+        # one scenario may have distinct structural schedule families.
+        snapshot["scenario_id"] = series
         alternatives.setdefault(signature, []).append(snapshot)
     for index, snapshots in enumerate(alternatives.values()):
         if len(snapshots) < 2:

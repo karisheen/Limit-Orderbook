@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Frame, GroupedLadder, Instrument, LadderInput, VisualGrid, VisualizationAck, VisualizationInput } from './api';
 import type { ChartCursor, ChartMode, ChartRange, ChartRowViewport } from './market-charts-model';
 import { observedPriceAdmission } from './market-charts-model';
@@ -12,6 +12,9 @@ import { useChartTelemetry } from './useChartTelemetry';
 import type { ChartMeasurement } from './useChartTelemetry';
 import { useNativeChartReceipts } from './integration/NativeContext';
 import { milliseconds } from './format';
+import { LiquidityLandscape, liquidityAdmission, liquidityInspectorCursor } from './LiquidityLandscape';
+import type { LiquidityCell } from './LiquidityLandscape';
+import './liquidity-landscape.css';
 
 export interface ChartPaneProps {
   id: string;
@@ -55,15 +58,21 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
   const [exactRequest, setExactRequest] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [landscapeOpen, setLandscapeOpen] = useState(false);
+  // Retain the exact selection through canvas clears and replacement draws until user navigation.
+  const [landscapeInspection, setLandscapeInspection] = useState<{ identity: string; view: VisualGrid; cursor: ChartCursor } | null>(null);
   const [recenter, setRecenter] = useState(0);
   const [cropReset, setCropReset] = useState(0);
   const pendingPriceReset = useRef<VisualGrid | null | undefined>(undefined);
   const host = useRef<HTMLElement>(null);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
+  const landscapeTrigger = useRef<HTMLButtonElement>(null);
   const identity = frame ? `${frame.session_id}:${frame.generation}:${frame.source.mode}:${frame.source.id}:${frame.selection.instrument_id}:${clockScopeRevision}` : '';
   const [localCursor, setLocalCursor] = useState<{ identity: string; value: ChartCursor | null } | null>(null);
   const paneCursor = linked ? crosshair : localCursor?.identity === identity ? localCursor.value : null;
   const moveCursor = useCallback((value: ChartCursor | null) => {
+    // A resize can generate a hover exit; it is not a new exact selection.
+    if (value !== null) setLandscapeInspection(null);
     if (linked) onCrosshair(value);
     else setLocalCursor({ identity, value });
   }, [identity, linked, onCrosshair]);
@@ -96,6 +105,32 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     setPresented(previous => painted === null || rowViewport === null || mode === null ? null : previous?.view === painted && previous.receivedAtMs === receivedAtMs && previous.identity === identity && previous.mode === mode && previous.rowViewport.first === rowViewport.first && previous.rowViewport.count === rowViewport.count ? previous : { identity, view: painted, receivedAtMs, rowViewport, mode });
   }, [identity]);
   const displayed = presented?.identity === identity && view ? presented : null;
+  const landscapeAdmission = useMemo(() => liquidityAdmission(displayed?.view ?? null), [displayed?.view]);
+  const landscapeReason = !active || !queryEnabled ? 'Pane inactive'
+    : mode !== 'heatmap' || displayed?.mode !== 'heatmap' ? 'Available in the presented resting-liquidity Heatmap only'
+      : !usable || views.chart.error ? 'Current native stream / chart unavailable'
+        : displayed?.view.generation !== frame?.generation || displayed?.view.instrument_id !== frame?.selection.instrument_id ? 'Presented native identity mismatch'
+          : landscapeAdmission;
+  const inspectionCursor = landscapeInspection?.identity === identity && landscapeInspection.view === displayed?.view && !landscapeReason
+    ? landscapeInspection.cursor : null;
+  const effectiveCursor = landscapeInspection ? inspectionCursor : paneCursor;
+  const closeLandscape = useCallback(() => {
+    setLandscapeOpen(false);
+    if (landscapeTrigger.current?.getClientRects().length) landscapeTrigger.current.focus();
+  }, []);
+  const inspectLandscape = useCallback((snapshot: VisualGrid, cell: LiquidityCell) => {
+    if (!displayed || landscapeReason) return;
+    const cursor = liquidityInspectorCursor(displayed.view, snapshot, identity, identity, cell);
+    if (!cursor) return;
+    setLandscapeInspection({ identity, view: snapshot, cursor });
+    setLandscapeOpen(false);
+    setSettingsOpen(false);
+    setInspectorOpen(true);
+    setExactRequest(value => value + 1);
+  }, [displayed, identity, landscapeReason]);
+  useEffect(() => {
+    setLandscapeOpen(false);
+  }, [active, queryEnabled, mode, identity, landscapeReason]);
   const centerPrice = useCallback(() => {
     pendingPriceReset.current = view;
     update({ priceOffset: 0 });
@@ -118,11 +153,12 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
   const closeContext = useCallback(() => {
     setSettingsOpen(false);
     setInspectorOpen(false);
+    setLandscapeInspection(null);
     settingsTrigger.current?.focus();
   }, []);
 
   useEffect(() => {
-    const clearCursor = () => setLocalCursor(null);
+    const clearCursor = () => { setLocalCursor(null); setLandscapeInspection(null); };
     window.addEventListener('terminal-clear-cursor', clearCursor);
     return () => window.removeEventListener('terminal-clear-cursor', clearCursor);
   }, []);
@@ -163,7 +199,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
   const rangeChoice = !p.follow ? 'pinned' : explicitSpan === null ? p.rangeSeconds === 180 ? 'auto' : String(p.rangeSeconds)
     : [6, 30, 60, 180, 300, 600].find(seconds => BigInt(seconds) * 1_000_000_000n === BigInt(explicitSpan))?.toString() ?? 'custom';
   return <section ref={host} className="chart-pane" data-pane={id} data-testid={`chart-pane-${id}`} hidden={!active} aria-label={`${title} chart pane`} data-interaction-active={interactionActive} onKeyDownCapture={event => {
-    if (event.key !== 'Escape' || !settingsOpen && !inspectorOpen) return;
+    if (landscapeOpen || event.key !== 'Escape' || !settingsOpen && !inspectorOpen) return;
     const target = event.target;
     const disclosure = target instanceof Element ? target.closest('details[open]') : null;
     event.preventDefault();
@@ -181,7 +217,8 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
       <span className="chart-pane-follow" title={`${p.paused ? 'Only this view is frozen; source capture and replay continue.' : p.follow ? 'Following observed source time' : 'Pinned source-time window'}${timeLinked ? ' Chart time ranges linked; price scales and freezes remain independent.' : ''}`}>{p.paused ? 'Frozen' : p.follow ? 'Follow' : 'Pinned'}{timeLinked ? ' · Time linked' : ''}</span>
       {mode === 'heatmap' ? <label className="chart-pane-overlay-toggle"><input type="checkbox" checked={observedPriceOverlay} onChange={event => setObservedPriceOverlay(event.target.checked)} />Observed price overlay</label> : null}
       <div className="chart-pane-actions">
-        <button aria-label="Exact measurement" aria-expanded={inspectorOpen} aria-controls={`${id}-inspector`} onClick={() => { setInspectorOpen(true); setSettingsOpen(false); setExactRequest(value => value + 1); }}>Exact measurement</button>
+        <button aria-label="Exact measurement" aria-expanded={inspectorOpen} aria-controls={`${id}-inspector`} onClick={() => { setLandscapeInspection(null); setInspectorOpen(true); setSettingsOpen(false); setExactRequest(value => value + 1); }}>Exact measurement</button>
+        <button ref={landscapeTrigger} data-testid="liquidity-landscape-open" disabled={!!landscapeReason} title={landscapeReason ?? 'Explore only the presented native liquidity grid; chart settings and freeze stay unchanged'} aria-haspopup="dialog" aria-expanded={landscapeOpen} onClick={() => setLandscapeOpen(true)}>Liquidity landscape</button>
         <button className="chart-pane-mode" aria-label={`Link ${title} cursor`} aria-pressed={linked} onClick={onLinked} title="Link exact source time and price with other panes">Cursor</button>
         <button data-testid="view-freeze" aria-pressed={p.paused} onClick={() => update({ paused: !p.paused })}>{p.paused ? 'Resume' : 'Freeze'}</button>
         <button aria-label={`${maximized ? 'Restore' : 'Maximize'} ${title}`} onClick={onMaximize}>{maximized ? 'Restore' : 'Max'}</button>
@@ -190,7 +227,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     </header>
     {settingsOpen && <div id={`${id}-settings`} className="chart-pane-settings" role="region" aria-label={`${title} settings`}>
       <div className="chart-pane-context-actions">
-        <button aria-label={`${title} Inspector`} aria-controls={`${id}-inspector`} onClick={() => { setInspectorOpen(true); setSettingsOpen(false); }}>Inspector</button>
+        <button aria-label={`${title} Inspector`} aria-controls={`${id}-inspector`} onClick={() => { setLandscapeInspection(null); setInspectorOpen(true); setSettingsOpen(false); }}>Inspector</button>
         <button data-testid="view-recenter" title="R · Price only; time and freeze unchanged" onClick={() => { centerPrice(); closeContext(); }}>Recenter price</button>
         <button title="F · Preserve displayed time width and freeze" disabled={!displayed} onClick={() => { followLatest(); closeContext(); }}>Follow latest</button>
         <button title={`Shift+F · Fit ${mode === 'heatmap' || mode === 'ofi' ? 'retained native samples' : 'returned native flow aggregates'}, preserving price and freeze`} disabled={!fitRange} onClick={() => { fitTime(); closeContext(); }}>Fit time</button>
@@ -214,7 +251,8 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
       loading={views.chart.loading} error={error} mode={mode} contrast={p.contrast} showTrades={p.showTrades} showQuotes={p.showQuotes} timeZone={p.timeZone}
       observedPriceOverlay={observedPriceOverlay} observedPriceAdmissionReason={observedPriceAdmission(view, frame, instrument)}
       footprintOverview={p.footprintOverview} priceResetToken={`${identity}:${cropReset}`} quoteUnit={instrument?.instrument_id === view?.instrument_id ? instrument?.quote.ticker : undefined}
-      crosshair={paneCursor} onCrosshair={moveCursor} onRangeChange={changeRange} onPricePan={panPrice}
+      crosshair={effectiveCursor} onCrosshair={moveCursor} onRangeChange={changeRange} onPricePan={panPrice}
+      landscapeExpectedView={landscapeInspection?.view ?? null}
       freshness={<ChartFreshness frame={frame} view={displayed?.view ?? null} receivedAtMs={displayed?.receivedAtMs ?? null} rowViewport={displayed?.rowViewport} connected={connected} frozen={p.paused} mode={displayed?.mode} />}
       inspectorOpen={inspectorOpen} inspectorId={`${id}-inspector`} onInspectorClose={closeContext} exactRequest={exactRequest}
       currentAdmission={frame ? `Current session ${frame.session_id} · generation ${frame.generation}${frame.replay ? ` · admission D${frame.replay.cursor.delivery_index} / event ${frame.replay.cursor.event_index}` : ' · live admission'}; not the historical sample reference` : 'Current session admission unavailable'}
@@ -222,10 +260,13 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
       <div className="chart-timing" data-testid="chart-telemetry" data-view-id={telemetry.measurement?.view_id}>Chart draw {milliseconds(telemetry.measurement?.draw_ms)} · Chart receive→paint {milliseconds(telemetry.measurement?.receive_ms)} · Chart publish→ACK {telemetry.measurement?.upper_bound_ms == null ? 'unavailable' : `≤ ${telemetry.measurement.upper_bound_ms} ms`}</div>
       <p>CPU draw and two visible animation-frame paint opportunities; ACK is a conservative round-trip upper bound, not GPU completion or one-way latency.</p>
       <p>Last measured view: {telemetry.measurement?.view_id ?? 'unavailable'}</p>
-      <div className="linked-readout">{linked ? 'Linked' : 'Local'} cursor · source monotonic ns {paneCursor?.time_ns ?? '—'} · exact price {paneCursor?.price ?? '—'}</div>
+      <div className="linked-readout">{inspectionCursor ? 'Landscape · pane-local' : linked ? 'Linked' : 'Local'} cursor · source monotonic ns {effectiveCursor?.time_ns ?? '—'} · exact price {effectiveCursor?.price ?? '—'}</div>
       <p>{view ? `${view.rows} price rows × ${view.price_step} · ${view.sampling}` : 'No native chart received.'} · Focused chart: Space freeze · R recenter price · F follow latest · Shift+F fit time · 1–6 primary mode · arrows / ± navigate. Time linking never changes price scales or freezes; Cursor links independently.</p>
       <p>Fit time uses retained native sample bounds for liquidity / OFI and returned paintable aggregates for flow, capped to the native 30-minute query limit. Receive-clock label coverage is not retained market history. Follow latest preserves the painted window width; explicit range presets replace it.</p>
       </details>} />
+    {landscapeOpen && active && queryEnabled && mode === 'heatmap' && !landscapeReason && displayed && frame ? <LiquidityLandscape
+      view={displayed.view} scope={identity} viewport={displayed.rowViewport} contrast={p.contrast} frozen={p.paused}
+      sourceLabel={frame.source.label} synthetic={frame.source.synthetic} onClose={closeLandscape} onInspect={inspectLandscape} /> : null}
     {telemetry.measurement?.error && <p className="m4-chart-error" role="alert">Chart ACK unavailable: {telemetry.measurement.error}</p>}
   </section>;
 }

@@ -551,7 +551,14 @@ def populate(root: Path) -> dict:
         os.umask(previous)
 
 
-def _populate(root: Path) -> dict:
+def _populate(
+    root: Path,
+    *,
+    position_records=_position_records,
+    scenario_records=_scenario_records,
+    forced_records=_forced_records,
+    sensor_records=_sensor_records,
+) -> dict:
     _private_root(root)
     catalog = Catalog(root)
     catalog.initialize()
@@ -588,13 +595,13 @@ def _populate(root: Path) -> dict:
                 if writer.current
                 else _archive_facts(writer, root)
             )
-            packets = {"controlled-positions": _position_records(known, revision)}
+            packets = {"controlled-positions": position_records(known, revision)}
             if revision == 0:
                 packets.update(
                     {
-                        "controlled-scenarios": _scenario_records(known),
-                        "controlled-forced": _forced_records(known),
-                        "controlled-sensors": _sensor_records(known),
+                        "controlled-scenarios": scenario_records(known),
+                        "controlled-forced": forced_records(known),
+                        "controlled-sensors": sensor_records(known),
                     }
                 )
             for packet_id, records in packets.items():

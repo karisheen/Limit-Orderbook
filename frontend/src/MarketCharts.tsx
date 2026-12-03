@@ -10,6 +10,8 @@ export type { ChartCursor } from './market-charts-model';
 import { MarketRenderer } from './market-charts-renderer';
 import type { RenderReport } from './market-charts-renderer';
 import { ResizeHandle } from './integration/NativeWidgets';
+import { ChartInspector } from './ChartInspector';
+import { liquidityInspectionMatches, liquidityPriceBin } from './LiquidityLandscape';
 import './market-charts.css';
 
 export interface MarketChartsProps {
@@ -29,6 +31,8 @@ export interface MarketChartsProps {
   priceResetToken?: string;
   quoteUnit?: string;
   crosshair: ChartCursor | null;
+  /** Exact landscape snapshot selected by this pane; never compare public IDs. */
+  landscapeExpectedView?: VisualGrid | null;
   onCrosshair: (value: ChartCursor | null) => void;
   onRangeChange: (range: ChartRange) => void;
   onPricePan: (rows: number) => void;
@@ -105,10 +109,14 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
   // Resolve before the first draw, rather than briefly painting with resting contrast.
   if (profileScale && profileScale !== heldProfileScale) setHeldProfileScale(profileScale);
   const presented = drawnChart?.identity === identity && !error ? drawnChart : null;
-  const crosshair = linkedCursor ?? (selection?.identity === identity ? selection.value : null);
-  const scopedCursor = useRef<{ identity: string; value: ChartCursor | null }>({ identity, value: crosshair });
-  useLayoutEffect(() => { scopedCursor.current = { identity, value: crosshair }; }, [identity, crosshair]);
-  const selectCursor = useCallback((value: ChartCursor) => { setSelection({ identity, value }); onCrosshair(value); }, [identity, onCrosshair]);
+  const landscapeMatches = liquidityInspectionMatches(presented?.view ?? null, props.landscapeExpectedView) && (!props.landscapeExpectedView || presented?.mode === 'heatmap' && linkedCursor !== null);
+  const crosshair = landscapeMatches ? props.landscapeExpectedView ? linkedCursor : linkedCursor ?? (selection?.identity === identity ? selection.value : null) : null;
+  const scopedCursor = useRef<{ identity: string; value: ChartCursor | null; expected: VisualGrid | null | undefined }>({ identity, value: crosshair, expected: props.landscapeExpectedView });
+  useLayoutEffect(() => { scopedCursor.current = { identity, value: crosshair, expected: props.landscapeExpectedView }; }, [identity, crosshair, props.landscapeExpectedView]);
+  const selectCursor = useCallback((value: ChartCursor) => {
+    if (!liquidityInspectionMatches(drawnRef.current?.view ?? null, latest.current.landscapeExpectedView)) return;
+    setSelection({ identity, value }); onCrosshair(value);
+  }, [identity, onCrosshair]);
   const view = presented?.view ?? null;
   const mode = presented?.mode ?? requestedMode;
   const timeZone = presented?.timeZone ?? requestedTimeZone;
@@ -224,7 +232,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
         performance.clearMarks(`lob:chart-end:${id}`);
         performance.mark(`lob:chart-start:${id}`);
         const drawn = instance.render(requestedView, { mode: requestedMode, contrast, profileQuantityCeiling: profileScale?.kind === 'awaiting' ? undefined : profileScale?.ceiling, showTrades, showQuotes, timeZone: requestedTimeZone, rowViewport: requestedRowViewport, quoteUnit: props.quoteUnit, observedPriceOverlay: props.observedPriceOverlay, observedPriceAdmissionReason: props.observedPriceAdmissionReason });
-        instance.drawCursor(requestedView, scopedCursor.current.identity === identity ? scopedCursor.current.value : null, requestedMode, requestedRowViewport);
+        instance.drawCursor(requestedView, scopedCursor.current.identity === identity && liquidityInspectionMatches(requestedView, scopedCursor.current.expected) && (!scopedCursor.current.expected || requestedMode === 'heatmap') ? scopedCursor.current.value : null, requestedMode, requestedRowViewport);
         const tuple = { view: requestedView, mode: requestedMode, rowViewport: requestedRowViewport, timeZone: requestedTimeZone, identity, quoteUnit: props.quoteUnit, observedPriceOverlay: props.observedPriceOverlay ?? false, observedPriceAdmissionReason: props.observedPriceAdmissionReason === undefined ? 'Exact session-pinned instrument metadata unavailable' : props.observedPriceAdmissionReason, profileScale };
         drawnRef.current = tuple;
         setDrawnChart(tuple);
@@ -388,7 +396,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
 
   const visibleColumns = useMemo(() => view?.columns.slice(-CHART_LIMITS.columns).filter(item => BigInt(item.time_ns) < BigInt(view.end_ns) && BigInt(item.end_ns) > BigInt(view.start_ns)) ?? [], [view]);
   const cursorOnscreen = !!view && (!crosshair || BigInt(crosshair.time_ns) >= BigInt(view.start_ns) && BigInt(crosshair.time_ns) < BigInt(view.end_ns));
-  const candidate = view && cursorOnscreen ? crosshair ? columnAt(view, crosshair.time_ns) : visibleColumns.at(-1) : undefined;
+  const candidate = landscapeMatches && view && cursorOnscreen ? crosshair ? columnAt(view, crosshair.time_ns) : visibleColumns.at(-1) : undefined;
   const column = candidate && visibleColumns.includes(candidate) ? candidate : undefined;
   const observedPrices = useMemo(() => view && mode === 'heatmap' ? visibleColumns.reduce((count, item) => count + (observedBucketClose(view, item, rowViewport) === null ? 0 : 1), 0) : 0, [view, mode, visibleColumns, rowViewport]);
   const overlayUnavailable = presented?.observedPriceAdmissionReason ?? (view ? observedPriceUnavailable(view) : 'No successfully drawn native view')
@@ -398,12 +406,13 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     ? view.time_axis.available_start_ns : view?.start_ns;
   const clockContext = view && clockContextTime !== undefined && BigInt(clockContextTime) <= BigInt(view.end_ns)
     ? formatChartDateContext(view, clockContextTime, timeZone) : `Clock time unavailable · ${chartTimeZoneLabel(timeZone)}`;
-  const nativeRow = view && mode !== 'cvd' && mode !== 'ofi' ? crosshair?.price ? priceCellIndex(view, crosshair.price) : rowViewport.first + Math.floor(rowViewport.count / 2) : -1;
+  const nativeRow = landscapeMatches && view && mode !== 'cvd' && mode !== 'ofi' ? crosshair?.price ? priceCellIndex(view, crosshair.price) : rowViewport.first + Math.floor(rowViewport.count / 2) : -1;
   const row = nativeRow >= rowViewport.first && nativeRow < rowViewport.first + rowViewport.count ? nativeRow : -1;
   const price = view?.prices[row];
+  const priceBin = useMemo(() => view && price !== undefined && mode === 'heatmap' ? liquidityPriceBin(price, view.price_step) : null, [view, price, mode]);
   const cell = column?.cells[row];
   const metric = mode === 'cvd' || mode === 'ofi' ? column?.[mode] : null;
-  const exactActive = !!props.inspectorOpen && exactOpen;
+  const exactActive = !!props.inspectorOpen && exactOpen && landscapeMatches;
   const needsSelection = exactActive || crosshair !== null;
   const selectedTrades = useMemo(() => needsSelection && view && column ? view.trades.slice(-CHART_LIMITS.trades).filter(trade => BigInt(trade.time_ns) >= BigInt(column.time_ns) && BigInt(trade.time_ns) < BigInt(column.end_ns)) : [], [view, column, needsSelection]);
   const footprintIndex = useMemo(() => new Map(mode === 'footprint' ? view?.footprints.slice(-CHART_LIMITS.footprints).map(item => [`${item.time_ns}:${item.price}`, item]) : []), [view, mode]);
@@ -420,19 +429,22 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
   const windowQuality = !view ? 'Unavailable' : !available ? `${view.complete_window ? '' : 'Partial · '}Ineligible` : view.complete_window ? 'Complete' : 'Partial';
   const qualityDetails = `${view ? `${view.complete_window ? 'Complete window' : 'Partial window'}${view.truncated ? ' · truncated' : ''}${!available ? ' · no eligible evidence for this chart mode' : ''}` : 'Awaiting source evidence'}${displayCapped ? ' · display capped; native collection unchanged' : ''}${reasons.length ? ` · ${reasons.length} quality reasons: ${reasons.join('; ')}` : ''}`;
   const selectedAmounts = mode === 'profile' ? profile : footprint;
-  const measurement = !view ? 'Measurement unavailable · no drawn native view' : [
+  const landscapeNotice = !view || view === props.landscapeExpectedView
+    ? 'Landscape selection withheld · awaiting a matching native repaint and pane admission'
+    : 'Landscape selection withheld · drawn native snapshot changed';
+  const measurement = !landscapeMatches ? landscapeNotice : !view ? 'Measurement unavailable · no drawn native view' : [
     `${MODE_LABEL[mode]} · ${crosshair ? `selected ${crosshair.time_ns} ns` : 'latest bucket / center row'} · bucket ${column?.time_ns ?? 'unavailable / offscreen'} ns`,
     mode === 'cvd' || mode === 'ofi' ? `${metric?.name ?? mode}: ${metric?.eligibility.eligible ? metric.value ?? 'unavailable' : 'ineligible'} ${metric?.unit ?? ''}`
-      : `row ${row < 0 ? 'offscreen' : row + 1} · price ${price ?? 'unavailable'} ${presented?.quoteUnit ?? ''}${crosshair?.price ? ` · cursor price ${crosshair.price}` : ''} · ${mode === 'heatmap' ? `bid ${column?.eligible ? cell?.[0] ?? 'unknown' : 'ineligible'} / ask ${column?.eligible ? cell?.[1] ?? 'unknown' : 'ineligible'} ${view.quantity_unit}`
+      : `row ${row < 0 ? 'offscreen' : row + 1} · ${priceBin ? `price bin ${priceBin} · exact step ${view.price_step} · lower edge ${price}` : `price ${price ?? 'unavailable'}`} ${presented?.quoteUnit ?? ''}${crosshair?.price ? ` · cursor price ${crosshair.price}` : ''} · ${mode === 'heatmap' ? `bid ${column?.eligible ? cell?.[0] ?? 'unknown' : 'ineligible'} / ask ${column?.eligible ? cell?.[1] ?? 'unknown' : 'ineligible'} ${view.quantity_unit}`
         : mode === 'candles' ? `O ${column?.candle?.open ?? '—'} H ${column?.candle?.high ?? '—'} L ${column?.candle?.low ?? '—'} C ${column?.candle?.close ?? '—'} · ${column?.candle?.eligible ? 'eligible' : 'ineligible'}`
           : `sell ${selectedAmounts?.sell_base ?? 'unavailable'} / buy ${selectedAmounts?.buy_base ?? 'unavailable'} / unknown ${selectedAmounts?.unknown_base ?? 'unavailable'} ${view.quantity_unit}`}`,
     `crop ${rowViewport.first + 1}–${rowViewport.first + rowViewport.count}/${view.rows} · origin ${view.price_min}`,
     `historical sample receive mono ${column?.asof?.receive_mono_ns ?? 'unavailable'} ns`,
   ].join(' · ');
-  const compactMeasurement = !view ? 'Measurement unavailable' : [
+  const compactMeasurement = !landscapeMatches ? landscapeNotice : !view ? 'Measurement unavailable' : [
     formatChartTime(view, crosshair?.time_ns ?? column?.time_ns ?? view.start_ns, timeZone, true),
     mode === 'cvd' || mode === 'ofi' ? `${metric?.name ?? mode}: ${metric?.eligibility.eligible ? metric.value ?? 'unavailable' : 'ineligible'} ${metric?.unit ?? ''}`
-      : `Exact price ${crosshair?.price ?? price ?? 'unavailable'} ${presented?.quoteUnit ?? ''}`,
+      : `${priceBin ? `Exact bin ${priceBin} · step ${view.price_step} · lower edge ${price}${crosshair?.price && crosshair.price !== price ? ` · cursor price ${crosshair.price}` : ''}` : `Exact price ${crosshair?.price ?? price ?? 'unavailable'}`} ${presented?.quoteUnit ?? ''}`,
     mode === 'heatmap' ? `Resting B ${column?.eligible && row >= 0 ? cell?.[0] ?? 'unknown' : 'unavailable'} · A ${column?.eligible && row >= 0 ? cell?.[1] ?? 'unknown' : 'unavailable'} ${view.quantity_unit}`
       : mode === 'candles' ? `O ${column?.candle?.open ?? '—'} H ${column?.candle?.high ?? '—'} L ${column?.candle?.low ?? '—'} C ${column?.candle?.close ?? '—'}`
         : mode === 'footprint' || mode === 'profile' ? `SELL ${selectedAmounts?.sell_base ?? 'unavailable'} · BUY ${selectedAmounts?.buy_base ?? 'unavailable'} · ? ${selectedAmounts?.unknown_base ?? 'unavailable'} ${view.quantity_unit}` : '',
@@ -447,6 +459,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     data-profile-fit-view-id={presented?.mode === 'profile' ? presented.profileScale?.fittedViewId ?? '' : undefined}
     data-start-ns={view?.start_ns} data-end-ns={view?.end_ns} data-price-min={view?.price_min} data-price-step={view?.price_step}
     data-painted-view-id={paintedViewId ?? ''}
+    data-landscape-inspection={props.landscapeExpectedView ? landscapeMatches ? 'matched' : 'withheld' : 'none'}
     data-row-first={rowViewport.first} data-row-count={rowViewport.count}
     data-draw-ms={report?.duration.toFixed(3)} data-receive-to-paint-ms={paintMs?.toFixed(3)} data-tile-count={report?.tiles}
     data-tile-allocations={report?.allocated} data-dirty-columns={report?.dirty} data-overlay-points={report?.trades}
@@ -470,8 +483,8 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
       {!view || !available ? <div className="m4-chart-empty">{!view ? loading ? 'Loading observed history…' : 'No visualization received.' : `No eligible ${MODE_LABEL[mode].toLowerCase()} in this window.`}<small>Missing evidence is not zero. No inferred or fixture history is drawn.</small></div> : null}
     </div>
     {props.inspectorOpen ? <div className="m4-inspector-splitter"><ResizeHandle axis="horizontal" reverse name="Exact measurement width" value={detailWidth} min={inspectorMinimum} max={inspectorMaximum} onChange={setInspectorWidth} /></div> : null}
-    <aside id={props.inspectorId} className="m4-chart-inspector" style={{ width: detailWidth }} aria-label="Chart Inspector" hidden={!props.inspectorOpen}>
-    <div className="m4-chart-inspector-header" style={{ flexWrap: 'wrap', position: 'static' }}><strong>Inspector · Exact measurement</strong>{props.onInspectorClose ? <button ref={inspectorClose} aria-label="Close Chart Inspector" onClick={props.onInspectorClose}>Close</button> : null}</div>
+    <ChartInspector open={!!props.inspectorOpen} id={props.inspectorId} width={detailWidth} closeRef={inspectorClose} onClose={props.onInspectorClose}
+      drawn={mode === 'heatmap' ? view : null} expected={props.landscapeExpectedView} cursor={crosshair}>
     <InspectorDisclosure active={!!props.inspectorOpen} className="m4-chart-guide" summary={<>Legend & navigation{loading ? ' · updating' : ''}</>}>{() => <>
     <div className="m4-chart-legend" aria-label="Chart legend">
       <strong>{MODE_LABEL[mode]}</strong>
@@ -508,7 +521,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
       <p>{measurement}</p>
       <p>{props.currentAdmission}</p>
       <dl style={detailWidth < 300 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}><dt>Drawn view / mode</dt><dd>{view.view_id} / {mode}</dd><dt>Native source / generation</dt><dd>{view.time_axis.source_identity} / {view.generation}</dd><dt>Clock scope</dt><dd>{view.time_axis.scope_id ?? 'Unavailable'}</dd><dt>Historical sample reference</dt><dd>{column?.asof ? `${column.asof.session_id} / ordinal ${column.asof.ingest_ordinal} / event ${column.asof.event_index}` : 'Unavailable'} · never the current session delivery</dd></dl>
-      <dl style={detailWidth < 300 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}><dt>Clock / instrument</dt><dd>{view.clock_id} / {view.instrument_id}</dd><dt>Window (source monotonic ns)</dt><dd>{view.start_ns} → {view.end_ns}</dd><dt>Retention starts</dt><dd>{view.retained_start_ns ?? 'Unavailable'}</dd><dt>Grid / price quantum</dt><dd>{view.grid_id} / {view.price_step}</dd><dt>Selected sample</dt><dd>{column ? `${column.time_ns} → ${column.end_ns} · ${column.segment_id}` : 'No sample at cursor'}</dd><dt>Best bid / ask</dt><dd>{column?.best_bid ?? 'Unknown'} / {column?.best_ask ?? 'Unknown'}</dd></dl>
+      <dl style={detailWidth < 300 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}><dt>Clock / instrument</dt><dd>{view.clock_id} / {view.instrument_id}</dd><dt>Window (source monotonic ns)</dt><dd>{view.start_ns} → {view.end_ns}</dd><dt>Retention starts</dt><dd>{view.retained_start_ns ?? 'Unavailable'}</dd><dt>Grid / exact price step</dt><dd>{view.grid_id} / {view.price_step}</dd>{priceBin ? <><dt>Native price bin</dt><dd>{priceBin} · inclusive lower edge / exclusive upper edge; cursor selects {price}</dd></> : null}<dt>Selected sample boundary</dt><dd>{column ? `${column.time_ns} ns · segment ${column.segment_id}` : 'No sample at cursor'}</dd><dt>Sampling bucket extent</dt><dd>{column ? `[${column.time_ns}, ${column.end_ns}) ns · metadata only, not resting-depth persistence` : 'Unavailable'}</dd><dt>Best bid / ask</dt><dd>{column?.best_bid ?? 'Unknown'} / {column?.best_ask ?? 'Unknown'}</dd></dl>
       <dl style={detailWidth < 300 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}>
         <dt>Projected receive clock</dt><dd>{formatChartTime(view, crosshair?.time_ns ?? column?.time_ns ?? view.start_ns, timeZone, true)}</dd>
         <dt>Cursor / sample source monotonic ns</dt><dd>{crosshair?.time_ns ?? column?.time_ns ?? 'Unavailable'}</dd>
@@ -530,8 +543,8 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     </details>
     <InspectorDisclosure active={!!props.inspectorOpen} className="m4-clock-mapping" summary="Receive-clock mapping & steps">{() => view ? <><p>An asterisk on a clock label marks a receive-clock offset change. Exact native pairs and retained coverage follow.</p><ExactJson value={view.time_axis} /></> : null}</InspectorDisclosure>
     <InspectorDisclosure active={!!props.inspectorOpen} className="m4-chart-performance" summary="Renderer diagnostics">{() => <>{report ? `Draw CPU ${report.duration.toFixed(2)} ms · dirty ${report.dirty} · tiles ${report.tiles}/${CHART_LIMITS.tiles} · trades ${report.trades} · receive→paint ${paintMs == null ? 'unmeasured' : `${paintMs.toFixed(1)} ms`}` : 'Render timing unavailable'} · paint opportunities, not GPU completion.</>}</InspectorDisclosure>
-      {props.diagnostics}
-    </aside>
+      {landscapeMatches ? props.diagnostics : null}
+    </ChartInspector>
     </div>
     <div className="m4-chart-quality" role="status">
       <span className="m4-chart-clock-context" tabIndex={0} aria-label={`Chart receive-clock date and timezone: ${clockContext}. Asterisk marks a clock step.`} title={`${measurement} · Receive clock · ${clockContext}. * marks a clock step; exact mapping is in Inspector.`}><span className="m4-native-measurement" data-testid="native-measurement" role={view && linkedCursor && visible.current && document.visibilityState === 'visible' ? 'tooltip' : undefined} aria-label={linkedCursor ? undefined : 'Native measurement'} data-view-id={view?.view_id ?? ''} data-drawn-view-id={view?.view_id ?? ''} data-mode={mode} data-time-ns={column?.time_ns ?? ''} data-price={price ?? ''} data-cursor-price={crosshair?.price ?? ''} data-row={row} data-row-first={rowViewport.first} data-row-count={rowViewport.count} data-price-origin={view?.price_min ?? ''} data-sample-receive-mono-ns={column?.asof?.receive_mono_ns ?? ''} data-sample-session-id={column?.asof?.session_id ?? ''} data-sample-ordinal={column?.asof?.ingest_ordinal ?? ''} data-sample-event={column?.asof?.event_index ?? ''}>{compactMeasurement}</span></span>

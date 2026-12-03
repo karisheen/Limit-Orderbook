@@ -20,7 +20,10 @@ from typing import Literal
 
 MAX_MEMBERS = 24
 MAX_DEXS = 2
+MAX_MARKET_CELLS = 4096
 HLP_PARENT = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"
+
+_MarketKey = tuple[str, str, str, str, str, str, str, str]
 
 
 @dataclass(frozen=True)
@@ -147,6 +150,32 @@ class _ExactArithmetic:
         return total
 
 
+def _inventory(rows, quote: str, arithmetic: _ExactArithmetic) -> dict:
+    """One exact economic authority for both legacy totals and market cells."""
+    long = arithmetic.sum(a for a, _, _ in rows)
+    short = arithmetic.sum(b for _, b, _ in rows)
+    gross = arithmetic.add(long, short)
+    net = arithmetic.subtract(long, short)
+    shares = [arithmetic.add(a, b) for a, b, _ in rows]
+    return {
+        "unit": quote,
+        "long": _text(long),
+        "short": _text(short),
+        "gross": _text(gross),
+        "net": _text(net),
+        "bias": _ratio(net, gross),
+        "long_share": _ratio(long, gross),
+        "long_short_ratio": _ratio(long, short),
+        "ratio_null_reason": "zero_short" if not short else None,
+        "concentration_hhi": _ratio(
+            arithmetic.sum(arithmetic.multiply(v, v) for v in shares),
+            arithmetic.multiply(gross, gross),
+        ),
+        "largest_share": _ratio(max(shares, default=Decimal(0)), gross),
+        "concentration_eligible": len(rows),
+    }
+
+
 def _roster(members: tuple[ProtocolMember, ...]) -> dict[str, ProtocolMember]:
     if len(members) > MAX_MEMBERS or len({m.member_id for m in members}) != len(
         members
@@ -251,12 +280,15 @@ def panel(
     max_age_ns: int,
     max_skew_ns: int,
     min_private_cell: int = 10,
+    controlled_market_cells: bool = False,
 ) -> dict:
     """Return aggregate-only exact quote-native inventory, with explicit exclusions.
 
     Members are a predeclared roster; this function performs no discovery or I/O.
     Synthetic/offline rosters are permitted for arithmetic, not source requests.
     A result is not an OI fraction or a count of people.
+    Market partitions are opt-in for controlled evidence only; an aggregate
+    actual-source grant does not authorize these new subpartitions.
     """
     roster = _roster(members)
     if min(valid_ns, known_ns, max_age_ns, max_skew_ns) < 0 or min_private_cell < 1:
@@ -344,6 +376,9 @@ def panel(
             ):
                 marks_by_key[mark_key] = mark
     amounts: dict[str, list[tuple[Decimal, Decimal, str]]] = {}
+    market_amounts: dict[_MarketKey, list[tuple[Decimal, Decimal, str]]] = {}
+    market_overflow = False
+    collect_markets = controlled_market_cells and not skewed
     classes = {kind: 0 for kind in ("long_only", "short_only", "mixed", "flat")}
     eligible_accounts = 0
     zero = Decimal(0)
@@ -357,6 +392,9 @@ def panel(
         if len(obs_group) != len(member.dexes):
             continue
         per_quote: dict[str, tuple[Decimal, Decimal]] = {}
+        per_market: dict[_MarketKey, tuple[Decimal, Decimal]] | None = (
+            {} if collect_markets and not market_overflow else None
+        )
         signs: set[int] = set()
         seen: set[tuple[str, str, str]] = set()
         quantities: list[tuple[Observation, int, Position, Decimal]] = []
@@ -381,7 +419,7 @@ def panel(
         if not quantity_valid:
             excluded("invalid_quantity")
             continue
-        classes[
+        inventory_class = (
             "mixed"
             if len(signs) == 2
             else "long_only"
@@ -389,7 +427,11 @@ def panel(
             else "short_only"
             if -1 in signs
             else "flat"
-        ] += 1
+        )
+        classes[inventory_class] += 1
+        market_class = (
+            "Mixed" if len(signs) == 2 else "Long-only" if 1 in signs else "Short-only"
+        )
         valuation_valid = True
         for obs, source_ns, position, size in quantities:
             selected_mark = marks_by_key.get(
@@ -425,19 +467,45 @@ def panel(
             if price <= 0 or not selected_mark.quote_unit:
                 valuation_valid = False
                 break
+            long_value = arithmetic.multiply(max(size, zero), price)
+            short_value = arithmetic.multiply(max(size.copy_negate(), zero), price)
             long, short = per_quote.get(selected_mark.quote_unit, (zero, zero))
             per_quote[selected_mark.quote_unit] = (
-                arithmetic.add(long, arithmetic.multiply(max(size, zero), price)),
-                arithmetic.add(
-                    short, arithmetic.multiply(max(size.copy_negate(), zero), price)
-                ),
+                arithmetic.add(long, long_value),
+                arithmetic.add(short, short_value),
             )
+            if per_market is not None:
+                identity = (
+                    market_class,
+                    position.coin,
+                    position.contract_id,
+                    obs.dex,
+                    position.base_unit,
+                    selected_mark.quote_unit,
+                    obs.source,
+                    selected_mark.source,
+                )
+                per_market[identity] = (long_value, short_value)
         if not valuation_valid:
             excluded("mark_or_units")
             continue
         eligible_accounts += 1
         for quote, (long, short) in per_quote.items():
             amounts.setdefault(quote, []).append((long, short, member.member_id))
+        # Commit only after the complete member passes the existing walk. A
+        # missing mark/namespace never salvages a partially valued instrument.
+        if per_market is not None:
+            for identity, (long, short) in per_market.items():
+                if (
+                    identity not in market_amounts
+                    and len(market_amounts) >= MAX_MARKET_CELLS
+                ):
+                    market_overflow = True
+                    market_amounts.clear()
+                    break
+                market_amounts.setdefault(identity, []).append(
+                    (long, short, member.member_id)
+                )
 
     # Whole-panel suppression avoids small cells, complementary differencing and
     # a single private subject dominating the released inventory. Even public
@@ -465,28 +533,52 @@ def panel(
     quotes = {}
     if not suppressed:
         for quote, rows in sorted(amounts.items()):
-            long = arithmetic.sum(a for a, _, _ in rows)
-            short = arithmetic.sum(b for _, b, _ in rows)
-            gross = arithmetic.add(long, short)
-            net = arithmetic.subtract(long, short)
-            shares = [arithmetic.add(a, b) for a, b, _ in rows]
-            quotes[quote] = {
-                "unit": quote,
-                "long": _text(long),
-                "short": _text(short),
-                "gross": _text(gross),
-                "net": _text(net),
-                "bias": _ratio(net, gross),
-                "long_share": _ratio(long, gross),
-                "long_short_ratio": _ratio(long, short),
-                "ratio_null_reason": "zero_short" if not short else None,
-                "concentration_hhi": _ratio(
-                    arithmetic.sum(arithmetic.multiply(v, v) for v in shares),
-                    arithmetic.multiply(gross, gross),
-                ),
-                "largest_share": _ratio(max(shares, default=Decimal(0)), gross),
-                "concentration_eligible": len(rows),
-            }
+            quotes[quote] = _inventory(rows, quote, arithmetic)
+    market_reason = (
+        "Whole-panel suppression"
+        if suppressed
+        else "Market breakdown withheld: aggregate source authorization does not authorize subpartitions"
+        if not controlled_market_cells
+        else "Market breakdown withheld: account-state skew exceeds bound"
+        if skewed
+        else "Market breakdown withheld: market cell budget exceeded"
+        if market_overflow
+        else None
+    )
+    if (
+        market_reason is None
+        and private
+        and any(
+            len(rows) < min_private_cell
+            or arithmetic.multiply(
+                max(arithmetic.add(a, b) for a, b, _ in rows), Decimal(5)
+            )
+            > arithmetic.sum(arithmetic.add(a, b) for a, b, _ in rows)
+            for rows in market_amounts.values()
+        )
+    ):
+        market_reason = "Market breakdown withheld: small or dominant partition"
+    market_cells = []
+    if market_reason is None:
+        for identity, rows in sorted(market_amounts.items()):
+            kind, coin, contract, dex, base, quote, source, mark_source = identity
+            market_cells.append(
+                {
+                    "key": sha256(
+                        json.dumps(identity, separators=(",", ":")).encode()
+                    ).hexdigest(),
+                    "cohort": kind,
+                    "market": coin,
+                    "contract": contract,
+                    "dex": dex,
+                    "base": base,
+                    "source": source,
+                    "mark_source": mark_source,
+                    **_inventory(rows, quote, arithmetic),
+                }
+            )
+        if not market_cells:
+            market_reason = "No eligible marked nonzero inventory; confirmed empty is distinct from missing"
     return {
         "kind": "protocol_inventory",
         "valid_ns": str(valid_ns),
@@ -550,5 +642,7 @@ def panel(
         else None,
         "inventory_classes": None if suppressed else classes,
         "quotes": quotes,
+        "market_cells": market_cells,
+        "market_breakdown_reason": market_reason,
         "oi_fraction": None,
     }

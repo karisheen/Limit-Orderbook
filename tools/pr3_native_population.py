@@ -10,13 +10,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 import json
 from pathlib import Path
 import sys
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -72,15 +73,51 @@ def levels(tick: int) -> dict[tuple[str, str], str]:
     }
 
 
-def message(spec, tick, sequence, exchange_ns, previous, snapshot):
+@dataclass(frozen=True)
+class PopulationProfile:
+    """Authored source controls; defaults retain the canonical PR3 economics."""
+
+    session: str = SESSION
+    clock: str = CLOCK
+    stream_prefix: str = "pr3"
+    gap_ticks: tuple[int, int] = (96, 144)
+    mid_price: Callable[[int], int] = mid
+    book_levels: Callable[[int, str], dict[tuple[str, str], str]] | None = None
+    trade_at_touch: bool = False
+    author_path: Path | None = None
+    print_receipt: bool = True
+
+
+CANONICAL_PROFILE = PopulationProfile()
+
+
+def message(
+    spec,
+    tick,
+    sequence,
+    exchange_ns,
+    previous,
+    snapshot,
+    *,
+    profile: PopulationProfile = CANONICAL_PROFILE,
+):
     """Construct source-schema bytes only; native adapters interpret every value."""
     instrument, channel = spec.instrument, spec.key.channel
-    current = levels(tick) if channel == "book" else {}
+    current = (
+        (
+            profile.book_levels(tick, instrument.venue)
+            if profile.book_levels
+            else levels(tick)
+        )
+        if channel == "book"
+        else {}
+    )
+    center = profile.mid_price(tick)
     trades = (
         [
             {
                 "id": str(9007199254741000 + tick * 3 + index),
-                "price": f"{mid(tick) + index - 1}.00",
+                "price": f"{center + ((1, -1, 0)[index] if profile.trade_at_touch else index - 1)}.00",
                 "quantity": f"{Decimal(1 + (tick + index * 2) % 9) / 1000:.3f}",
                 "time": exchange_ns + index * 1_000_000,
             }
@@ -174,7 +211,7 @@ def message(spec, tick, sequence, exchange_ns, previous, snapshot):
     elif channel == "reference":
         payload = {
             "channel": "allMids",
-            "data": {"mids": {instrument.native_symbol: f"{mid(tick)}.00"}},
+            "data": {"mids": {instrument.native_symbol: f"{center}.00"}},
         }
     else:
         payload = {
@@ -182,8 +219,8 @@ def message(spec, tick, sequence, exchange_ns, previous, snapshot):
             "data": {
                 "coin": instrument.native_symbol,
                 "ctx": {
-                    "markPx": f"{mid(tick)}.00",
-                    "oraclePx": f"{mid(tick) - 2}.00",
+                    "markPx": f"{center}.00",
+                    "oraclePx": f"{center - 2}.00",
                     "funding": str(Decimal(tick // 12 % 7 - 3) / 100000),
                     "openInterest": str(1000 + 5 * abs(tick % 96 - 48)),
                 },
@@ -194,7 +231,9 @@ def message(spec, tick, sequence, exchange_ns, previous, snapshot):
     ).encode(), current
 
 
-async def generate(root: Path) -> None:
+async def generate(
+    root: Path, *, profile: PopulationProfile = CANONICAL_PROFILE
+) -> None:
     root = root.expanduser().absolute()
     if root.is_symlink() or root.parent.is_symlink():
         raise ValueError("private population directories must not be symlinks")
@@ -202,7 +241,9 @@ async def generate(root: Path) -> None:
         raise ValueError("population output must be private and outside the checkout")
     source = demo_source()  # Metadata only; no demo event population is reused.
     streams = tuple(
-        replace(spec, stream_id=StreamId(f"pr3-{venue}-btc-{channel}"))
+        replace(
+            spec, stream_id=StreamId(f"{profile.stream_prefix}-{venue}-btc-{channel}")
+        )
         for instrument_id, venue, channels in (
             (COINBASE, "coinbase", ("book", "trades")),
             (HYPERLIQUID, "hyperliquid", ("book", "trades", "reference", "context")),
@@ -214,22 +255,25 @@ async def generate(root: Path) -> None:
     )
     if len(streams) != 6:
         raise ValueError("native metadata no longer supplies the declared six streams")
-    if (root / SESSION).exists() or (root / "population.json").exists():
+    if (root / profile.session).exists() or (root / "population.json").exists():
         raise FileExistsError(
             "population already exists; no capture or receipt is replaced"
         )
-    generator_hash = sha256(Path(__file__).read_bytes()).hexdigest()
+    generator_digest = sha256(Path(__file__).read_bytes())
+    if profile.author_path is not None:
+        generator_digest.update(profile.author_path.read_bytes())
+    generator_hash = generator_digest.hexdigest()
     revision = source_tree_revision()
     recorder = Recorder(
         root,
-        session_id=SESSION,
-        clock_id=CLOCK,
+        session_id=profile.session,
+        clock_id=profile.clock,
         streams=streams,
         config=(
             ("fixture_version", "3"),
             ("fixture_sha256", source.fixture_hash),
             ("fixture_use", "metadata_only"),
-            ("population", SESSION),
+            ("population", profile.session),
             ("generator_sha256", generator_hash),
             ("cadence_ns", str(STEP_NS)),
             ("last_tick", str(LAST_TICK)),
@@ -269,11 +313,11 @@ async def generate(root: Path) -> None:
             else "ws_snapshot"
         )
         common = dict(
-            session_id=SessionId(SESSION),
+            session_id=SessionId(profile.session),
             stream_id=spec.stream_id,
             connection_id=f"{spec.stream_id}-connection-{epoch}",
             connection_epoch=epoch,
-            clock_id=CLOCK,
+            clock_id=profile.clock,
             ingest_ordinal=ordinal,
             receive_wall_ns=WALL_NS + received,
             receive_mono_ns=MONO_NS + received,
@@ -342,7 +386,9 @@ async def generate(root: Path) -> None:
     try:
         for tick in range(LAST_TICK + 1):
             for index, spec in enumerate(streams):
-                gap_tick = 96 if spec.instrument.venue == "coinbase" else 144
+                gap_tick = profile.gap_ticks[
+                    0 if spec.instrument.venue == "coinbase" else 1
+                ]
                 affected = spec.key.channel in ("book", "trades")
                 epoch = 2 if affected and tick > gap_tick else 1
                 offset = index * 1_000_000
@@ -353,7 +399,7 @@ async def generate(root: Path) -> None:
                         offset + 1000,
                         epoch,
                         Gap(
-                            "pr3_synthetic_network_gap",
+                            f"{profile.stream_prefix}_synthetic_network_gap",
                             affected_streams=(spec.stream_id,),
                         ),
                         f"gap-{spec.stream_id}",
@@ -382,6 +428,7 @@ async def generate(root: Path) -> None:
                     exchange_ns,
                     previous.get(spec.stream_id, {}),
                     tick == 0 or reconnect,
+                    profile=profile,
                 )
                 last = await emit(
                     spec,
@@ -393,10 +440,24 @@ async def generate(root: Path) -> None:
                 )
                 sequences[spec.stream_id] += 1
                 previous[spec.stream_id] = current
-            if tick in (0, 90, 95, 96, 97, 143, 144, 145, 276, LAST_TICK):
+            if tick in (
+                0,
+                90,
+                95,
+                96,
+                97,
+                143,
+                144,
+                145,
+                276,
+                LAST_TICK,
+                *(value + delta for value in profile.gap_ticks for delta in (-1, 0, 1)),
+            ):
                 cuts[f"end-tick-{tick}"] = last
     except BaseException:
-        recorder.mark_incomplete("pr3_population_generation_failed")
+        recorder.mark_incomplete(
+            f"{profile.stream_prefix}_population_generation_failed"
+        )
         raise
     finally:
         manifest = await recorder.finalize()
@@ -407,9 +468,9 @@ async def generate(root: Path) -> None:
     manifest_hash = sha256((recorder.path / "manifest.json").read_bytes()).hexdigest()
     report = {
         "scope": "TEST ONLY generation receipt; not independent verification or renderer DTOs",
-        "session_id": SESSION,
-        "source_identity": f"recording:{SESSION}:{manifest_hash}",
-        "clock_id": CLOCK,
+        "session_id": profile.session,
+        "source_identity": f"recording:{profile.session}:{manifest_hash}",
+        "clock_id": profile.clock,
         "wall_origin_ns": str(WALL_NS),
         "mono_origin_ns": str(MONO_NS),
         "step_ns": str(STEP_NS),
@@ -419,7 +480,7 @@ async def generate(root: Path) -> None:
         "code_revision": revision,
         "ordered_input_sha256": digest.hexdigest(),
         "manifest_sha256": manifest_hash,
-        "capture": SESSION,
+        "capture": profile.session,
         "streams": [
             {
                 "stream_id": str(spec.stream_id),
@@ -454,7 +515,12 @@ async def generate(root: Path) -> None:
     payload = json.dumps(report, indent=2, sort_keys=True) + "\n"
     with (root / "population.json").open("x", encoding="utf-8") as output:
         output.write(payload)
-    print(payload, end="")
+    if profile.print_receipt:
+        print(payload, end="")
+    else:
+        print(
+            "Created TEST ONLY native depth recording; private receipt: population.json"
+        )
 
 
 if __name__ == "__main__":
