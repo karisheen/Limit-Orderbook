@@ -112,6 +112,7 @@ Requests reject unknown fields, numeric JSON economics, nonfinite decimals, exce
 | POST | `/visualization/ack` | Chart-specific finite browser receive-to-paint timing for an issued view ID; returns server publication-to-ACK upper bound. Not an exchange latency or GPU-completion claim. |
 | POST | `/ladder` | Current eligible native book grouped with explicit price quantum; exact side/cumulative base quantities and original-price quote notionals, ungrouped midpoint/spread summary, native step options and depth scope. Presentation freezing does not alter collection. See [VISUALIZATION](VISUALIZATION.md#ladder-and-proposal-risk). |
 | POST | `/proposal-risk` | Hypothetical entry/stop, side and quantity or risk budget; explicit fee assumptions, native constraints and unavailable reasons. Neither an order nor guaranteed maximum loss. |
+| GET | `/intelligence/view` | Independent bounded local research read; requires request `generation`, `basis`, `resolution`, with optional publication/time cuts and paging. No native session mutation or data acquisition; see below. |
 | WS | `/stream?session_id=...` | One socket per session. Full Frames at up to 5 Hz. Disconnect destroys the session; reconnection creates an independent session, never steals another tab's state. |
 
 `GET /instruments` returns a strong `ETag` and `Cache-Control: private, no-cache`.
@@ -124,6 +125,56 @@ source-scoped queries do not evict each other on every poll. JSON encoding and
 hashing remain off the event loop. The UI retains validators only within its
 current lifecycle and exact request URL, reuses data only after a successful
 304, and keeps refresh failures visible. Its polling cadence is unchanged.
+
+### Market-intelligence research view
+
+`GET /api/v1/intelligence/view` reads an existing local catalog selected by the
+operator's `LOB_INTELLIGENCE_ROOT` environment setting at server startup.
+Unset configuration returns HTTP 200 with schema `market-intelligence.v1`,
+`status:"unavailable"` and `reason:"not_configured"`, including six unavailable
+lanes. It does not create a catalog, download sources or substitute demo data.
+Setup and evidence boundaries are in the
+[market-intelligence operator guide](market-intelligence-pr8/README.md).
+
+Example descriptor (a read, not acquisition):
+`/api/v1/intelligence/view?generation=1&basis=aggregate&resolution=minute&limit=60&offset=0`.
+
+| Query field | Contract |
+| --- | --- |
+| `generation` | Required unsigned decimal request-generation token, at most `2^63-1`; echoed as a string. **Not** the terminal session generation. |
+| `basis` | Required: `aggregate`, `execution`, `kline` or `observed`; products and clocks remain distinct. |
+| `resolution` | Required: `minute`, `hour`, `day`, `week` or `year`; a requested resolution does not establish that much source coverage. |
+| `bundle` | Optional lowercase 64-character SHA-256 publication identity; otherwise resolve the eligible publication at the knowledge cut. |
+| `known_ns` | Optional unsigned UTC nanoseconds through `2^63-1`, inclusive. Defaults to current local knowledge time. |
+| `start_ns`, `valid_ns` | Optional unsigned UTC nanoseconds through `2^63-1`; valid window is `[start_ns, valid_ns)`. Omitted bounds resolve from the pinned publication and bounded query window, not the native replay cursor. |
+| `limit`, `offset` | Exact-row page size 1–240 (default 60) and offset 0–1,000,000 (default 0), applied per lane. |
+
+Unknown/repeated fields, invalid bounds and query strings over 2,048 bytes
+return 422. HTTP accepts no paths, SQL, provider URLs, wallet selectors or
+verification switches. Reads use one publication pin, validate selected fact
+bytes and retain source/method/rights constraints. Admission allows at most two
+readers without a queue; the request deadline is 10 seconds and the response
+budget is 2 MiB. Busy, missing/revoked evidence, integrity, resource and deadline
+failures produce typed unavailable envelopes, not partial totals marked ready.
+Responses use `Cache-Control: private, no-store`.
+
+The envelope carries `bundle`, first local `published_ns`, resolved cuts,
+request generation, basis/resolution, evidence class and six lanes:
+`datasets`, `flow`, `cohort`, `forced`, `thresholds`, `zones`. Each lane retains
+source, units, method, coverage, limitations, exact rows, total/omitted counts
+and bounded display tiles linked by row key. Economics and timestamps remain
+strings; null values retain reasons. Tile coordinates/intensity are display
+projections, not authoritative values. A ready envelope does not certify every
+lane or complete market coverage.
+
+This route neither consumes a native session ID nor changes subscriptions,
+selection, recording, replay cursor or Paper. Browser reads separately fence
+the native session/source/generation/selection and discard obsolete work; those
+identities are not relabeled as research publication identities. Local
+publication/knowledge time is not historical exchange receipt. Controlled
+engineering evidence, observed market evidence and hypothetical scenarios stay
+distinct; the route does not grant acquisition or redistribution rights.
+
 
 ### Native market-data delivery
 

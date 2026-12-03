@@ -42,6 +42,15 @@ and Journal tabs; Research opens full-page read-only reports, with analytics,
 Alerts and Context tabs. Navigation does not create a session or apply a layout.
 See the [B.2 navigation and control migration packet](docs/terminal-b2-pr2/README.md).
 
+**Research → Market intelligence** adds bounded, read-only dataset/coverage,
+cross-market CVD, cohort positioning, reported liquidation and conditional-zone
+inspection. **Cross-market CVD** and **Liquidation zones** also open directly in
+Microstructure. These views require an explicitly configured local catalog;
+they do not download data, alter native feeds/replay or operate Paper. An unset
+`LOB_INTELLIGENCE_ROOT` returns unavailable, not sample market evidence.
+See the [market-intelligence operator guide](docs/market-intelligence-pr8/README.md)
+for setup, evidence distinctions and limits.
+
 - **Footprint, Price action, Liquidity & flow, Native book & tape** workspaces,
   six themes, five presets, named editable grids and keyboard-accessible inspection.
 - Bid × Ask / Delta / Volume footprints, VWAP, POC/value area, volume profiles,
@@ -228,6 +237,8 @@ and simulated accounting do not establish a profitable or executable strategy.
 - `src/workstation/`: exact core, public adapters, shared feed registry,
   recording/replay, analytics, visualization, alerts/context, paper/journal,
   research and versioned terminal API.
+- `src/market_intelligence/`: independent local publication catalog and bounded
+  research projections; no default acquisition or native session ownership.
 - `crypto_lob.py`, `src/ui/`: supported thin Streamlit observation client of the
   same API; see [legacy client operation](docs/LEGACY.md).
 - `tests/`: offline contracts/regressions and separately opted-in live checks.

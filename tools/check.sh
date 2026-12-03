@@ -27,11 +27,11 @@ fi
 
 "${PYTHON[@]}" -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 13) else "Python 3.13 is required")'
 
-# Both observation clients use the workstation core; keep the thin legacy
-# presentation and its protocol-boundary regressions inside the quality gate.
-RUFF_PATHS=(src/workstation src/ui crypto_lob.py tests/conftest.py tests/test_legacy_api_client.py)
+# Gate both observation clients and the independent market-intelligence sidecar,
+# including the thin legacy presentation and protocol-boundary regressions.
+RUFF_PATHS=(src/workstation src/market_intelligence src/ui crypto_lob.py tests/conftest.py tests/test_legacy_api_client.py)
 shopt -s nullglob
-for path in tests/test_workstation*.py tests/test_recording*.py tests/test_replay*.py tools/*.py; do
+for path in tests/test_workstation*.py tests/test_intelligence_*.py tests/test_recording*.py tests/test_replay*.py tools/*.py; do
     if [[ "$path" != tools/connector_spike.py ]]; then
         RUFF_PATHS+=("$path")
     fi
@@ -44,7 +44,7 @@ if [[ "$MODE" == fast ]]; then
         -m 'not network'
 else
     "${PYTHON[@]}" -m pytest "$@" -m 'not network'
-    "${PYTHON[@]}" -m mypy src/workstation
+    "${PYTHON[@]}" -m mypy src/workstation src/market_intelligence
 fi
 
 if [[ -f frontend/package.json ]]; then

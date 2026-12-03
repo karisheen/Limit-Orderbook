@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Destination } from '../navigation/commands';
@@ -7,28 +7,33 @@ import { AlertsPanel, ContextPanel, ResearchPanel } from '../SignalPanels';
 import { JournalPanel, PaperPanel } from '../PaperPanels';
 import { AnalyticsPanel, CostsPanel, ResizeHandle } from './NativeWidgets';
 import { useNativeTerminal } from './NativeContext';
+import { IntelligenceWorkbench } from '../IntelligenceWorkbench';
 import '../navigation/workflow.css';
 
 const workflowTabs = [
   ['costs', 'Costs & proposed risk'], ['analytics', 'Core analytics'],
   ['alerts', 'Alerts'], ['context', 'Context'], ['paper', 'Paper'],
-  ['journal', 'Journal'], ['research', 'Research'],
+  ['journal', 'Journal'], ['research', 'Research'], ['intelligence', 'Market intelligence'],
 ] as const;
 type WorkflowTab = typeof workflowTabs[number][0];
 type WorkflowDestination = Extract<Destination, 'market' | 'microstructure' | 'simulation' | 'research'>;
 const simulationTabs = [workflowTabs[4], workflowTabs[0], workflowTabs[5]] as const;
-const researchTabs = [workflowTabs[6], workflowTabs[1], workflowTabs[2], workflowTabs[3]] as const;
+const researchTabs = [workflowTabs[6], workflowTabs[7], workflowTabs[1], workflowTabs[2], workflowTabs[3]] as const;
+const standardTabs = workflowTabs.slice(0, 7);
 
 export function NativeTools({ destination, actionHost, handoff }: { destination: Destination; actionHost: HTMLElement | null; handoff?: ReactNode }) {
-  const { terminal, preferences: p, updatePreferences: update, financialInstruments, usable, selectInstrument: selectContextInstrument } = useNativeTerminal();
+  const { terminal, preferences: p, updatePreferences: update, financialInstruments, usable, fence, selectInstrument: selectContextInstrument } = useNativeTerminal();
   const { frame } = terminal;
   const [selectedTabs, setSelectedTabs] = useState<Record<WorkflowDestination, WorkflowTab>>({
     market: 'costs', microstructure: 'analytics', simulation: 'paper', research: 'research',
   });
   const [microOpen, setMicroOpen] = useState<boolean | null>(null);
   const [microRecommendedOpen, setMicroRecommendedOpen] = useState<boolean | null>(null);
+  const [intelligenceEntry, setIntelligenceEntry] = useState<{ lane: 'flow' | 'zones'; revision: number }>({ lane: 'flow', revision: 0 });
   const inspectorButton = useRef<HTMLButtonElement>(null);
   const tabButtons = useRef<Partial<Record<WorkflowTab, HTMLButtonElement | null>>>({});
+  const intelligencePanel = useRef<HTMLDivElement>(null);
+  const focusIntelligence = useRef(false);
   const analytical = destination === 'market' || destination === 'microstructure';
   const fullPage = destination === 'simulation' || destination === 'research';
   // Chart intent present before the first visit may recommend an open inspector.
@@ -38,7 +43,8 @@ export function NativeTools({ destination, actionHost, handoff }: { destination:
   const drawerOpen = destination === 'microstructure' ? microOpen ?? (microRecommendation || p.bottomOpen) : p.bottomOpen;
   const visible = fullPage || (analytical && drawerOpen);
   const bottomTab = analytical || fullPage ? selectedTabs[destination as WorkflowDestination] : null;
-  const tabs = destination === 'simulation' ? simulationTabs : destination === 'research' ? researchTabs : workflowTabs;
+  const tabs = destination === 'simulation' ? simulationTabs : destination === 'research' ? researchTabs
+    : destination === 'microstructure' ? workflowTabs : standardTabs;
   const workflow = { frame, instruments: financialInstruments, connected: usable, busy: terminal.busy, request: terminal.workflow };
   const setDrawerOpen = (open: boolean) => {
     if (destination === 'microstructure') setMicroOpen(open);
@@ -48,18 +54,40 @@ export function NativeTools({ destination, actionHost, handoff }: { destination:
     if (!analytical && !fullPage) return;
     setSelectedTabs(current => ({ ...current, [destination]: tab }));
   };
+  const openIntelligence = (lane: 'flow' | 'zones') => {
+    focusIntelligence.current = true;
+    setIntelligenceEntry(current => ({ lane, revision: current.revision + 1 }));
+    setSelectedTabs(current => ({ ...current, microstructure: 'intelligence' }));
+    setMicroOpen(true);
+  };
   const collapse = () => {
     setDrawerOpen(false);
     inspectorButton.current?.focus();
   };
+  useLayoutEffect(() => {
+    if (!focusIntelligence.current) return;
+    focusIntelligence.current = false;
+    if (destination === 'microstructure' && visible && bottomTab === 'intelligence') {
+      intelligencePanel.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+    }
+  }, [intelligenceEntry.revision, destination, visible, bottomTab]);
   return <>
     {actionHost && analytical && createPortal(
-      <button ref={inspectorButton} className="workflow-inspector-trigger" aria-label="Workflow inspector"
-        title="Workflow inspector" aria-expanded={drawerOpen} aria-controls="workflow-inspector" onClick={() => setDrawerOpen(!drawerOpen)}>
-        <span className="workflow-inspector-long">Workflow </span><span className="workflow-inspector-label">inspector</span>
-      </button>, actionHost)}
+      <>
+        <button ref={inspectorButton} className="workflow-inspector-trigger" aria-label="Workflow inspector"
+          title="Workflow inspector" aria-expanded={drawerOpen} aria-controls="workflow-inspector" onClick={() => setDrawerOpen(!drawerOpen)}>
+          <span className="workflow-inspector-long">Workflow </span><span className="workflow-inspector-label">inspector</span>
+        </button>
+        {destination === 'microstructure' && <>
+          <button className="workflow-inspector-trigger intelligence-direct-action" aria-controls="workflow-panel-intelligence"
+            onClick={() => openIntelligence('flow')}>Cross-market CVD</button>
+          <button className="workflow-inspector-trigger intelligence-direct-action" aria-controls="workflow-panel-intelligence"
+            onClick={() => openIntelligence('zones')}>Liquidation zones</button>
+        </>}
+      </>, actionHost)}
     <section id="workflow-inspector" className="native-tools native-surface workflow-surface"
       data-mode={fullPage ? 'page' : 'drawer'} hidden={!visible}
+      data-intelligence={visible && bottomTab === 'intelligence'}
       aria-label={fullPage ? destination === 'simulation' ? 'Simulation workflows' : 'Research workflows' : 'Workflow inspector'}
       style={{ '--bottom-height': `${p.bottomHeight}px` } as CSSProperties}>
       <div className="bottom-resizer" hidden={!analytical}>
@@ -102,6 +130,11 @@ export function NativeTools({ destination, actionHost, handoff }: { destination:
           <div id="workflow-panel-paper" role="tabpanel" aria-labelledby="workflow-tab-paper" tabIndex={0} hidden={bottomTab !== 'paper'}><PaperPanel {...workflow} active={visible && bottomTab === 'paper'} resumeRun={terminal.resumePaper} /></div>
           <div id="workflow-panel-journal" role="tabpanel" aria-labelledby="workflow-tab-journal" tabIndex={0} hidden={bottomTab !== 'journal'}><JournalPanel {...workflow} active={visible && bottomTab === 'journal'} /></div>
           <div id="workflow-panel-research" role="tabpanel" aria-labelledby="workflow-tab-research" tabIndex={0} hidden={bottomTab !== 'research'}><ResearchPanel {...workflow} active={visible && bottomTab === 'research'} /></div>
+          {visible && bottomTab === 'intelligence' && <div ref={intelligencePanel} id="workflow-panel-intelligence" role="tabpanel"
+            aria-labelledby="workflow-tab-intelligence" tabIndex={0}>
+            <IntelligenceWorkbench key={`${destination}:${fence}:${intelligenceEntry.revision}`} active
+              initialLane={destination === 'microstructure' ? intelligenceEntry.lane : 'datasets'} />
+          </div>}
         </div>
       </section>
     </section>

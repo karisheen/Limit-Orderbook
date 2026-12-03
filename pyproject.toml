@@ -56,7 +56,7 @@ line-ending = "auto"
 
 [tool.mypy]
 python_version = "3.13"
-files = ["src/workstation"]
+files = ["src/workstation", "src/market_intelligence"]
 ignore_missing_imports = true
 check_untyped_defs = true
 warn_redundant_casts = true
