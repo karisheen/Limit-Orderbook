@@ -1,6 +1,7 @@
 """Loopback-only-by-default terminal HTTP/WebSocket transport, API version 1."""
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -494,8 +495,19 @@ def create_app(
         "http://localhost:5173",
     ),
     frontend_dist: Path | None = None,
+    intelligence_root: Path | None = None,
 ) -> FastAPI:
     runtime = runtime or TerminalRuntime()
+    from .intelligence_api import create_router
+
+    configured_root = (
+        intelligence_root
+        if intelligence_root is not None
+        else os.environ.get("LOB_INTELLIGENCE_ROOT")
+    )
+    intelligence_router, intelligence_reader = create_router(
+        Path(configured_root).absolute() if configured_root else None
+    )
 
     @asynccontextmanager
     async def lifespan(app):
@@ -503,7 +515,14 @@ def create_app(
         try:
             yield
         finally:
-            await join_owned(asyncio.create_task(runtime.close()))
+
+            async def cleanup():
+                try:
+                    await intelligence_reader.close()
+                finally:
+                    await runtime.close()
+
+            await join_owned(asyncio.create_task(cleanup()))
 
     app = FastAPI(
         title="Limit Orderbook terminal",
@@ -515,6 +534,7 @@ def create_app(
     app.state.runtime = runtime
     app.add_middleware(LocalBoundary, origins=allowed_origins)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+    app.include_router(intelligence_router)
 
     @app.exception_handler(RuntimeFailure)
     async def runtime_failure(request: Request, exc: RuntimeFailure):

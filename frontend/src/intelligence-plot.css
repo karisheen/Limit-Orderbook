@@ -1,0 +1,67 @@
+.intelligence-plot {
+  min-width: 0;
+  container-type: inline-size;
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.intelligence-plot > p { margin: 7px 0; overflow-wrap: anywhere; }
+.intelligence-plot-help, .intelligence-plot-axis-title, .intelligence-plot-selection-status { color: var(--muted); }
+.intelligence-plot-warning { border-left: 2px solid currentColor; padding-left: 9px; }
+.intelligence-plot-empty { padding: 18px 12px; border: 1px dashed var(--line); }
+.intelligence-plot-panel { min-width: 0; margin: 8px 0; padding: 6px 0; border-block: 1px solid var(--line); }
+.intelligence-plot-panel > header { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.intelligence-plot-panel > header strong { font-weight: 600; overflow-wrap: anywhere; }
+.intelligence-plot-panel > header span { color: var(--muted); overflow-wrap: anywhere; }
+.intelligence-plot-axis-title { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin: 5px 0; }
+.intelligence-plot-scroll { max-width: 100%; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; }
+.intelligence-plot-scroll:focus-visible { outline: 2px solid var(--focus, currentColor); outline-offset: -2px; }
+.intelligence-plot-chart { display: grid; min-width: 820px; grid-template-columns: 160px minmax(0, 1fr); }
+.intelligence-plot-svg { display: block; width: 100%; height: 210px; overflow: hidden; }
+.intelligence-plot-divergence .intelligence-plot-svg { height: 120px; }
+.intelligence-plot-y-axis { position: relative; min-width: 0; font-variant-numeric: tabular-nums; color: var(--muted); }
+.intelligence-plot-y-axis > span { position: absolute; right: 0; width: 100%; transform: translateY(-50%); overflow-wrap: anywhere; text-align: right; }
+.intelligence-plot-time-axis { grid-column: 2; display: grid; grid-template-columns: minmax(0, 1fr); position: relative; min-height: 6em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.intelligence-plot-time-axis time { grid-column: 1; position: relative; width: max-content; max-width: 48%; overflow-wrap: anywhere; padding-top: 6px; }
+.intelligence-plot-time-axis time::before { content: ''; position: absolute; top: 0; left: 0; height: 5px; border-left: 1px solid currentColor; }
+.intelligence-plot-time-axis time[style*="translateX"]::before { left: auto; right: 0; }
+.intelligence-plot-intensity { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); margin-top: 8px; }
+.intelligence-plot-intensity > span { width: 64px; height: 10px; background: linear-gradient(to right, transparent, var(--accent, var(--text-primary))); border: 1px solid var(--line); }
+.intelligence-plot-alternative { display: grid; gap: 5px; min-width: 0; }
+.intelligence-plot-alternative select { min-width: 0; max-width: 100%; width: 100%; font: inherit; color: var(--text-primary); background: var(--panel, #171717); border: 1px solid var(--line); padding: 6px; }
+.intelligence-plot-help, .intelligence-plot-secondary { margin-top: 10px; }
+.intelligence-plot-help summary, .intelligence-plot-secondary summary { cursor: pointer; }
+.intelligence-plot-help p { overflow-wrap: anywhere; }
+.intelligence-plot-axis { fill: none; stroke: var(--muted); stroke-width: 1; }
+.intelligence-plot-grid { fill: none; stroke: var(--line); stroke-dasharray: 3 5; stroke-width: 1; }
+.intelligence-plot-line { fill: none; stroke: var(--accent, currentColor); stroke-width: 1.5; vector-effect: non-scaling-stroke; pointer-events: none; }
+.intelligence-plot-perp { stroke: currentColor; stroke-dasharray: 6 4; }
+.intelligence-plot-mark { color: var(--accent, var(--text-primary)); cursor: pointer; outline: none; }
+.intelligence-plot-hit { fill: transparent; stroke: transparent; pointer-events: all; }
+.intelligence-plot-glyph { fill: currentColor; stroke: currentColor; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.intelligence-plot-mark.is-perp { color: var(--text-primary); }
+.intelligence-plot-pattern { opacity: .3; pointer-events: none; }
+.intelligence-plot-mark.is-missing .intelligence-plot-glyph { fill: none; stroke-dasharray: 2 2; }
+.intelligence-plot-symbol { fill: none; stroke: var(--text-primary); stroke-width: 2; pointer-events: none; }
+.intelligence-plot-hatch { fill: none; stroke: var(--text-primary); stroke-width: 1; }
+.intelligence-plot-selection { fill: none; stroke: var(--text-primary); stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }
+.intelligence-plot-instant { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke; pointer-events: none; }
+.intelligence-plot-mark:focus-visible .intelligence-plot-hit { stroke: var(--focus, currentColor); stroke-width: 3; }
+.intelligence-plot-mark:hover .intelligence-plot-hit { stroke: currentColor; stroke-width: 1; }
+.intelligence-plot-legend { display: flex; flex-wrap: wrap; gap: 5px 18px; padding: 0; margin: 8px 0 0; list-style: none; }
+.intelligence-plot-legend li { overflow-wrap: anywhere; }
+.intelligence-plot-legend li > span { font-size: 16px; color: var(--accent, var(--text-primary)); }
+.intelligence-plot-legend li > .intelligence-plot-perp-key { color: var(--text-primary); }
+.intelligence-plot-legend small { color: var(--muted); font-size: inherit; margin-left: 5px; }
+@container (max-width: 520px) {
+  .intelligence-plot-panel > header { display: grid; }
+  .intelligence-plot-legend { gap: 4px 12px; }
+}
+@media (forced-colors: active) {
+  .intelligence-plot-glyph, .intelligence-plot-line, .intelligence-plot-hatch, .intelligence-plot-axis { stroke: CanvasText; }
+  .intelligence-plot-glyph { fill: CanvasText; }
+  .intelligence-plot-mark:focus-visible .intelligence-plot-hit, .intelligence-plot-selection { stroke: Highlight; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .intelligence-plot-scroll, .intelligence-plot-scroll * { scroll-behavior: auto; animation: none; transition: none; }
+}

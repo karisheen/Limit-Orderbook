@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Market intelligence — a controlled feature walkthrough</title>
+  <style>
+    :root { color-scheme: light; --paper: #f5f3ed; --ink: #202a30; --muted: #495860; --line: #b4bebd; --link: #075c69; --panel: #fff; }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.65 system-ui, sans-serif; }
+    header, main, footer { width: min(100% - 2rem, 78rem); margin-inline: auto; }
+    header { padding-block: 3rem 1.5rem; }
+    h1, h2, h3 { line-height: 1.2; text-wrap: balance; }
+    h1 { font-size: clamp(2rem, 5vw, 3.5rem); max-width: 24ch; margin: .5rem 0 1rem; }
+    h2 { font-size: clamp(1.5rem, 3vw, 2rem); margin-top: 0; }
+    h3 { font-size: 1.15rem; }
+    p, li, dd { max-width: 82ch; }
+    a { color: var(--link); text-underline-offset: .2em; overflow-wrap: anywhere; }
+    a:hover { text-decoration-thickness: .16em; }
+    :focus-visible { outline: 3px solid var(--link); outline-offset: 5px; }
+    .skip { position: absolute; top: .5rem; left: 1rem; padding: .5rem 1rem; background: var(--panel); transform: translateY(-160%); }
+    .skip:focus { transform: none; }
+    .eyebrow { color: var(--muted); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; font-size: .85rem; }
+    .lead { font-size: 1.2rem; }
+    nav ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
+    nav a { display: inline-block; padding-block: .4rem; }
+    section { border-top: 1px solid var(--line); padding-block: 2rem; }
+    .note { border-left: .25rem solid var(--link); padding: .75rem 1rem; background: var(--panel); }
+    .note p { margin-block: .25rem; }
+    figure { margin: 1.5rem 0; padding: .75rem; background: var(--panel); border: 1px solid var(--line); border-radius: .3rem; min-width: 0; }
+    figure > a { display: block; }
+    img { display: block; width: 100%; height: auto; }
+    figcaption { color: var(--muted); font-size: 1rem; padding: .75rem .25rem .25rem; overflow-wrap: anywhere; }
+    figcaption strong { color: var(--ink); }
+    .narrow-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+    .narrow-grid figure { margin-block: 1rem; }
+    .narrow-grid img { max-width: 390px; margin-inline: auto; }
+    ol, ul { padding-left: 1.5rem; }
+    li + li { margin-top: .5rem; }
+    dt { font-weight: 700; margin-top: .75rem; }
+    dd { margin: .25rem 0 0; }
+    summary { cursor: pointer; font-weight: 700; }
+    footer { border-top: 1px solid var(--line); padding-block: 1.5rem 3rem; }
+    @media (max-width: 60rem) {
+      .narrow-grid { grid-template-columns: minmax(0, 1fr); }
+      .narrow-grid figure { width: 100%; max-width: 28rem; margin-inline: auto; }
+    }
+    @media (max-width: 44rem) {
+      header { padding-top: 2rem; }
+      figure { padding: .5rem; }
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { color-scheme: dark; --paper: #151c20; --ink: #edf2f2; --muted: #bac9cc; --line: #586b73; --link: #8cdbe1; --panel: #202b30; }
+    }
+    @media print {
+      :root { color-scheme: light; --paper: #fff; --ink: #000; --muted: #333; --line: #999; --link: #000; --panel: #fff; }
+      header, main, footer { width: 100%; }
+      .skip { display: none; }
+      figure { break-inside: avoid; }
+      .narrow-grid { grid-template-columns: minmax(0, 1fr); }
+      .narrow-grid figure { max-width: 26rem; margin-inline: auto; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#walkthrough">Skip to walkthrough</a>
+  <header id="top">
+    <p class="eyebrow">Market intelligence · controlled feature tour</p>
+    <h1>Follow the flow. Keep the evidence distinct.</h1>
+    <p class="lead">Explore how the workstation connects historical archives, cross-market flow, positioning cohorts and liquidations—without treating them as interchangeable sources of truth.</p>
+    <div class="note">
+      <p><strong>Every screenshot is controlled and authored, not observed market history.</strong> Exchange names, public-prints labels, dates, values and status words belong to a synthetic software demonstration. They do not document provider traffic, actual positions or market outcomes.</p>
+      <p>This page is a static, offline reading path with no scripts, remote assets or provider requests. Each image is shown in full, without cropping. Select an image to open its local full-size file; the captions explain the feature without requiring you to read the embedded interface text.</p>
+    </div>
+    <nav aria-label="Walkthrough sections">
+      <ul>
+        <li><a href="#flow">Cross-market flow</a></li>
+        <li><a href="#archives">Historical archives</a></li>
+        <li><a href="#observed">Flow sources and clocks</a></li>
+        <li><a href="#cohorts">Positioning cohorts</a></li>
+        <li><a href="#liquidations">Liquidations</a></li>
+        <li><a href="#inspection">Narrow-screen inspection</a></li>
+        <li><a href="#method">Method and boundaries</a></li>
+      </ul>
+    </nav>
+    <p>Read this as a feature tour, not a report of a completed market investigation. For an independently created offline demonstration, follow the <a href="README.md">public setup guide</a>. No private catalog, receipt or earlier run is required to understand this page.</p>
+  </header>
+  <main id="walkthrough" tabindex="-1">
+    <section id="flow" aria-labelledby="flow-title">
+      <h2 id="flow-title">Cross-market flow: compare like with like</h2>
+      <p>In <strong>Research → Market intelligence → Cross-market CVD</strong>, the time-basis control makes the representation explicit. Cumulative volume delta (CVD) accumulates signed flow within a declared segment. Compare the spot and perpetual legs using their units, intervals and coverage—not simply the distance between plotted lines.</p>
+      <figure>
+        <a href="media/media-001.png"><img src="media/media-001.png" width="1440" height="1000" alt="Controlled authored cross-market CVD view with distinct spot and perpetual marks, a time-basis selector and coverage disclosure; not observed market history."></a>
+        <figcaption><strong>Paired flow with explicit scope.</strong> Different line styles and symbols distinguish spot from perpetual flow. The time-basis selector and coverage text qualify the comparison. This is a controlled authored feature example, not observed market history or a trading signal.</figcaption>
+      </figure>
+      <p>Select a mark and compare the selected exact evidence with the table. Buy, sell and unknown-side quantities remain distinct. Base and quote units must not be silently substituted for one another. Divergence compares synchronized increments on its own scale; it is not a subtraction of arbitrary cumulative levels.</p>
+      <p>Raw executions, enclosing aggregates and published candles are alternative representations of an economic population, not additive trades. A gap must not become invented flow or a continuous CVD segment. Partial coverage does not support an unrestricted total.</p>
+    </section>
+
+    <section id="archives" aria-labelledby="archive-title">
+      <h2 id="archive-title">Historical archives: establish the population first</h2>
+      <p>Open <strong>Datasets &amp; coverage</strong> before interpreting a derived plot. The dataset view exposes source representation, time units and coverage so that an operator can distinguish file validation from a claim about market completeness.</p>
+      <figure>
+        <a href="media/media-002.png"><img src="media/media-002.png" width="1440" height="1000" loading="lazy" alt="Controlled authored datasets table with archive-shaped source descriptions, time-unit fields and coverage qualifications; not observed market history."></a>
+        <figcaption><strong>Source context beside coverage.</strong> The dataset table brings provenance and selection qualifications into the research workflow. Archive-shaped labels describe controlled authored inputs, not observed market history. A validated file is not certification that all venue activity is present.</figcaption>
+      </figure>
+      <p>Read the selected interval, representation and publication together. Avoid overlapping daily and monthly selections or double-counting raw and aggregate products. Missing, partial, empty-unverified and resource-limited states carry different meanings; none should be replaced with a convenient zero.</p>
+      <p>Historical-archive software support is separate from possession of historical market data. This walkthrough supplies no market population, annual coverage claim or historical reconstruction result.</p>
+    </section>
+
+    <section id="observed" aria-labelledby="observed-title">
+      <h2 id="observed-title">Flow sources and clocks: preserve the distinction</h2>
+      <p><strong>Microstructure → Cross-market CVD</strong> is another entry into the research workflow. <strong>Observed flow evidence</strong> presents source-scoped panels, with event and arrival qualifications alongside their plotted series. The word “observed” names a software evidence lane; it does not make these authored inputs real observations.</p>
+      <figure>
+        <a href="media/media-003.png"><img src="media/media-003.png" width="1440" height="1000" loading="lazy" alt="Controlled authored source-separated flow panels with spot and perpetual symbols, clock qualifications and public-prints labels; those labels do not indicate observed market history."></a>
+        <figcaption><strong>Source-separated flow panels.</strong> Labels identify the source scope, series and clock treatment; gap qualifications remain part of the view. The visible “Binance and Bybit public prints” wording describes the intended source category in the interface. Here the content is controlled and authored, not collected public prints or observed market history.</figcaption>
+      </figure>
+      <p>Exchange-event bins and arrival-only evidence answer different timing questions. Do not infer an unobserved interval from a neighboring panel, bridge a gap, or interpret a supported interval as all-venue completeness.</p>
+      <details>
+        <summary>How valid time, known time and publication differ</summary>
+        <p><strong>Valid time</strong> selects when the represented event or state applies. <strong>Known cutoff</strong> limits what had been admitted locally. A <strong>publication selection</strong> identifies a retained version. These are separate from the native replay cursor.</p>
+        <p>In <strong>Time &amp; publication</strong>, valid start is inclusive, valid end exclusive, and known cutoff inclusive. <strong>Apply view</strong> applies the controls together. <strong>Refresh current publication</strong> clears the selection controls. Use compatible cuts from your own independently authored local demonstration; no screenshot timestamp is a required reproduction input.</p>
+        <p>Changing valid time cannot backdate knowledge. Synthetic event clocks do not establish historical local availability. An explicit publication selection cannot restore evidence that is no longer authorized or retained.</p>
+      </details>
+    </section>
+
+    <section id="cohorts" aria-labelledby="cohort-title">
+      <h2 id="cohort-title">Positioning cohorts: read support beside exposure</h2>
+      <p>Open <strong>Research → Market intelligence → Cohort positioning</strong>. Long, short, gross, net and bias describe a declared eligible cohort, not every trader or complete account exposure. Membership, freshness, exclusions and attrition are part of the interpretation.</p>
+      <figure>
+        <a href="media/media-004.png"><img src="media/media-004.png" width="1440" height="1000" loading="lazy" alt="Controlled authored cohort positioning inspector and exact table with exposure metrics and eligibility support; not actual account positions or observed market history."></a>
+        <figcaption><strong>Exposure with its eligible population.</strong> The selected inspector and exact table place exposure metrics beside their support and exclusions. These are controlled authored positions, not actual account holdings or observed market history. A failed or stale observation must not be read as a flat account.</figcaption>
+      </figure>
+      <p>For eligible inputs, gross exposure combines the long and short magnitudes; net exposure takes their difference. Bias must retain its declared denominator and unavailable states. Expected, attempted, fresh and eligible support answer different questions and must not be collapsed into a single completeness label.</p>
+      <p>Privacy suppression, missing observations and exited membership are not numerical exposure estimates. A cohort view does not authorize wallet discovery or expand the permitted population.</p>
+    </section>
+
+    <section id="liquidations" aria-labelledby="liquidation-title">
+      <h2 id="liquidation-title">Liquidations: keep reports, thresholds and scenarios separate</h2>
+      <p>The liquidation workstream exposes distinct views because reported activity, account-reported levels and modeled possibilities have different meanings. Similar chart geometry does not make them equivalent evidence.</p>
+      <h3>Forced reports describe reported activity</h3>
+      <p>In <strong>Forced liquidations</strong>, use <strong>Separate view</strong> to inspect the selected report category and price role. Keep order price, average execution price, last fill and cumulative fill distinct. A histogram that counts reports does not measure executed quantity.</p>
+      <figure>
+        <a href="media/media-005.png"><img src="media/media-005.png" width="1440" height="1000" loading="lazy" alt="Controlled authored forced-liquidation report histogram with a selected bin and exact evidence; not actual liquidation activity or observed market history."></a>
+        <figcaption><strong>Reported activity, with field semantics intact.</strong> The selected report view ties a plotted bin to its exact evidence and declared measure. Its observed-status terminology belongs to a controlled authored lane, not observed market history. The image does not establish unique events, filled volume or feed completeness.</figcaption>
+      </figure>
+      <h3>Reported thresholds describe conditional levels</h3>
+      <p>Open <strong>Reported thresholds</strong> to inspect source/account-reported levels. A threshold is not a fill, a sustained interval of pressure or a forecast that a liquidation will occur. Read its side, price role and time extent before interpreting its placement.</p>
+      <figure>
+        <a href="media/media-006.png"><img src="media/media-006.png" width="1440" height="1000" loading="lazy" alt="Controlled authored reported-threshold view with a selectable marker and exact time and price bounds; not an actual account threshold or observed market history."></a>
+        <figcaption><strong>A selectable conditional snapshot.</strong> The marker makes a narrow threshold extent inspectable without changing its underlying duration. This is a controlled authored interface example, not an actual account threshold or observed market history. Selection geometry must not be mistaken for sustained exposure.</figcaption>
+      </figure>
+      <h3>Zones describe assumptions, not hidden positions</h3>
+      <p>Open <strong>Microstructure → Liquidation zones</strong>. Compare a selected side and scenario with its reserve assumptions, risk schedule, selected cell and exact row. <strong>Separate view</strong> keeps alternative calculations distinct rather than presenting them as layers to add.</p>
+      <figure>
+        <a href="media/media-007.png"><img src="media/media-007.png" width="1440" height="1000" loading="lazy" alt="Controlled authored liquidation-zone view with time-by-price cells, scenario selection and an omitted-row qualification; not observed market history or a forecast."></a>
+        <figcaption><strong>Conditional time-by-price zones.</strong> Cells project hypothetical mass under the selected assumptions, with exact bounds and omitted-row disclosure available for interpretation. The content is controlled and authored, not observed market history, hidden-position discovery or a calibrated prediction.</figcaption>
+      </figure>
+      <p>Do not sum alternative sides, schedules or successive snapshots as newly liquidated volume. Conserving an assumed allocation does not identify real inventory. Unknown or unlocated mass remains qualified rather than being silently assigned to a visible cell.</p>
+      <div class="note"><p><strong>Authority stays with the underlying evidence.</strong> The backend supplies exact values, units, statuses, bin bounds and assumptions. Charts project those values; brightness and marker size cannot override missing support, omitted rows or an unavailable result.</p></div>
+    </section>
+
+    <section id="inspection" aria-labelledby="inspection-title">
+      <h2 id="inspection-title">Narrow-screen inspection: retain the context</h2>
+      <p>The workstation separates a scrollable chart, selected exact evidence and a paginated table. These images show different interface states, not all fields at once. This page preserves each entire screenshot and keeps its explanation outside the image for readable mobile and desktop presentation.</p>
+      <div class="narrow-grid">
+        <figure>
+          <a href="media/media-008.png"><img src="media/media-008.png" width="390" height="932" loading="lazy" alt="Controlled authored narrow-screen flow chart with a local focus outline and wrapped public-prints labels; not collected public prints or observed market history."></a>
+          <figcaption><strong>Local chart scrolling.</strong> The focus outline identifies the chart region while source labels wrap beneath it. The “public prints” labels name the interface's source category, not a collection represented by this page. The content is controlled and authored, not observed market history; opening this image preserves its full frame.</figcaption>
+        </figure>
+        <figure>
+          <a href="media/media-009.png"><img src="media/media-009.png" width="390" height="932" loading="lazy" alt="Controlled authored narrow-screen selected-evidence inspector showing scope, interval, units and an unavailable field, with a Synthetic demo footer; not observed market history."></a>
+          <figcaption><strong>Selected exact evidence.</strong> The inspector exposes scope, interval and unit-bearing fields without estimating them from the plot. Unavailable means unavailable, not zero. The visible “Synthetic demo” footer is retained: this is controlled authored content, not observed market history or a fresh provider read.</figcaption>
+        </figure>
+        <figure>
+          <a href="media/media-010.png"><img src="media/media-010.png" width="390" height="932" loading="lazy" alt="Controlled authored narrow-screen exact-evidence table with pagination, a focused Inspect row control and a Synthetic demo footer; not observed market history."></a>
+          <figcaption><strong>Keyboard row selection and paging.</strong> A visible focus outline locates the row inspection control; pagination and omitted-row text distinguish a page from the selected population. The visible “Synthetic demo” footer remains part of the full frame. This is controlled authored content, not observed market history.</figcaption>
+        </figure>
+      </div>
+      <p>In an independently configured offline demonstration, focus the chart's local scroll region to inspect its wider domain, then tab to <strong>Inspect row</strong> and activate the control. Compare the selected scope and interval before reading values. Use pagination rather than assuming the visible table is the whole population.</p>
+      <p>A still image illustrates a visible state, not a completed keyboard test or screen-reader certification. The <a href="verification.md">verification guide</a> describes checks to perform; this walkthrough reports no test, benchmark or accessibility outcome.</p>
+    </section>
+
+    <section id="method" aria-labelledby="method-title">
+      <h2 id="method-title">Method and boundaries</h2>
+      <h3>An independently repeatable offline reading method</h3>
+      <ol>
+        <li>Start with the <a href="README.md">public guide</a> if you want to create a fresh controlled local demonstration. Keep the native synthetic source paused; do not select providers, request history, start captures or operate Paper as part of this tour.</li>
+        <li>Inspect datasets and coverage before selecting a derived view. Identify the workstream, representation, units, selected interval and publication context.</li>
+        <li>Select a chart mark and compare the exact inspector and table. Read status and support before interpreting a value. Keep unavailable, suppressed, omitted and missing states distinct from zero.</li>
+        <li>For a time comparison, use compatible valid/known selections from your own local demonstration. For a scenario comparison, change one declared assumption while retaining the other selections. Neither operation creates market evidence.</li>
+        <li>Review the relevant offline checks in the verification guide. Evaluate your own run rather than treating these screenshots or their embedded values as expected results.</li>
+      </ol>
+      <h3>Separate capability, evidence and authority</h3>
+      <dl>
+        <dt>Software capability</dt>
+        <dd>The feature tour explains archive, flow, cohort and liquidation interfaces. It is not a statement of market coverage, completed qualification or production readiness.</dd>
+        <dt>Data and interpretation</dt>
+        <dd>Authored inputs can illustrate semantics and edge cases. They cannot establish actual market behavior, full-market exposure, empirical calibration, predictive accuracy or trading usefulness. This page reports no real or study outcomes, including qualitative ones.</dd>
+        <dt>Acquisition and publication authority</dt>
+        <dd>Software support, exchange-shaped labels and public accessibility grant no collection, retention or redistribution permission. Any real-data operation requires its own scope and authority; this reading path requests none.</dd>
+        <dt>Native workstation and trading authority</dt>
+        <dd>The intelligence views do not authorize changing native feeds, replay, capture or trading state. The surrounding workstation still has its own controls; a research view is not a globally read-only server mode.</dd>
+      </dl>
+      <p>For lifecycle operations, use the <a href="retention.md">retention</a> and <a href="rollback.md">rollback</a> guides within their stated scope. Rollback is a new publication of retained authorized facts, not erasure of knowledge or a native-session reset.</p>
+    </section>
+  </main>
+  <footer>
+    <nav aria-label="Companion guides">
+      <ul>
+        <li><a href="README.md">Public setup guide</a></li>
+        <li><a href="coverage.md">Coverage and limitations</a></li>
+        <li><a href="verification.md">Verification method</a></li>
+        <li><a href="evidence-format.md">Evidence semantics</a></li>
+        <li><a href="acquisition.md">Acquisition boundaries</a></li>
+        <li><a href="#top">Back to top</a></li>
+      </ul>
+    </nav>
+    <p>Controlled authored illustrations only. No market history, private receipts or historical outcomes are supplied by this walkthrough. No provider request or trading action is part of this reading path.</p>
+  </footer>
+</body>
+</html>

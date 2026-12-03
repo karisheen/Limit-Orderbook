@@ -78,10 +78,10 @@ command header:
 | Destination | Working surface |
 | --- | --- |
 | **Market** | Existing chart/grid workspace, recommending **Price action** only when no analytical view was chosen. No workflow dock chrome by default; **Workflow inspector** opens chart-adjacent workflows. |
-| **Microstructure** | Same grid/session, recommending **Resting** only when no analytical view was chosen. Fresh recommendations do not force open the workflow drawer; explicitly opening it selects **Core analytics**. Restored/previously chosen views retain prior drawer behavior, and explicit drawer choice wins independently of Market. |
+| **Microstructure** | Same grid/session, recommending **Resting** only when no analytical view was chosen. Fresh recommendations do not force open the workflow drawer; explicitly opening it selects **Core analytics**. Restored/previously chosen views retain prior drawer behavior, and explicit drawer choice wins independently of Market. **Cross-market CVD** and **Liquidation zones** directly open the corresponding read-only intelligence lane here. |
 | **Capture & Replay** | Search managed recordings and registered replay sources, inspect frozen scope, deliberately load an eligible source, navigate exact deliveries, or read a bounded event window. |
 | **Simulation** | Full-page **Paper** by default, with **Costs & proposed risk** and **Journal** tabs. |
-| **Research** | Full-page read-only **Research** reports by default, with **Core analytics**, **Alerts** and **Context** tabs. Alert edits remain explicit; this is not browser research execution. |
+| **Research** | Full-page read-only **Research** reports by default, with **Market intelligence**, **Core analytics**, **Alerts** and **Context** tabs. Alert edits remain explicit; this is not browser research execution. |
 | **System** | One native evidence workbench: **Overview** incident triage and explicit workflow reads, **Channels** scoped book/trade and shared ingestion evidence, **Timing** latest owner observations and passive last-painted receipts. |
 
 The directory opens destinations, existing chart views and control surfaces.
@@ -103,6 +103,41 @@ Replay, the same replay controls move into the task. Open the incident disclosur
 exact reason and explicit recovery actions; **Diagnostics** opens System.
 These access paths do not replace the real operational controls.
 See the [B.2 navigation and control migration packet](terminal-b2-pr2/README.md).
+
+## Market intelligence
+
+Open **Research → Market intelligence**, or use **Cross-market CVD** /
+**Liquidation zones** beside **Workflow inspector** in Microstructure. Direct
+actions stay in Microstructure; the existing Research reports remain the default
+Research tab. One read-only workbench exposes these separate evidence lanes:
+
+| Lane | Interpretation |
+| --- | --- |
+| Datasets & coverage | Selected publication, source products and coverage limitations. |
+| Cross-market CVD | Qualified signed flow and segments; aggregate, execution, kline and observed bases are not interchangeable. |
+| Cohort positioning | Dated sampled population, exposure and support; not a census of traders. |
+| Forced liquidations | Reported forced orders/fills with source-specific price and side semantics; not a complete liquidation tape. |
+| Reported thresholds | Aggregate account-reported threshold evidence, separate from actual executions. |
+| Liquidation zones | Conditional model scenarios and assumptions; not queued orders or calibrated probabilities. |
+
+The operator must configure `LOB_INTELLIGENCE_ROOT` to an existing local catalog
+before serving it. Unset configuration is explicitly unavailable. Opening the
+surface performs no download, collection, catalog initialization, replay action
+or Paper operation. See the
+[market-intelligence operator guide](market-intelligence-pr8/README.md) for
+local setup, admission/rights boundaries and evidence status.
+
+Choose **Time basis** and **Resolution**, then **Apply view**. **Time &
+publication** accepts exact valid-window cuts, a knowledge cutoff and an optional
+bundle digest. **Exact publication & clocks** discloses the resolved identity and
+times: valid time describes the evidence; knowledge time describes local
+availability, not what the native replay session knew. Pages retain that
+publication until an explicit selection or **Refresh current publication**.
+Plot selection links to the exact row; inspect its units, source, method,
+coverage, reason and omissions before interpreting a value. Missing, suppressed
+or unsupported evidence is not zero. Controlled engineering bundles do not
+establish market coverage or trading usefulness.
+
 
 ## Market and display controls
 

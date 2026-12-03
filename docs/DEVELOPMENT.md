@@ -64,17 +64,17 @@ resolve a different environment silently.
 
 1. Python 3.13 runtime guard.
 2. Ruff's conservative `E4`, `E7`, `E9`, and `F` rules plus `ruff format --check`
-   on `src/workstation`, `src/ui`, `crypto_lob.py`,
+   on `src/workstation`, `src/market_intelligence`, `src/ui`, `crypto_lob.py`,
    `tests/conftest.py`, `tests/test_legacy_api_client.py`, `tests/test_workstation*.py`,
-   `tests/test_recording*.py`, `tests/test_replay*.py`, and Python tools other
-   than the pre-existing `tools/connector_spike.py`. These fast checks run before
+   `tests/test_intelligence_*.py`, `tests/test_recording*.py`, `tests/test_replay*.py`,
+   and Python tools other than the pre-existing `tools/connector_spike.py`. These fast checks run before
    pytest so formatting failures do not wait for the full suite.
 3. The complete pytest suite, excluding the `network` marker. Additional script
    arguments are forwarded to pytest. CI passes `--durations=20`, so its log
    identifies the slowest setup, call and teardown phases without a second run.
-4. mypy on `src/workstation`, including bodies of untyped functions. Untyped
-   third-party dependencies may lack stubs (`ignore_missing_imports = true`);
-   project errors are not globally suppressed.
+4. mypy on `src/workstation` and the independent `src/market_intelligence`
+   sidecar, including bodies of untyped functions. Untyped third-party dependencies
+   may lack stubs (`ignore_missing_imports = true`); project errors are not globally suppressed.
 5. Node syntax checks for browser tooling, frontend lint/unit tests, and the
    TypeScript/Vite production build.
 
@@ -86,9 +86,9 @@ Equivalent native commands for the current core are:
 
 ```sh
 uv run --locked --offline --no-sync python -m pytest
-uv run --locked --offline --no-sync python -m ruff check src/workstation tests/test_workstation_core.py
-uv run --locked --offline --no-sync python -m ruff format --check src/workstation tests/test_workstation_core.py
-uv run --locked --offline --no-sync python -m mypy src/workstation
+uv run --locked --offline --no-sync python -m ruff check src/workstation src/market_intelligence tests/test_workstation_core.py tests/test_intelligence_*.py
+uv run --locked --offline --no-sync python -m ruff format --check src/workstation src/market_intelligence tests/test_workstation_core.py tests/test_intelligence_*.py
+uv run --locked --offline --no-sync python -m mypy src/workstation src/market_intelligence
 ```
 
 For `.venv-upgrade`, replace `uv run --locked --offline --no-sync python` with
@@ -195,6 +195,31 @@ gh api repos/karisheen/Limit-Orderbook/rules/branches/main
 Use the effective-rules response to verify enforcement. The local pre-push hook
 is supplementary; bypassing it does not bypass the server-side merge rules.
 
+
+## Market-intelligence sidecar
+
+`src/market_intelligence/` owns the independent local catalog and exact research
+projections. `GET /api/v1/intelligence/view` is an additive bounded read, not a
+native session command or an acquisition endpoint. The operator must explicitly
+set `LOB_INTELLIGENCE_ROOT` to an existing admitted local catalog; leaving it
+unset returns typed unavailable evidence without creating directories or
+downloading data. See the [operator guide](market-intelligence-pr8/README.md)
+and [query contract](API.md#market-intelligence-research-view).
+
+Keep catalog publication identity, local knowledge time and valid market time
+separate from native source/session/generation/cursor. The browser's request
+generation only rejects obsolete research completions; native lifecycle fencing
+does not turn archive events or independent arrivals into replay deliveries.
+The UI consumes server exact values and bounded tiles, with no browser economic
+recomputation or calls to Paper. Source acquisition and grants are explicit
+operator work, never startup, navigation or GET side effects.
+
+Sidecar regressions use the `tests/test_intelligence_*.py` family included in
+the shared Ruff and offline pytest scope; mypy includes the sidecar package.
+Run focused tests for changed behavior before the shared gates. Controlled
+fixtures exercise software contracts only: keep their provenance visible and
+do not report fixture success as real-source coverage, acquisition permission
+or a current gate result. Private catalogs and source packets stay outside git.
 
 ## Unified frontend and native session
 
