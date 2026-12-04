@@ -290,7 +290,7 @@ function SessionTerminal() {
               </div>
             </PlacedSurface>
             <div className="task-page-host native-surface" ref={setPageHost} hidden={destination !== "capture" && destination !== "system"} />
-            <NativeTools destination={destination} actionHost={inspectorHost}
+            <NativeTools destination={destination} actionHost={inspectorHost} navigate={navigate}
               handoff={visibleHandoff?.destination === destination
                 ? <FinancialHandoffArrival context={visibleHandoff} onDismiss={() => setHandoff(null)} /> : null} />
           </main>

@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
+from hashlib import sha256
 from typing import Literal
 
 from . import cohort, zones
@@ -340,6 +341,7 @@ def project_positions(records, request, check):
             record
         )
     inventory_rows, threshold_rows, threshold_tiles = [], [], []
+    market_rows = []
     notes = []
     for group_index, ((source, evidence_class), group) in enumerate(
         sorted(groups.items())
@@ -356,6 +358,7 @@ def project_positions(records, request, check):
             known_ns=cut,
             max_age_ns=MAX_AGE_NS,
             max_skew_ns=MAX_SKEW_NS,
+            controlled_market_cells=evidence_class == "controlled",
         )
         coverage = "; ".join(
             f"{k}={report[k]}"
@@ -373,6 +376,8 @@ def project_positions(records, request, check):
             + "; exclusions="
             + json.dumps(report["excluded_cells"], sort_keys=True)
         )
+        if report["market_breakdown_reason"]:
+            coverage += "; " + report["market_breakdown_reason"]
         notes.append(f"{source_label}: {coverage}")
         for quote, values in report["quotes"].items():
             inventory_rows.append(
@@ -391,21 +396,32 @@ def project_positions(records, request, check):
                         values["largest_share"],
                         str(values["concentration_eligible"]),
                         coverage,
+                        "quote summary",
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
                     ],
                     status=report["scope"],
                     source=source_label,
-                    reason="Zero denominator; ratios are undefined"
-                    if any(
-                        values[k] is None
-                        for k in (
-                            "bias",
-                            "long_share",
-                            "long_short_ratio",
-                            "concentration_hhi",
-                            "largest_share",
+                    reason=(
+                        "Quote summary; cohort, market, contract, DEX and base dimensions are not applicable"
+                        + (
+                            "; Zero denominator; ratios are undefined"
+                            if any(
+                                values[k] is None
+                                for k in (
+                                    "bias",
+                                    "long_share",
+                                    "long_short_ratio",
+                                    "concentration_hhi",
+                                    "largest_share",
+                                )
+                            )
+                            else ""
                         )
-                    )
-                    else None,
+                    ),
                     valid_ns=request.valid_ns,
                     known_ns=request.known_ns,
                 )
@@ -414,11 +430,54 @@ def project_positions(records, request, check):
             inventory_rows.append(
                 row(
                     f"cohort:{group_index}:coverage",
-                    [None] * 11 + [coverage],
+                    [None] * 11 + [coverage, "coverage"] + [None] * 5,
                     status="unavailable",
                     source=source_label,
-                    reason=report["suppressed"]
-                    or "No eligible marked nonzero inventory; confirmed empty is distinct from missing",
+                    reason=(
+                        "Coverage summary; quote, inventory metrics and market dimensions are not applicable; "
+                        + (
+                            report["suppressed"]
+                            or "No eligible marked nonzero inventory; confirmed empty is distinct from missing"
+                        )
+                    ),
+                    valid_ns=request.valid_ns,
+                    known_ns=request.known_ns,
+                )
+            )
+        for cell in report["market_cells"]:
+            market_key = sha256(
+                json.dumps(
+                    [source, evidence_class, cell["key"]], separators=(",", ":")
+                ).encode()
+            ).hexdigest()
+            market_rows.append(
+                row(
+                    f"cohort:market:{market_key}",
+                    [
+                        cell["unit"],
+                        cell["long"],
+                        cell["short"],
+                        cell["gross"],
+                        cell["net"],
+                        cell["bias"],
+                        cell["long_share"],
+                        cell["long_short_ratio"],
+                        cell["concentration_hhi"],
+                        cell["largest_share"],
+                        str(cell["concentration_eligible"]),
+                        coverage,
+                        "market cell",
+                        cell["cohort"],
+                        cell["market"],
+                        cell["contract"],
+                        '(default DEX: "")' if cell["dex"] == "" else cell["dex"],
+                        cell["base"],
+                    ],
+                    status=report["scope"],
+                    source=source_label,
+                    reason="Zero denominator; ratios are undefined"
+                    if cell["long_short_ratio"] is None
+                    else None,
                     valid_ns=request.valid_ns,
                     known_ns=request.known_ns,
                 )
@@ -575,6 +634,8 @@ def project_positions(records, request, check):
             )
         )
     label_risk_rows(threshold_rows)
+    # Preserve every legacy quote-summary index before appending the new cells.
+    inventory_rows.extend(market_rows)
     cohort_lane = lane(
         "cohort",
         "Protocol cohort inventory",
@@ -585,7 +646,8 @@ def project_positions(records, request, check):
         unit="native quote; no FX",
         formula="gross=long+short; net=long-short; bias=net/gross; HHI=sum(gross shares squared)",
         coverage="Authorized observed subset, never market coverage",
-        note=shared_note,
+        note=shared_note
+        + " Market cells classify complete eligible inventory as Long-only, Short-only or Mixed across all contracts/quotes, not people. Only controlled evidence permits this breakdown. Quote summaries and market cells are alternative views, not additive. Cells are withheld on excessive snapshot skew or partition budget; exact metrics never come from geometry.",
         columns=[
             "Quote",
             "Long",
@@ -599,6 +661,12 @@ def project_positions(records, request, check):
             "Largest share",
             "Eligible accounts",
             "Coverage and attrition",
+            "Row kind",
+            "Cohort",
+            "Market",
+            "Contract",
+            "DEX",
+            "Base",
         ],
         rows=inventory_rows,
         offset=request.offset,

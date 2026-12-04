@@ -269,7 +269,6 @@ export class IntelligenceReadClient {
   private publication: Pick<IntelligenceView, 'published_ns' | 'evidence'> | null = null;
   private selection = '';
   private pin: Pick<IntelligenceQuery, 'bundle' | 'known_ns' | 'valid_ns' | 'start_ns'> | null = null;
-  private cached: { key: string; view: IntelligenceView } | null = null;
 
   constructor(private transport: IntelligenceTransport = fetchIntelligence) {}
   getSnapshot = (): IntelligenceSnapshot => this.state;
@@ -298,15 +297,13 @@ export class IntelligenceReadClient {
     }
     const selection = JSON.stringify([query.bundle, query.known_ns, query.valid_ns, query.start_ns, query.reset]);
     if (selection !== this.selection) {
-      this.pin = null; this.publication = null; this.cached = null; this.selection = selection;
+      this.pin = null; this.publication = null; this.selection = selection;
     }
     const key = JSON.stringify([fence, query]);
     if (!active || !fence) { this.disconnect(); return; }
     if (key === this.key) return;
     this.disconnect();
     this.key = key;
-    if (this.cached?.key === key) { this.publish({ view: this.cached.view, error: null, loading: false }); return; }
-    this.cached = null;
     const epoch = this.epoch;
     const controller = new AbortController();
     this.controller = controller;
@@ -331,7 +328,6 @@ export class IntelligenceReadClient {
         this.publication = { published_ns: view.published_ns, evidence: view.evidence };
         this.pin = { bundle: view.bundle!, known_ns: view.known_ns!, valid_ns: view.valid_ns!, start_ns: view.start_ns! };
       }
-      this.cached = { key, view };
       this.publish({ view, error: null, loading: false });
     } catch (error) {
       if (controller.signal.aborted || epoch !== this.epoch || this.key !== key) return;

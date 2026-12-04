@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file:; style-src 'unsafe-inline' file:; script-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>PR9 → PR9.1 · Private production comparison</title>
+  <!-- PACKET_STYLE_START -->
+  <link rel="stylesheet" href="walkthrough.css">
+  <!-- PACKET_STYLE_END -->
+</head>
+<body>
+  <header class="masthead">
+    <a class="wordmark" href="#comparison">RESEARCH / DESK</a>
+    <p>PR9 <span aria-hidden="true">→</span> PR9.1 <span class="classification">PRIVATE · LOCAL ONLY</span></p>
+  </header>
+  <main id="comparison">
+    <section class="intro" aria-labelledby="title">
+      <p class="eyebrow">Production stop frames / controlled synthetic evidence</p>
+      <h1 id="title">One desk. The same evidence.</h1>
+      <p class="lede">Compare the analytical task, not a reconstructed market. Original production pixels, exact inspection grain, and a declared comparison boundary.</p>
+    </section>
+    <p id="status" role="status">No private comparison is loaded. This template contains no screenshots, identities or review results.</p>
+    <section id="operator" class="operator" aria-labelledby="operator-title">
+      <h2 id="operator-title">Open the owner-local preview</h2>
+      <p>After an explicitly authorized local-only collection, build an owner-only preview from the collector's successful private comparison receipt. Use absolute paths outside every worktree. Missing or unmatched scenes are refused; original images remain unadmitted private evidence for owner review.</p>
+      <pre><code>python tools/pr91_review_packet.py --comparison /ABSOLUTE/PRIVATE/comparison.json \
+  --output /ABSOLUTE/PRIVATE/owner-local --private-review</code></pre>
+      <p>Open the generated <code>owner-local/index.html</code> directly. No server, JSON fetch, network access, analytics or browser storage is used. Unadmitted private originals stay in their original locations; moving or deleting them invalidates this preview. Declaring private-review scope is not owner signoff, visual approval, media selection or image/packet/publication admission. Any requested outgoing artifact requires separate PR8 owner selection and per-image review/OCR; nothing is copied into the checkout.</p>
+    </section>
+    <section id="viewer" hidden aria-label="Matched production walkthrough">
+      <nav class="chapters" aria-label="Comparison chapters" id="chapters"></nav>
+      <div class="scene-heading">
+        <div><p id="step" class="eyebrow"></p><h2 id="scene-title"></h2></div>
+        <div class="controls">
+          <button type="button" id="previous" aria-label="Previous chapter">← Previous</button>
+          <button type="button" id="next" aria-label="Next chapter">Next →</button>
+          <button type="button" id="zoom" aria-pressed="false">Native pixels · 1:1</button>
+        </div>
+      </div>
+      <p id="task" class="task"></p>
+      <div id="frames" class="frames">
+        <figure><figcaption><strong>PR9</strong><span>Baseline / production</span></figcaption><div class="image-window" tabindex="0" aria-label="PR9 screenshot; scroll at native-pixel zoom"><img id="before" alt="" decoding="async"></div><p class="image-meta" id="before-meta"></p></figure>
+        <figure><figcaption><strong>PR9.1</strong><span>Refinement / production</span></figcaption><div class="image-window" tabindex="0" aria-label="PR9.1 screenshot; scroll at native-pixel zoom"><img id="after" alt="" decoding="async"></div><p class="image-meta" id="after-meta"></p></figure>
+      </div>
+      <div id="attachments" aria-label="Additional matched stop frames"></div>
+      <p class="zoom-note">Fit preserves the complete frame and its aspect ratio. Native pixels maps one captured image pixel to one CSS pixel; scroll each frame to inspect. Hashes were checked at packet generation, not continuously in this viewer. Regenerate after any input change. Screenshots are not live controls.</p>
+      <div class="reading">
+        <section><h3>Read the task</h3><p id="reading"></p></section>
+        <section><h3>Comparison boundary</h3><p id="limitation"></p></section>
+      </div>
+      <details class="receipt"><summary>Exact grain & comparison receipt</summary><p>These are collector declarations bound to the input files, not OCR, numerical reconciliation or independent review approval. Separate build identities must differ; comparable state must match.</p><pre id="receipt"></pre></details>
+    </section>
+    <details id="supplement" class="receipt" hidden>
+      <summary>PR9.1 only / full-density risk appendix — NOT A MATCHED COMPARISON</summary>
+      <p id="supplement-note">Unpaired production stop frame. Its time window and page limit 240 differ from the matched 60-row scene; do not attribute population or density differences to design. This frame is excluded from every comparison chapter.</p>
+      <button id="supplement-zoom" type="button" aria-pressed="false">Native pixels · 1:1</button>
+      <figure id="supplement-frame" hidden><figcaption><strong>PR9.1 ONLY</strong><span>Unpaired / page limit 240</span></figcaption><div class="image-window" tabindex="0" aria-label="Unpaired PR9.1 density screenshot"><img id="supplement-image" alt="PR9.1 production risk plan at page limit 240; controlled synthetic evidence, not a matched PR9 comparison." decoding="async"></div></figure>
+      <pre id="supplement-receipt"></pre>
+    </details>
+    <footer>Owner-only PREVIEW · UNADMITTED PRIVATE ORIGINALS · TEST ONLY · CONTROLLED · SYNTHETIC<br>No owner media signoff, visual approval, image/packet admission or release approval.</footer>
+  </main>
+  <script id="packet-data" type="application/json">null</script>
+  <script>
+    'use strict';
+    (() => {
+      const packet = JSON.parse(document.getElementById('packet-data').textContent);
+      if (!packet) return;
+      const byId = id => document.getElementById(id);
+      const chapters = byId('chapters');
+      const scenes = packet.scenes;
+      if (packet.schema !== 'pr91.review-packet.v1' || !Array.isArray(scenes) || scenes.length !== 6) {
+        byId('status').textContent = 'Comparison unavailable: invalid packet. Regenerate from a successful collector receipt.';
+        return;
+      }
+      let current = 0;
+      let generation = 0;
+      let nativePixels = false;
+      const buttons = scenes.map((scene, index) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = `${String(index + 1).padStart(2, '0')} / ${scene.label}`;
+        button.addEventListener('click', () => show(index));
+        button.addEventListener('keydown', event => {
+          let target;
+          if (event.key === 'ArrowRight') target = (index + 1) % scenes.length;
+          if (event.key === 'ArrowLeft') target = (index + scenes.length - 1) % scenes.length;
+          if (event.key === 'Home') target = 0;
+          if (event.key === 'End') target = scenes.length - 1;
+          if (target === undefined) return;
+          event.preventDefault();
+          show(target);
+          buttons[target].focus();
+        });
+        chapters.append(button);
+        return button;
+      });
+      function show(index) {
+        current = index;
+        const token = ++generation;
+        const scene = scenes[index];
+        byId('frames').hidden = true;
+        const attachments = byId('attachments');
+        attachments.replaceChildren();
+        const pairs = [{ data: scene, element: byId('frames'), prefix: '' }];
+        for (const [attachmentIndex, attachment] of (scene.attachments || []).entries()) {
+          const section = document.createElement('section');
+          const heading = document.createElement('h3');
+          heading.textContent = attachment.title;
+          const description = document.createElement('p');
+          description.className = 'zoom-note';
+          description.textContent = attachment.description;
+          const frames = document.createElement('div');
+          frames.className = 'frames';
+          frames.classList.toggle('native-pixels', nativePixels);
+          frames.hidden = true;
+          const prefix = `attachment-${attachmentIndex}-`;
+          for (const side of ['before', 'after']) {
+            const figure = document.createElement('figure');
+            const caption = document.createElement('figcaption');
+            const version = document.createElement('strong');
+            version.textContent = side === 'before' ? 'PR9' : 'PR9.1';
+            const label = document.createElement('span');
+            label.textContent = attachment.title;
+            caption.append(version, label);
+            const window = document.createElement('div');
+            window.className = 'image-window';
+            window.tabIndex = 0;
+            window.setAttribute('aria-label', `${version.textContent} ${attachment.title}; scroll at native-pixel zoom`);
+            const image = document.createElement('img');
+            image.id = `${prefix}${side}`;
+            window.append(image);
+            const meta = document.createElement('p');
+            meta.className = 'image-meta';
+            meta.id = `${prefix}${side}-meta`;
+            figure.append(caption, window, meta);
+            frames.append(figure);
+          }
+          section.append(heading, description, frames);
+          attachments.append(section);
+          pairs.push({ data: attachment, element: frames, prefix });
+        }
+        byId('status').textContent = 'Loading original private stop-frame pairs…';
+        byId('scene-title').textContent = scene.title;
+        byId('step').textContent = `Chapter ${index + 1} / ${scenes.length} · collector-matched state`;
+        for (const key of ['task', 'reading', 'limitation']) byId(key).textContent = scene[key];
+        byId('receipt').textContent = JSON.stringify({
+          comparison_receipt_sha256: packet.comparison_receipt_sha256,
+          collector_status: packet.collector_status,
+          scene: scene.id,
+          exact_comparable_state: scene.comparable,
+          baseline: scene.before,
+          refinement: scene.after,
+          additional_matched_frames: scene.attachments || [],
+        }, null, 2);
+        buttons.forEach((button, buttonIndex) => {
+          button.setAttribute('aria-current', buttonIndex === index ? 'step' : 'false');
+          button.tabIndex = buttonIndex === index ? 0 : -1;
+        });
+        byId('previous').disabled = index === 0;
+        byId('next').disabled = index === scenes.length - 1;
+        let loaded = 0;
+        let failed = false;
+        const fail = () => {
+          if (token !== generation) return;
+          failed = true;
+          pairs.forEach(pair => { pair.element.hidden = true; });
+          byId('status').textContent = 'Comparison unavailable: an original image is missing, unreadable or has changed dimensions. No matched panel is shown. Regenerate and revalidate the packet.';
+        };
+        for (const pair of pairs) {
+          for (const side of ['before', 'after']) {
+            const frame = pair.data[side];
+            const id = `${pair.prefix}${side}`;
+            const image = new Image();
+            image.alt = `${side === 'before' ? 'PR9 baseline' : 'PR9.1 refinement'} production screenshot: ${pair.data.title}. Unadmitted private original; controlled synthetic evidence.`;
+            image.decoding = 'async';
+            image.id = id;
+            image.style.setProperty('--pixel-width', `${frame.width}px`);
+            image.onload = () => {
+              if (token !== generation || failed) return;
+              if (image.naturalWidth !== frame.width || image.naturalHeight !== frame.height) { fail(); return; }
+              loaded += 1;
+              if (loaded === pairs.length * 2) {
+                pairs.forEach(item => { item.element.hidden = false; });
+                byId('status').textContent = `${loaded} private originals loaded · collector-matched state · controlled synthetic · UNADMITTED owner-review preview`;
+              }
+            };
+            image.onerror = fail;
+            byId(id).replaceWith(image);
+            byId(`${id}-meta`).textContent = `${frame.width} × ${frame.height} image px · viewport ${frame.viewport.width} × ${frame.viewport.height} CSS px · DPR ${frame.viewport.device_scale_factor}`;
+            image.src = frame.url;
+          }
+        }
+      }
+      byId('previous').addEventListener('click', () => show(Math.max(0, current - 1)));
+      byId('next').addEventListener('click', () => show(Math.min(scenes.length - 1, current + 1)));
+      byId('zoom').addEventListener('click', () => {
+        nativePixels = !nativePixels;
+        byId('viewer').querySelectorAll('.frames').forEach(frames => frames.classList.toggle('native-pixels', nativePixels));
+        byId('zoom').setAttribute('aria-pressed', String(nativePixels));
+        byId('zoom').textContent = nativePixels ? 'Fit complete frame' : 'Native pixels · 1:1';
+      });
+      if (packet.supplemental) {
+        const supplement = packet.supplemental;
+        const image = byId('supplement-image');
+        const frame = supplement.frame;
+        byId('supplement').hidden = false;
+        byId('supplement-receipt').textContent = JSON.stringify(supplement, null, 2);
+        image.style.setProperty('--pixel-width', `${frame.width}px`);
+        image.onload = () => {
+          if (image.naturalWidth === frame.width && image.naturalHeight === frame.height) {
+            byId('supplement-frame').hidden = false;
+          } else image.onerror();
+        };
+        image.onerror = () => {
+          byId('supplement-frame').hidden = true;
+          byId('supplement-note').textContent = 'Unpaired density image unavailable or changed. Regenerate the private packet; no substitute image is shown.';
+        };
+        byId('supplement').addEventListener('toggle', () => {
+          if (byId('supplement').open && !image.hasAttribute('src')) image.src = frame.url;
+        });
+        byId('supplement-zoom').addEventListener('click', () => {
+          const active = byId('supplement').classList.toggle('native-pixels');
+          byId('supplement-zoom').setAttribute('aria-pressed', String(active));
+          byId('supplement-zoom').textContent = active ? 'Fit complete frame' : 'Native pixels · 1:1';
+        });
+      }
+      byId('operator').hidden = true;
+      byId('viewer').hidden = false;
+      show(0);
+    })();
+  </script>
+</body>
+</html>

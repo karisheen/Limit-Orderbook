@@ -8,6 +8,7 @@ import { JournalPanel, PaperPanel } from '../PaperPanels';
 import { AnalyticsPanel, CostsPanel, ResizeHandle } from './NativeWidgets';
 import { useNativeTerminal } from './NativeContext';
 import { IntelligenceWorkbench } from '../IntelligenceWorkbench';
+import type { IntelligenceHandoff } from '../IntelligenceWorkbench';
 import '../navigation/workflow.css';
 
 const workflowTabs = [
@@ -21,7 +22,12 @@ const simulationTabs = [workflowTabs[4], workflowTabs[0], workflowTabs[5]] as co
 const researchTabs = [workflowTabs[6], workflowTabs[7], workflowTabs[1], workflowTabs[2], workflowTabs[3]] as const;
 const standardTabs = workflowTabs.slice(0, 7);
 
-export function NativeTools({ destination, actionHost, handoff }: { destination: Destination; actionHost: HTMLElement | null; handoff?: ReactNode }) {
+export function NativeTools({ destination, actionHost, handoff, navigate }: {
+  destination: Destination;
+  actionHost: HTMLElement | null;
+  handoff?: ReactNode;
+  navigate?: (destination: 'research' | 'microstructure') => void;
+}) {
   const { terminal, preferences: p, updatePreferences: update, financialInstruments, usable, fence, selectInstrument: selectContextInstrument } = useNativeTerminal();
   const { frame } = terminal;
   const [selectedTabs, setSelectedTabs] = useState<Record<WorkflowDestination, WorkflowTab>>({
@@ -29,7 +35,9 @@ export function NativeTools({ destination, actionHost, handoff }: { destination:
   });
   const [microOpen, setMicroOpen] = useState<boolean | null>(null);
   const [microRecommendedOpen, setMicroRecommendedOpen] = useState<boolean | null>(null);
-  const [intelligenceEntry, setIntelligenceEntry] = useState<{ lane: 'flow' | 'zones'; revision: number }>({ lane: 'flow', revision: 0 });
+  const [intelligenceEntry, setIntelligenceEntry] = useState<{
+    lane: IntelligenceHandoff['lane']; revision: number; arrival?: IntelligenceHandoff;
+  }>({ lane: 'flow', revision: 0 });
   const inspectorButton = useRef<HTMLButtonElement>(null);
   const tabButtons = useRef<Partial<Record<WorkflowTab, HTMLButtonElement | null>>>({});
   const intelligencePanel = useRef<HTMLDivElement>(null);
@@ -60,6 +68,15 @@ export function NativeTools({ destination, actionHost, handoff }: { destination:
     setSelectedTabs(current => ({ ...current, microstructure: 'intelligence' }));
     setMicroOpen(true);
   };
+  const transferIntelligence = (context: IntelligenceHandoff) => {
+    if (!navigate) return;
+    const next = destination === 'research' ? 'microstructure' : 'research';
+    focusIntelligence.current = true;
+    setIntelligenceEntry(current => ({ lane: context.lane, revision: current.revision + 1, arrival: context }));
+    setSelectedTabs(current => ({ ...current, [next]: 'intelligence' }));
+    if (next === 'microstructure') setMicroOpen(true);
+    navigate(next);
+  };
   const collapse = () => {
     setDrawerOpen(false);
     inspectorButton.current?.focus();
@@ -67,10 +84,13 @@ export function NativeTools({ destination, actionHost, handoff }: { destination:
   useLayoutEffect(() => {
     if (!focusIntelligence.current) return;
     focusIntelligence.current = false;
-    if (destination === 'microstructure' && visible && bottomTab === 'intelligence') {
+    if ((destination === 'microstructure' || destination === 'research') && visible && bottomTab === 'intelligence') {
       intelligencePanel.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+      // The mounted read owner has copied only the arrival intent. Ordinary
+      // navigation must not resurrect a consumed handoff or retain a payload.
+      if (intelligenceEntry.arrival) setIntelligenceEntry(current => ({ lane: current.lane, revision: current.revision }));
     }
-  }, [intelligenceEntry.revision, destination, visible, bottomTab]);
+  }, [intelligenceEntry.revision, intelligenceEntry.arrival, destination, visible, bottomTab]);
   return <>
     {actionHost && analytical && createPortal(
       <>
@@ -133,7 +153,10 @@ export function NativeTools({ destination, actionHost, handoff }: { destination:
           {visible && bottomTab === 'intelligence' && <div ref={intelligencePanel} id="workflow-panel-intelligence" role="tabpanel"
             aria-labelledby="workflow-tab-intelligence" tabIndex={0}>
             <IntelligenceWorkbench key={`${destination}:${fence}:${intelligenceEntry.revision}`} active
-              initialLane={destination === 'microstructure' ? intelligenceEntry.lane : 'datasets'} />
+              initialLane={destination === 'microstructure' ? intelligenceEntry.lane : 'datasets'}
+              initialArrival={intelligenceEntry.arrival}
+              onHandoff={navigate && (destination === 'research' || destination === 'microstructure') ? transferIntelligence : undefined}
+              handoffLabel={destination === 'research' ? 'Inspect alongside native charts' : 'Open in Research'} />
           </div>}
         </div>
       </section>

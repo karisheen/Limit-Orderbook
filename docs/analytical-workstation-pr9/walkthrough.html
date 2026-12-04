@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' blob:; media-src blob:; connect-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <meta name="color-scheme" content="light dark">
+  <title>Exact before expressive — PR9 field guide</title>
+  <link rel="stylesheet" href="tour.css">
+</head>
+<body>
+  <a class="skip" href="#journey">Skip to the field guide</a>
+  <header class="masthead">
+    <a class="wordmark" href="#cohort">FIELDNOTES <span>/ Analytical workstation / PR9</span></a>
+    <label class="theme-control">Paper <select id="theme"><option value="auto">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+  </header>
+  <section class="cover" aria-labelledby="cover-title">
+    <div><p class="eyebrow">A production journey · an offline companion</p>
+      <h1 id="cover-title">Exact before<br><em>expressive.</em></h1>
+      <p class="deck">Keep the row. Change the view.<br>Keep the clocks. Question the comparison.</p>
+    </div>
+    <aside class="cover-note" aria-label="Guide boundaries">
+      <span class="folio">Six studies / one discipline</span>
+      <p>This is a field guide, <strong>not a workstation</strong>. Its controls navigate explanations and inspect optional private film and images. They do not query evidence, rotate a production scene, seek replay or change a native session.</p>
+      <p class="admission-note">No public figures are registered. No review results or economic values are asserted.</p>
+      <p>Read first; operate the real application separately. Missing evidence stays missing.</p>
+    </aside>
+  </section>
+  <section id="private-film" class="private-film" aria-labelledby="film-title" hidden>
+    <div class="film-introduction">
+      <p class="eyebrow">Optional · your actual production recording</p>
+      <h2 id="film-title">Private session film.</h2>
+      <p>Bring an authorized local WebM and its private chapter charter. Nothing is embedded or downloaded. <strong>Privately supplied, unverified; no release admission.</strong></p>
+      <p id="film-help">Chapter seconds are approximate positions in this film, <strong>never evidence clocks or native replay seeks</strong>. A jump pauses the film and opens that study’s written guide. Reading another study never seeks or starts the film; playback never switches studies automatically.</p>
+      <details><summary>Local files, bounds & accessibility</summary>
+        <p>Select a WebM of at most 512 MiB with a finite duration of at most four hours. Then select a JSON charter of at most 4 KiB. It must contain exactly <code>schema: "pr9-private-walk.v1"</code> and <code>chapters</code>, whose keys are <code>cohort</code>, <code>knowledge</code>, <code>liquidations</code>, <code>resting</code>, <code>flow</code> and <code>handoff</code>. Every value must be a finite, nonnegative number of seconds no greater than the loaded film’s duration. Missing or invalid chapters disable playback and chapter jumps.</p>
+        <p>Use actual approximate positions from the chosen film; this guide invents none. File names and paths are unnecessary. Both files are read locally through temporary object URLs; JSON is decoded only in memory. No network, upload, durable storage or telemetry. Clearing, replacing or leaving revokes URLs and drops the charter.</p>
+        <p>Tab to the native video controls for playback, volume and seeking. Playback starts only on your action. The written six-study guide remains available without film or audio; it is not a transcript or verification of your private recording. Use a locally captioned recording when captions are needed. Other viewers of your screen can see private footage.</p>
+      </details>
+    </div>
+    <div class="film-desk">
+      <div class="film-files">
+        <label>Choose private WebM<input id="film-file" type="file" accept="video/webm,.webm" aria-describedby="film-help"></label>
+        <label>Choose private chapter charter JSON<input id="film-charter" type="file" accept="application/json,.json" aria-describedby="film-status" disabled></label>
+      </div>
+      <div class="film-screen">
+        <p id="film-empty">No private film and valid charter loaded. The written journey is ready below.</p>
+        <video id="session-film" controls preload="metadata" playsinline disablepictureinpicture disableremoteplayback controlslist="nodownload noremoteplayback" aria-label="Privately supplied, unverified production session film" aria-describedby="film-help film-status" hidden></video>
+      </div>
+      <div class="film-actions">
+        <label>Film chapter<select id="film-chapter"><option value="cohort">01 · One exact row</option><option value="knowledge">02 · Two knowledge cuts</option><option value="liquidations">03 · Three kinds of evidence</option><option value="resting">04 · A native observation</option><option value="flow">05 · A matched interval</option><option value="handoff">06 · A return, not a reset</option></select></label>
+        <button id="film-jump" type="button" disabled>Jump to chapter (paused)</button>
+        <button id="film-clear" type="button" disabled>Clear private film & charter</button>
+      </div>
+      <p id="film-status" role="status" aria-live="polite" aria-atomic="true">Choose a private WebM, then its chapter charter. No film is admitted for release.</p>
+    </div>
+  </section>
+  <div class="guide-layout">
+    <nav class="chapters" aria-label="Field guide chapters">
+      <p class="eyebrow">The route</p>
+      <ol>
+        <li><a href="#cohort"><span>01</span><span>One exact row<small>Cohort & contract</small></span></a></li>
+        <li><a href="#knowledge"><span>02</span><span>Two knowledge cuts<small>Same valid interval</small></span></a></li>
+        <li><a href="#liquidations"><span>03</span><span>Three kinds of evidence<small>Reports ≠ thresholds ≠ scenarios</small></span></a></li>
+        <li><a href="#resting"><span>04</span><span>A native observation<small>Resting depth & replay</small></span></a></li>
+        <li><a href="#flow"><span>05</span><span>A matched interval<small>Flow without false alignment</small></span></a></li>
+        <li><a href="#handoff"><span>06</span><span>A return, not a reset<small>Research → Microstructure → Research</small></span></a></li>
+      </ol>
+      <p class="nav-help">Tab to any chapter; Enter opens it. Within the chapter links, use ↑ / ↓, Home / End to move focus.</p>
+      <a class="registry-link" href="#private-film">Private session film</a><br>
+      <a class="registry-link" href="#admission">Image admission & privacy</a>
+    </nav>
+    <main id="journey" tabindex="-1">
+      <noscript><p class="notice">All chapter text is available below. Enable JavaScript for optional private film and chapter charter loading, chapter focus, local PNG inspection, comparison and zoom. No evidence is loaded automatically.</p></noscript>
+      <section class="chapter" id="cohort" aria-labelledby="cohort-title" data-title="One exact row" data-a="Plan / selected row" data-b="Perspective / same row">
+        <p class="eyebrow">Study 01 · Research / Market intelligence / Cohort positioning</p>
+        <h2 id="cohort-title" tabindex="-1">One row, however<br>you look at it.</h2>
+        <p class="lede">The scene helps you find evidence. The exact row tells you what it is.</p>
+        <ol class="steps">
+          <li><strong>Start with authorization and support.</strong> Open <b>Datasets & coverage</b>, then <b>Cohort positioning</b>. Read source, evidence class, units, coverage and attrition. Controlled evidence remains synthetic; unavailable support is not zero.</li>
+          <li><strong>Select the market cell, not a look-alike symbol.</strong> In <b>Exact evidence</b>, inspect a row whose <b>Row kind</b> is <b>market cell</b>. Read Cohort, Market, Contract, DEX, Base, Quote and source together. Market is the native coin; the source’s default/native DEX display does not mean all DEXes. Legacy quote-summary rows are aggregate inventory, not interchangeable market cells.</li>
+          <li><strong>Keep that selection through the camera change.</strong> Read <b>Selected exact evidence</b>. Switch <b>Plan view</b> to <b>Perspective view</b>: a fitted oblique 3D view using parallel projection, without distance foreshortening. Use Orbit, Pan, direction and zoom controls, then <b>Reset camera</b>. Short ticks refer to the full axis calibration key. Return to Plan view and compare the exact row key and economic strings, not apparent area or color.</li>
+        </ol>
+        <div class="comparison-contract" aria-label="Cohort comparison contract">
+          <article data-side="a"><h3>Plan / selected row</h3><p>Anchor the exact key and its full contract/source identity. Read Long, Short, Gross, Net, Bias, Eligible accounts, Coverage and attrition from the existing exact columns.</p></article>
+          <article data-side="b"><h3>Perspective / same row</h3><p>Only presentation changes. The fixed normalized signed domain and linear height support comparison; independent axis scales are not interchangeable screen lengths. Selection and native economic strings must still describe the same row.</p></article>
+        </div>
+        <details class="limits" open><summary>What this scene cannot establish</summary><p><b>Long-only</b>, <b>Short-only</b> and <b>Mixed</b> classify all eligible inventory signs at the snapshot, not people. A protocol subset is not market open interest. Aggregate authorization does not authorize actual-source subpartitions: if a breakdown is withheld, retain the quote inventory and read its reason. Do not infer missing cells or combine incompatible quote units.</p></details>
+      </section>
+      <section class="chapter" id="knowledge" aria-labelledby="knowledge-title" data-title="Two knowledge cuts" data-a="Original snapshot" data-b="Before this publication">
+        <p class="eyebrow">Study 02 · Research / Time & publication</p>
+        <h2 id="knowledge-title" tabindex="-1">Change what was known.<br>Not when it happened.</h2>
+        <p class="lede">A valid interval and a knowledge cutoff answer different questions.</p>
+        <ol class="steps">
+          <li><strong>Resolve the original read.</strong> Choose <b>Time basis</b> and <b>Resolution</b>. In <b>Time & publication</b>, use exact UTC-nanosecond strings for Valid start, Valid end and Known cutoff, then <b>Apply view</b>. Read back <b>Exact publication & clocks</b>; keep identifiers private.</li>
+          <li><strong>Take the known-before branch.</strong> Use <b>Remember snapshot</b> if useful, then <b>Before this publication</b>. This requests the first local publication time minus one nanosecond, inclusively, with the original valid interval, basis and resolution. The bundle pin is cleared to resolve earlier authorized knowledge.</li>
+          <li><strong>Compare the same grain, then return.</strong> For a cohort cell, match Cohort, Market, Contract, DEX, Base, Quote and source in the fresh earlier read. Its key, clocks and values may change. If that grain is absent, read the absence—not a first row or quote summary. Use <b>Return to original snapshot</b> or <b>Restore remembered snapshot</b> and check the corresponding grain again. One remembered cut lasts while the panel is open; <b>Refresh current publication</b> instead clears time and bundle cuts.</li>
+        </ol>
+        <div class="comparison-contract" aria-label="Knowledge comparison contract">
+          <article data-side="a"><h3>Original snapshot</h3><p>Record privately the resolved publication, inclusive valid start, exclusive valid end, inclusive knowledge cutoff, basis, resolution and exact selected row. Do not copy those identifiers into this guide.</p></article>
+          <article data-side="b"><h3>Before this publication</h3><p>Hold the valid interval, basis, resolution and cohort grain fixed. Knowledge and the resolved publication may differ. Grain continuity is not unchanged inventory; a missing prior grain is unavailable, not zero or evidence of no activity.</p></article>
+        </div>
+        <details class="limits" open><summary>What this comparison cannot establish</summary><p>First local publication is not historical exchange receipt. Moving valid time cannot backdate knowledge. On visibility resume, intelligence rereads under current rights; remembered or pinned context cannot bypass revocation, expiration or removal. Neither cut is the native replay cursor.</p></details>
+      </section>
+      <section class="chapter" id="liquidations" aria-labelledby="liquidations-title" data-title="Three kinds of evidence" data-a="Reports & thresholds" data-b="One conditional scenario">
+        <p class="eyebrow">Study 03 · Forced liquidations / Reported thresholds / Liquidation zones</p>
+        <h2 id="liquidations-title" tabindex="-1">Three claims.<br>Never one total.</h2>
+        <p class="lede">Similar price locations do not make evidence interchangeable.</p>
+        <ol class="steps">
+          <li><strong>Inspect a forced report.</strong> In <b>Forced liquidations</b>, select a row and read its native report type, source, units, valid/known times and limitations. Reported orders and fills are not automatically market-wide executed liquidation volume.</li>
+          <li><strong>Inspect a reported threshold separately.</strong> In <b>Reported thresholds</b>, use the exact row and support disclosure. A source-reported threshold is not a completed liquidation, a live guarantee or a full account inventory.</li>
+          <li><strong>Isolate one scenario family.</strong> In <b>Liquidation zones</b>, use <b>Separate view</b> to choose the visible side/scenario. A stable family can span several sample times. Select an exact time cut and require its mark, row and inspector to agree; read that cut’s assumptions before comparing it with another time or structural alternative.</li>
+        </ol>
+        <div class="comparison-contract" aria-label="Liquidation evidence comparison contract">
+          <article data-side="a"><h3>Reports & thresholds</h3><p>Read each lane under its own evidence class. Retain source-native order/fill distinctions, reported levels, coverage and quote units. One is not a conversion of the other.</p></article>
+          <article data-side="b"><h3>One conditional scenario</h3><p>Keep one side and one scenario family visible. Its times share structural identity, not necessarily identical assumptions: the selected cut supplies the exact assumption text and values. Distinct alternatives remain separate and nonadditive.</p></article>
+        </div>
+        <details class="limits" open><summary>What these scenes cannot establish</summary><p>Neither a tall zone nor a cluster predicts liquidation timing or probability. A scenario is not an observed execution. Unknown support stays unknown; zero-width or zero-duration evidence stays an instant, not a mass-bearing rectangle. Do not add reports, thresholds and model outputs into a total.</p></details>
+      </section>
+      <section class="chapter" id="resting" aria-labelledby="resting-title" data-title="A native observation" data-a="Verified replay / current admission" data-b="Historical resting sample">
+        <p class="eyebrow">Study 04 · Microstructure / Liquidity landscape / Exact measurement</p>
+        <h2 id="resting-title" tabindex="-1">Sample the observation.<br>Leave the owner alone.</h2>
+        <p class="lede">Use an already verified PR3 replay and its admitted native cut—not a convenient-looking replacement.</p>
+        <ol class="steps">
+          <li><strong>Establish the owner outside this guide.</strong> In the actual application, read the selected native source, generation, instrument/cohort, units, clock scope and admitted replay prefix. Use the evidence owner’s verified PR3 replay cut. A requested seek is not proof of admission; this guide neither starts nor seeks replay.</li>
+          <li><strong>Open the native landscape.</strong> Choose <b>Microstructure</b> → <b>Liquidity landscape</b>. Preserve the existing source and session. Each resting-depth sheet marks a true observed sample boundary with zero time width; bucket end is sampling metadata, not persistence. Select an exact cell and read its boundary, quantity and quality. Read recording gaps/resets separately from spacing between sheets.</li>
+          <li><strong>Carry that cell into the chart.</strong> Read the exact price bin as <b>[lower edge, lower edge + step)</b>, then use <b>Inspect selected cell in chart</b>. In the native <b>Resting</b> chart, open <b>Exact measurement</b> and compare the observed boundary and price lower edge. <b>Exact visible price row</b> and <b>Exact sampled time</b> support keyboard inspection. Keep the historical sample reference separate from <b>Current session admission</b>; inspection must not seek replay, change the current touch or replace the owner.</li>
+        </ol>
+        <div class="comparison-contract" aria-label="Native resting comparison contract">
+          <article data-side="a"><h3>Verified replay / current admission</h3><p>Preserve source, generation, primary/cohort, base/quote units, replay prefix and clock scope. Read the actual admitted delivery/event. Keep pause and native ownership unchanged while inspecting.</p></article>
+          <article data-side="b"><h3>Historical resting sample</h3><p>Read the exact price lower edge and step, sampled boundary, depth and quality from the native inspector. A historical sample reference can differ from current admission without moving the session. Continuity IDs and liquidity hashes are provenance, not market-wide coverage or proof of depth between samples.</p></article>
+        </div>
+        <details class="limits" open><summary>What this sample cannot establish</summary><p>Resting depth is not executed flow, order intent or guaranteed liquidity. Missing coverage is not zero; recovery does not restore missing history. The optional <b>Observed price overlay</b> uses eligible native close points, not interpolated history, and cannot make depth fresh. Received, drawn and presented are separate states; a screenshot does not prove GPU completion or exchange-to-screen latency.</p></details>
+      </section>
+      <section class="chapter" id="flow" aria-labelledby="flow-title" data-title="A matched interval" data-a="Selected flow interval" data-b="Exact matching populations">
+        <p class="eyebrow">Study 05 · Research / Market intelligence / Cross-market CVD</p>
+        <h2 id="flow-title" tabindex="-1">Match the interval.<br>Respect the gaps.</h2>
+        <p class="lede">An aligned picture is not necessarily an aligned population.</p>
+        <ol class="steps">
+          <li><strong>Select an exact anchor.</strong> In <b>Cross-market CVD</b>, choose a row using <b>Time cursor · exact row</b>. Read <b>Exact interval comparison</b> and the exact selected evidence, including native metrics and coverage.</li>
+          <li><strong>Compare only exact matches.</strong> Match start, end, basis, clock and unit. Keep spot/perpetual and venue/consolidated populations named separately. When interval, clock, basis or population support is missing, synchronization is withheld; a nearby sample is not substituted.</li>
+          <li><strong>Inspect the gap rather than smoothing it.</strong> Read status, continuity, segment anchor, paging and omitted-row reasons. CVD stays anchored to its own contiguous segment. Use exact row inspection to carry the comparison back to the published strings.</li>
+        </ol>
+        <div class="comparison-contract" aria-label="Flow comparison contract">
+          <article data-side="a"><h3>Selected flow interval</h3><p>The exact row anchors the interval. Keep its time basis, clock, source, population, unit and segment context visible. Archive evidence and observed public prints retain separate meanings.</p></article>
+          <article data-side="b"><h3>Exact matching populations</h3><p>Only matching intervals are comparable here. Read the server’s dimensionless divergence; do not subtract plotted geometry. A missing match can reflect a gap, omission or mismatch, never an implied zero.</p></article>
+        </div>
+        <details class="limits" open><summary>What this comparison cannot establish</summary><p>Observed CVD does not reveal positions. Venue and consolidated populations overlap and must not be summed. Execution records and their enclosing aggregates are alternatives, not additional trades. Native rolling CVD, display running CVD, book imbalance and event order-flow imbalance are distinct measures. This comparison does not synchronize the native replay owner.</p></details>
+      </section>
+      <section class="chapter" id="handoff" aria-labelledby="handoff-title" data-title="A return, not a reset" data-a="Research / pinned evidence" data-b="Microstructure / return to Research">
+        <p class="eyebrow">Study 06 · Research → Microstructure → Research</p>
+        <h2 id="handoff-title" tabindex="-1">Carry the question.<br>Not the native clock.</h2>
+        <p class="lede">A handoff moves research context beside native charts. It does not take their ownership.</p>
+        <ol class="steps">
+          <li><strong>Depart from exact evidence.</strong> Select a supported row in Research with a resolved publication and query. Use <b>Inspect alongside native charts</b>. This carries the lane, exact row key and pinned read context, rather than asking a chart to reconstruct values.</li>
+          <li><strong>Read the arrival.</strong> In Microstructure, inspect the exact-handoff status and selected row. Arrival and visibility resume require a fresh read under current access, even for a pin. If the row is absent, omitted from the pinned page or no longer permitted, accept unavailability; do not replace it with a neighboring row.</li>
+          <li><strong>Return deliberately.</strong> Use <b>Open in Research</b>. Compare publication, valid/known cuts, basis, resolution, page and exact key. Separately inspect native source, generation, instrument/cohort, replay admission and pause state. The research round trip must not mutate native feed, recording, Paper or session owners.</li>
+        </ol>
+        <div class="comparison-contract" aria-label="Handoff comparison contract">
+          <article data-side="a"><h3>Research / pinned evidence</h3><p>Preserve the resolved lane, exact key, publication, cuts, basis, resolution and bounded page. Keep all private identifiers out of public captures.</p></article>
+          <article data-side="b"><h3>Microstructure / return to Research</h3><p>Read access and exact selection again on arrival. Keep the native market and clock separate. Unavailability is a valid result; successful navigation is not fresh-data or continuity certification.</p></article>
+        </div>
+        <details class="limits" open><summary>What this round trip cannot establish</summary><p>A shared page does not imply shared time or shared source authority. Navigation does not acquire data, initialize a catalog or authorize a source. A returned row does not prove unchanged native ownership; that requires an actual reviewed observation. This guide records no such result.</p></details>
+      </section>
+
+      <section id="inspection" class="inspection" aria-labelledby="inspection-title" hidden>
+        <header class="inspection-heading"><div><p class="eyebrow">Reading desk · not a live scene</p><h2 id="inspection-title">Compare the contract</h2></div><span id="chapter-count" class="folio"></span></header>
+        <p id="comparison-help">Switch between the two reading positions or show both. This changes only the guide. Optional PNGs remain illustrations, not exact evidence or proof of a successful review.</p>
+        <div class="desk-toolbar">
+          <fieldset class="view-options"><legend>Reading position</legend><label><input type="radio" name="compare" value="both" checked> Side by side</label><label><input type="radio" name="compare" value="a"> A only</label><label><input type="radio" name="compare" value="b"> B only</label></fieldset>
+          <label class="zoom-control">Image zoom <input id="zoom" type="range" min="50" max="250" step="25" value="100" aria-describedby="zoom-help"><output id="zoom-value" for="zoom">100%</output></label>
+          <button id="fit" type="button">Fit images</button>
+        </div>
+        <p id="zoom-help" class="small">Zoom is relative to each image pane, not economic scale. Focus a scrollable image pane and use arrow keys to pan. Side-by-side panes stack on narrow screens.</p>
+        <div class="image-pair">
+          <section class="image-slot" data-slot="a" aria-labelledby="slot-a-title">
+            <h3 id="slot-a-title">A · Reference</h3>
+            <label>Figure source <select id="source-a"><option value="none">No image</option><option value="private" disabled>Private local PNG</option><option value="public" disabled>Owner-admitted public figure</option></select></label>
+            <label class="file-label">Choose private PNG for A<input id="file-a" type="file" accept="image/png,.png" aria-describedby="private-help"></label>
+            <button id="remove-a" type="button" disabled>Remove private A</button>
+            <figure><div class="image-viewport" id="viewport-a" tabindex="0" role="region" aria-label="Figure A, scroll to inspect"><p class="empty-figure">No image selected. Use the chapter’s comparison contract without a figure.</p><img id="image-a" alt="" hidden></div><figcaption id="caption-a">No image selected.</figcaption></figure>
+          </section>
+          <section class="image-slot" data-slot="b" aria-labelledby="slot-b-title">
+            <h3 id="slot-b-title">B · Comparison</h3>
+            <label>Figure source <select id="source-b"><option value="none">No image</option><option value="private" disabled>Private local PNG</option><option value="public" disabled>Owner-admitted public figure</option></select></label>
+            <label class="file-label">Choose private PNG for B<input id="file-b" type="file" accept="image/png,.png" aria-describedby="private-help"></label>
+            <button id="remove-b" type="button" disabled>Remove private B</button>
+            <figure><div class="image-viewport" id="viewport-b" tabindex="0" role="region" aria-label="Figure B, scroll to inspect"><p class="empty-figure">No image selected. Use the chapter’s comparison contract without a figure.</p><img id="image-b" alt="" hidden></div><figcaption id="caption-b">No image selected.</figcaption></figure>
+          </section>
+        </div>
+        <p id="private-help" class="small">Only select a private production PNG you are authorized to view locally. It is <strong>privately supplied, unverified</strong>. The guide uses a temporary object URL: no network read, upload, storage, filename log or public registration. Other viewers of your screen can still see it.</p>
+        <div class="desk-footer"><button id="clear-private" type="button">Clear all private images</button><p id="desk-status" role="status" aria-live="polite" aria-atomic="true">No private images loaded. Nothing is saved.</p></div>
+      </section>
+      <nav class="chapter-pager" aria-label="Adjacent chapters" hidden><a id="previous" href="#cohort">Previous study</a><a id="next" href="#knowledge">Next study</a></nav>
+    </main>
+  </div>
+  <section id="admission" class="admission" aria-labelledby="admission-title">
+    <div><p class="eyebrow">Publication is a separate decision</p><h2 id="admission-title">A blank frame<br>is an honest frame.</h2><p>This guide is usable before figure admission: read the journey, switch comparison positions, and inspect an authorized local PNG privately. There is no fallback gallery, generated workstation, PR8 image substitution or implied review pass.</p></div>
+    <div>
+      <details open><summary>Private viewing is not public admission</summary><p>Local PNGs belong only to this page session and chapter. Replacing or removing one revokes its object URL; <b>Clear all private images</b> clears every chapter. Leaving or reloading the page revokes all private URLs. Nothing is saved to browser storage or uploaded. A browser may retain its own file-picker history outside this guide’s control.</p><p>Private images can contain sensitive information. Do not share the screen or print until cleared. Private images are excluded from this guide’s print layout, but that is not redaction or permission to distribute them.</p></details>
+      <details><summary>Lead: register only evidence-owner-admitted public figures</summary><ol><li>Obtain explicit evidence-owner admission for each PR9 production image, its intended public use and caption. Review source rights, evidence class, exact scene and redaction. Remove private identifiers, paths, receipts and actor-derived details before publication. Software acceptance or a successful capture is not permission.</li><li>Only after admission, place the reviewed PNG in this guide’s <code>media/</code> directory under a neutral filename. Do not reuse the PR8 gallery or add a path before its admitted file exists.</li><li>Edit the inline <code>PUBLIC_FIGURES</code> registry in this HTML. Chapter keys are <code>cohort</code>, <code>knowledge</code>, <code>liquidations</code>, <code>resting</code>, <code>flow</code> and <code>handoff</code>; slots are <code>a</code> and <code>b</code>. Each admitted record has <code>src</code> (relative <code>media/</code> PNG path), meaningful <code>alt</code>, a reviewed public <code>caption</code>, and <code>admission: "evidence-owner-admitted"</code>. This marker records a decision; it cannot grant rights. Keep admission receipts outside the tree.</li><li>The source menu then offers that figure explicitly. Private selections never enter the registry. The viewer does not infer row equality or successful review from the image. Have the lead perform accessibility, offline, narrow-layout and image-admission checks before describing results.</li></ol></details>
+      <p class="small">No telemetry, remote dependencies, autoplay, acquisition or trading controls. The guide never connects to the workstation.</p>
+    </div>
+  </section>
+  <footer class="page-footer"><span>PR9 / Analytical workstation</span><span>Exact rows are authority. Pictures are orientation.</span><a href="#cover-title">Back to the beginning</a></footer>
+
+  <script>
+    'use strict';
+    // Public registry is deliberately empty. Never populate from private uploads.
+    // After explicit evidence-owner admission only, add chapter: { a: record, b: record }.
+    // Record fields: src (media/<neutral-name>.png), alt, caption,
+    // admission: 'evidence-owner-admitted'. Missing slots remain empty; no PR8 fallback.
+    const PUBLIC_FIGURES = Object.freeze({});
+    const chapters = [...document.querySelectorAll('.chapter')];
+    const chapterLinks = [...document.querySelectorAll('.chapters ol a')];
+    const slots = ['a', 'b'];
+    const privateFigures = new Map();
+    const sourceChoices = new Map();
+    let activeChapter = chapters[0];
+    let comparison = 'both';
+    const status = document.getElementById('desk-status');
+    const announce = message => { status.textContent = message; };
+    const slotKey = slot => `${activeChapter.id}:${slot}`;
+    const publicFigure = (chapter, slot) => {
+      const record = PUBLIC_FIGURES[chapter]?.[slot];
+      return record && record.admission === 'evidence-owner-admitted'
+        && typeof record.src === 'string' && /^media\/[a-zA-Z0-9_-]+\.png$/.test(record.src)
+        && typeof record.alt === 'string' && record.alt.trim()
+        && typeof record.caption === 'string' && record.caption.trim() ? record : null;
+    };
+    const publicCount = chapters.reduce((count, chapter) => count + slots.filter(slot => publicFigure(chapter.id, slot)).length, 0);
+    if (publicCount) document.querySelector('.admission-note').textContent = `${publicCount} owner-admitted public figure(s) registered. Figure admission is not verification of this journey.`;
+
+    const film = document.getElementById('session-film');
+    const filmInput = document.getElementById('film-file');
+    const charterInput = document.getElementById('film-charter');
+    const filmChapter = document.getElementById('film-chapter');
+    const filmJump = document.getElementById('film-jump');
+    const filmClear = document.getElementById('film-clear');
+    const filmStatus = document.getElementById('film-status');
+    let filmURL = null;
+    let filmDuration = null;
+    let filmCharter = null;
+    let filmRevision = 0;
+    let charterRead = null;
+    function releaseCharterRead() {
+      if (!charterRead) return;
+      charterRead.controller.abort();
+      URL.revokeObjectURL(charterRead.url);
+      charterRead = null;
+    }
+    function hideFilm() {
+      film.pause();
+      film.hidden = true;
+      filmJump.disabled = true;
+      document.getElementById('film-empty').hidden = false;
+    }
+    function clearFilm() {
+      filmRevision++;
+      releaseCharterRead();
+      hideFilm();
+      film.onloadedmetadata = null;
+      film.ondurationchange = null;
+      film.onerror = null;
+      film.removeAttribute('src');
+      film.load();
+      if (filmURL) URL.revokeObjectURL(filmURL);
+      filmURL = null;
+      filmDuration = null;
+      filmCharter = null;
+      filmInput.value = '';
+      charterInput.value = '';
+      charterInput.disabled = true;
+      filmClear.disabled = true;
+      filmStatus.textContent = 'Private film and charter cleared. Object URLs revoked; nothing saved.';
+    }
+    function acceptDuration() {
+      if (!Number.isFinite(film.duration) || film.duration <= 0 || film.duration > 4 * 60 * 60) {
+        clearFilm();
+        filmStatus.textContent = 'Film rejected: a finite, positive duration no longer than four hours is required. No replacement used.';
+        return;
+      }
+      filmDuration = film.duration;
+      charterInput.disabled = false;
+      if (filmCharter && Object.values(filmCharter).some(seconds => seconds > filmDuration)) {
+        filmCharter = null;
+        hideFilm();
+        filmStatus.textContent = 'Charter rejected: a chapter is beyond the updated media duration. Choose a matching charter.';
+      }
+    }
+    filmInput.addEventListener('change', event => {
+      const file = event.target.files[0];
+      event.target.value = '';
+      if (!file) return;
+      clearFilm();
+      if (!/\.webm$/i.test(file.name) || (file.type && file.type !== 'video/webm')
+          || file.size === 0 || file.size > 512 * 1024 * 1024) {
+        filmStatus.textContent = 'Film rejected: choose a nonempty WebM of at most 512 MiB.';
+        return;
+      }
+      filmURL = URL.createObjectURL(file);
+      filmClear.disabled = false;
+      filmStatus.textContent = 'Reading private media metadata locally. Playback is paused; a valid matching charter is required.';
+      film.onloadedmetadata = () => {
+        acceptDuration();
+        if (filmDuration !== null) {
+          film.ondurationchange = acceptDuration;
+          filmStatus.textContent = 'Private film metadata loaded, unverified. Choose its chapter charter to enable playback and jumps.';
+        }
+      };
+      film.onerror = () => {
+        clearFilm();
+        filmStatus.textContent = 'Film unavailable or undecodable in this browser. Local media cleared; no replacement used.';
+      };
+      film.src = filmURL;
+      film.load();
+    });
+    charterInput.addEventListener('change', async event => {
+      const file = event.target.files[0];
+      event.target.value = '';
+      if (!file) return;
+      releaseCharterRead();
+      filmCharter = null;
+      hideFilm();
+      const revision = ++filmRevision;
+      if (filmDuration === null || !/\.json$/i.test(file.name) || file.size === 0 || file.size > 4096) {
+        filmStatus.textContent = 'Charter rejected: load a valid WebM, then a nonempty JSON file of at most 4 KiB.';
+        return;
+      }
+      const pending = { url: URL.createObjectURL(file), controller: new AbortController() };
+      charterRead = pending;
+      filmStatus.textContent = 'Reading the chosen private charter locally. No playback or seek has started.';
+      try {
+        // Only a locally created blob URL is fetched; CSP denies all network connections.
+        const response = await fetch(pending.url, { signal: pending.controller.signal });
+        if (!response.ok) throw new Error('Unreadable local charter');
+        const charter = JSON.parse(await response.text());
+        if (revision !== filmRevision) return;
+        const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+        if (!isRecord(charter) || Object.keys(charter).length !== 2
+            || charter.schema !== 'pr9-private-walk.v1' || !isRecord(charter.chapters)
+            || Object.keys(charter.chapters).length !== chapters.length
+            || !chapters.every(chapter => Object.hasOwn(charter.chapters, chapter.id)
+              && typeof charter.chapters[chapter.id] === 'number'
+              && Number.isFinite(charter.chapters[chapter.id])
+              && charter.chapters[chapter.id] >= 0 && charter.chapters[chapter.id] <= filmDuration)) {
+          throw new Error('Invalid chapter charter');
+        }
+        filmCharter = charter.chapters;
+        film.hidden = false;
+        filmJump.disabled = false;
+        document.getElementById('film-empty').hidden = true;
+        filmStatus.textContent = 'Private film and six chapter positions loaded, unverified. Paused; choose Play or Jump to chapter. Media seconds are not evidence clocks.';
+      } catch (error) {
+        if (revision === filmRevision && !pending.controller.signal.aborted) {
+          filmStatus.textContent = 'Charter rejected: require pr9-private-walk.v1 and exactly six finite, nonnegative chapter seconds within this film’s duration. Nothing inferred.';
+        }
+      } finally {
+        if (charterRead === pending) releaseCharterRead();
+      }
+    });
+    filmJump.addEventListener('click', () => {
+      if (!filmCharter) return;
+      const chapter = chapters.find(candidate => candidate.id === filmChapter.value);
+      const seconds = filmCharter[chapter.id];
+      film.pause();
+      film.currentTime = seconds;
+      activateChapter(chapter, false);
+      filmStatus.textContent = `${chapter.dataset.title}: requested approximate media position ${seconds} seconds, paused. Written study selected; no native replay seek or evidence-clock change requested.`;
+    });
+    filmClear.addEventListener('click', clearFilm);
+    window.addEventListener('pagehide', clearFilm);
+
+    function renderSlot(slot) {
+      const key = slotKey(slot);
+      const privateRecord = privateFigures.get(key);
+      const publicRecord = publicFigure(activeChapter.id, slot);
+      const select = document.getElementById(`source-${slot}`);
+      select.options[1].disabled = !privateRecord;
+      select.options[2].disabled = !publicRecord;
+      const choice = sourceChoices.get(key) || 'none';
+      select.value = choice;
+      document.getElementById(`remove-${slot}`).disabled = !privateRecord;
+      document.getElementById(`slot-${slot}-title`).textContent = `${slot.toUpperCase()} · ${activeChapter.dataset[slot]}`;
+      const image = document.getElementById(`image-${slot}`);
+      const viewport = document.getElementById(`viewport-${slot}`);
+      const caption = document.getElementById(`caption-${slot}`);
+      const record = choice === 'private' ? privateRecord : choice === 'public' ? publicRecord : null;
+      image.onload = null;
+      image.onerror = null;
+      image.removeAttribute('src');
+      image.hidden = true;
+      image.alt = '';
+      viewport.querySelector('p').hidden = !!record;
+      viewport.scrollTop = 0;
+      viewport.scrollLeft = 0;
+      viewport.dataset.private = String(choice === 'private');
+      if (!record) {
+        caption.textContent = 'No image selected. No value or review result is implied.';
+        return;
+      }
+      const source = choice === 'private' ? record.url : record.src;
+      image.alt = choice === 'private'
+        ? `Privately supplied, unverified production PNG for ${activeChapter.dataset.title}, ${activeChapter.dataset[slot]}. Read exact evidence in the production application.`
+        : record.alt;
+      caption.textContent = choice === 'private'
+        ? 'Privately supplied, unverified · local only · not admitted for publication.'
+        : `Owner-admitted public figure · ${record.caption}`;
+      image.onload = () => { image.hidden = false; };
+      image.onerror = () => {
+        image.hidden = true;
+        image.removeAttribute('src');
+        viewport.querySelector('p').hidden = false;
+        caption.textContent = 'Image unavailable or undecodable. No replacement image is used.';
+        if (choice === 'private' && privateFigures.get(key) === record) {
+          URL.revokeObjectURL(record.url);
+          privateFigures.delete(key);
+          sourceChoices.set(key, 'none');
+          select.options[1].disabled = true;
+          select.value = 'none';
+          document.getElementById(`remove-${slot}`).disabled = true;
+        }
+        announce('Image could not be displayed. Use the written comparison contract; no evidence has been inferred.');
+      };
+      image.src = source;
+    }
+
+    function renderComparison() {
+      chapters.forEach(chapter => chapter.querySelectorAll('[data-side]').forEach(card => {
+        card.hidden = comparison !== 'both' && card.dataset.side !== comparison;
+      }));
+      document.querySelectorAll('.image-slot').forEach(slot => {
+        slot.hidden = comparison !== 'both' && slot.dataset.slot !== comparison;
+      });
+      document.getElementById('journey').dataset.comparison = comparison;
+    }
+
+    function activateChapter(chapter, focus) {
+      activeChapter = chapter;
+      chapters.forEach(candidate => { candidate.hidden = candidate !== chapter; });
+      chapterLinks.forEach(link => {
+        if (link.hash === `#${chapter.id}`) link.setAttribute('aria-current', 'step');
+        else link.removeAttribute('aria-current');
+      });
+      const index = chapters.indexOf(chapter);
+      filmChapter.value = chapter.id;
+      document.getElementById('chapter-count').textContent = `${String(index + 1).padStart(2, '0')} / 06`;
+      const previous = document.getElementById('previous');
+      const next = document.getElementById('next');
+      previous.hidden = index === 0;
+      next.hidden = index === chapters.length - 1;
+      previous.href = `#${chapters[Math.max(0, index - 1)].id}`;
+      next.href = `#${chapters[Math.min(chapters.length - 1, index + 1)].id}`;
+      document.getElementById('inspection-title').textContent = `Reading desk · ${chapter.dataset.title}`;
+      slots.forEach(slot => {
+        document.getElementById(`file-${slot}`).value = '';
+        renderSlot(slot);
+      });
+      renderComparison();
+      if (focus) {
+        chapter.querySelector('h2').focus({ preventScroll: true });
+        chapter.scrollIntoView({ block: 'start' });
+      }
+    }
+
+    chapterLinks.forEach((link, index) => {
+      link.addEventListener('keydown', event => {
+        let target;
+        if (event.key === 'ArrowDown') target = (index + 1) % chapterLinks.length;
+        if (event.key === 'ArrowUp') target = (index + chapterLinks.length - 1) % chapterLinks.length;
+        if (event.key === 'Home') target = 0;
+        if (event.key === 'End') target = chapterLinks.length - 1;
+        if (target !== undefined) { event.preventDefault(); chapterLinks[target].focus(); }
+      });
+      link.addEventListener('click', () => {
+        if (location.hash === link.hash) activateChapter(chapters[index], true);
+      });
+    });
+    window.addEventListener('hashchange', () => {
+      const chapter = chapters.find(candidate => `#${candidate.id}` === location.hash);
+      if (chapter) activateChapter(chapter, true);
+    });
+    document.getElementById('theme').addEventListener('change', event => {
+      document.documentElement.dataset.theme = event.target.value;
+    });
+    document.querySelectorAll('input[name="compare"]').forEach(input => input.addEventListener('change', () => {
+      comparison = input.value;
+      renderComparison();
+    }));
+    function setZoom(value) {
+      document.getElementById('zoom').value = value;
+      document.getElementById('zoom-value').value = `${value}%`;
+      document.querySelector('.image-pair').style.setProperty('--image-zoom', `${value}%`);
+    }
+    document.getElementById('zoom').addEventListener('input', event => setZoom(event.target.value));
+    document.getElementById('fit').addEventListener('click', () => {
+      setZoom(100);
+      slots.forEach(slot => {
+        const viewport = document.getElementById(`viewport-${slot}`);
+        viewport.scrollTop = 0;
+        viewport.scrollLeft = 0;
+      });
+    });
+    slots.forEach(slot => {
+      document.getElementById(`source-${slot}`).addEventListener('change', event => {
+        sourceChoices.set(slotKey(slot), event.target.value);
+        renderSlot(slot);
+      });
+      document.getElementById(`file-${slot}`).addEventListener('change', event => {
+        const file = event.target.files[0];
+        event.target.value = '';
+        if (!file) return;
+        if ((file.type && file.type !== 'image/png') || !/\.png$/i.test(file.name)) {
+          announce('Choose a PNG file. The existing selection has not changed.');
+          return;
+        }
+        const key = slotKey(slot);
+        const previous = privateFigures.get(key);
+        if (previous) URL.revokeObjectURL(previous.url);
+        privateFigures.set(key, { url: URL.createObjectURL(file) });
+        sourceChoices.set(key, 'private');
+        renderSlot(slot);
+        announce(`Private figure ${slot.toUpperCase()} selected for ${activeChapter.dataset.title}. Unverified; local only; not saved or admitted.`);
+      });
+      document.getElementById(`remove-${slot}`).addEventListener('click', () => {
+        const key = slotKey(slot);
+        const record = privateFigures.get(key);
+        if (record) URL.revokeObjectURL(record.url);
+        privateFigures.delete(key);
+        if (sourceChoices.get(key) === 'private') sourceChoices.set(key, 'none');
+        renderSlot(slot);
+        announce(`Private figure ${slot.toUpperCase()} removed and its object URL revoked.`);
+      });
+    });
+    function clearPrivate() {
+      privateFigures.forEach(record => URL.revokeObjectURL(record.url));
+      privateFigures.clear();
+      sourceChoices.forEach((choice, key) => { if (choice === 'private') sourceChoices.set(key, 'none'); });
+      slots.forEach(slot => { document.getElementById(`file-${slot}`).value = ''; });
+    }
+    document.getElementById('clear-private').addEventListener('click', () => {
+      clearPrivate();
+      slots.forEach(renderSlot);
+      announce('All private images cleared across all chapters. Object URLs revoked. Nothing saved.');
+    });
+    window.addEventListener('pagehide', clearPrivate);
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) {
+        slots.forEach(renderSlot);
+        announce('Private images were cleared when this page was left. Select them again if needed.');
+      }
+    });
+    document.getElementById('inspection').hidden = false;
+    document.getElementById('private-film').hidden = false;
+    document.querySelector('.chapter-pager').hidden = false;
+    activateChapter(chapters.find(chapter => `#${chapter.id}` === location.hash) || chapters[0], false);
+  </script>
+</body>
+</html>

@@ -284,18 +284,40 @@ test('pages and resolutions preserve the original bundle and resolved cuts until
   requests[3]!.resolve(response(requests[3]!.request)); await pending;
 });
 
-test('same query objects and completed inactive/reactivation do not fetch on lane tab changes', async t => {
+test('same active query objects do not fetch on lane tab changes before or after completion', async t => {
   const { client, requests } = deferredClient(); t.after(client.disconnect);
   const pending = client.configure(true, 'native:A', query);
   await client.configure(true, 'native:A', { ...query });
   assert.equal(requests.length, 1);
   requests[0]!.resolve(response(requests[0]!.request)); await pending;
   const view = client.getSnapshot().view;
-  await client.configure(false, 'native:A', query);
-  assert.equal(client.getSnapshot().view, null);
+  await client.configure(true, 'native:A', query);
   await client.configure(true, 'native:A', { ...query });
   assert.equal(requests.length, 1);
   assert.equal(client.getSnapshot().view, view);
+});
+
+test('inactive and native disconnection resume with a fresh abortable read at the resolved pin', async t => {
+  for (const [active, fence] of [[false, 'native:A'], [true, '']] as const) {
+    const { client, requests } = deferredClient(); t.after(client.disconnect);
+    const first = client.configure(true, 'native:A', query);
+    requests[0]!.resolve(response(requests[0]!.request)); await first;
+    await client.configure(active, fence, query);
+    assert.equal(client.getSnapshot().view, null);
+    const resumed = client.configure(true, 'native:A', { ...query });
+    assert.equal(requests.length, 2);
+    assert.equal(client.getSnapshot().view, null);
+    assert.equal(client.getSnapshot().loading, true);
+    assert.equal(requests[1]!.request.bundle, bundle);
+    assert.equal(requests[1]!.request.known_ns, known);
+    assert.equal(requests[1]!.request.valid_ns, valid);
+    assert.equal(requests[1]!.request.start_ns, start);
+    assert.notEqual(requests[1]!.request.generation, requests[0]!.request.generation);
+    client.disconnect();
+    assert.equal(requests[1]!.signal.aborted, true);
+    requests[1]!.resolve(response(requests[1]!.request)); await resumed;
+    assert.equal(client.getSnapshot().view, null);
+  }
 });
 
 test('disconnect clears visible data and fences outstanding responses, without discarding publication selection', async t => {
@@ -330,6 +352,61 @@ test('document hiding aborts synchronously; removed visibility subscription does
   assert.equal(requests.length, 1);
   unsubscribe(); target.dispatchEvent(new Event('visibilitychange'));
   assert.equal(notifications, 2);
+});
+
+test('completed document hide and return rechecks rights without redisplaying cached economic data', async t => {
+  const { client, requests } = deferredClient(); t.after(client.disconnect);
+  class Visibility extends EventTarget { visibilityState: DocumentVisibilityState = 'visible'; }
+  const target = new Visibility();
+  t.after(subscribeIntelligenceVisibility(client, target, () => {}));
+  const first = client.configure(true, 'native:A', query);
+  requests[0]!.resolve(response(requests[0]!.request)); await first;
+  assert.equal(client.getSnapshot().view?.status, 'ready');
+  target.visibilityState = 'hidden'; target.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(client.getSnapshot().view, null);
+  await client.configure(false, 'native:A', query);
+  target.visibilityState = 'visible'; target.dispatchEvent(new Event('visibilitychange'));
+  const resumed = client.configure(true, 'native:A', { ...query });
+  assert.equal(requests.length, 2);
+  assert.equal(client.getSnapshot().view, null);
+  assert.equal(client.getSnapshot().loading, true);
+  assert.equal(requests[1]!.request.bundle, bundle);
+  assert.equal(requests[1]!.request.known_ns, known);
+  assert.equal(requests[1]!.request.valid_ns, valid);
+  assert.equal(requests[1]!.request.start_ns, start);
+  const revoked = response(requests[1]!.request);
+  revoked.status = 'unavailable'; revoked.reason = 'Publication rights revoked';
+  revoked.bundle = null; revoked.published_ns = null;
+  for (const lane of revoked.lanes) {
+    lane.status = 'unavailable'; lane.rows = []; lane.tiles = []; lane.total = 0; lane.omitted = 0;
+  }
+  requests[1]!.resolve(revoked); await resumed;
+  const state = client.getSnapshot();
+  assert.equal(state.loading, false);
+  assert.equal(state.error, null);
+  assert.equal(state.view?.status, 'unavailable');
+  assert.equal(state.view?.reason, 'Publication rights revoked');
+  assert.ok(state.view?.lanes.every(lane => lane.rows.length === 0 && lane.tiles.length === 0));
+});
+
+test('a pre-hide unresolved rejection cannot paint an error over the same-query resumed read', async t => {
+  const { client, requests } = deferredClient(); t.after(client.disconnect);
+  class Visibility extends EventTarget { visibilityState: DocumentVisibilityState = 'visible'; }
+  const target = new Visibility();
+  t.after(subscribeIntelligenceVisibility(client, target, () => {}));
+  const first = client.configure(true, 'native:A', query);
+  target.visibilityState = 'hidden'; target.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(requests[0]!.signal.aborted, true);
+  target.visibilityState = 'visible'; target.dispatchEvent(new Event('visibilitychange'));
+  const resumed = client.configure(true, 'native:A', query);
+  assert.equal(requests.length, 2);
+  requests[0]!.reject(new Error('Revoked old read')); await first;
+  assert.equal(client.getSnapshot().view, null);
+  assert.equal(client.getSnapshot().error, null);
+  assert.equal(client.getSnapshot().loading, true);
+  requests[1]!.resolve(response(requests[1]!.request)); await resumed;
+  assert.equal(client.getSnapshot().view?.generation, requests[1]!.request.generation);
+  assert.equal(client.getSnapshot().error, null);
 });
 
 test('invalid response clears data rather than retaining the preceding page', async t => {
@@ -451,14 +528,17 @@ test('rejected headers cancel the unread body rather than leaving an unbounded d
   assert.equal(cancelled, true);
 });
 
-test('a pinned page cannot silently change publication time or controlled/market evidence', async t => {
+test('pinned pages and resumed reads cannot change publication time or controlled/market evidence', async t => {
   for (const override of [{ published_ns: '1767225599999999999' }, { evidence: 'historical_archive' }]) {
-    const { client, requests } = deferredClient(); t.after(client.disconnect);
-    const first = client.configure(true, 'native:A', query);
-    requests[0]!.resolve(response(requests[0]!.request)); await first;
-    const second = client.configure(true, 'native:A', { ...query, offset: 60 });
-    requests[1]!.resolve({ ...response(requests[1]!.request), ...override }); await second;
-    assert.equal(client.getSnapshot().view, null);
-    assert.match(client.getSnapshot().error!, /immutable publication metadata/);
+    for (const reconnect of [false, true]) {
+      const { client, requests } = deferredClient(); t.after(client.disconnect);
+      const first = client.configure(true, 'native:A', query);
+      requests[0]!.resolve(response(requests[0]!.request)); await first;
+      if (reconnect) client.disconnect();
+      const second = client.configure(true, 'native:A', reconnect ? query : { ...query, offset: 60 });
+      requests[1]!.resolve({ ...response(requests[1]!.request), ...override }); await second;
+      assert.equal(client.getSnapshot().view, null);
+      assert.match(client.getSnapshot().error!, /immutable publication metadata/);
+    }
   }
 });

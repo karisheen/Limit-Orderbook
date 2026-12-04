@@ -51,6 +51,11 @@ they do not download data, alter native feeds/replay or operate Paper. An unset
 See the [market-intelligence operator guide](docs/market-intelligence-pr8/README.md)
 for setup, evidence distinctions and limits.
 
+Use the [chart desk guide](docs/analytical-workstation-pr91/README.md) for
+positioning terrain, price-aligned risk, sampled depth and interval-matched flow.
+The [PR9 operator packet](docs/analytical-workstation-pr9/README.md) retains the
+original projection and rollback procedures.
+
 - **Footprint, Price action, Liquidity & flow, Native book & tape** workspaces,
   six themes, five presets, named editable grids and keyboard-accessible inspection.
 - Bid × Ask / Delta / Volume footprints, VWAP, POC/value area, volume profiles,
