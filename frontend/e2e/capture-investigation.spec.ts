@@ -564,13 +564,33 @@ test('a genuine native history generation error is not reported as empty and exp
   const error = await failed;
   expect(error.status).toBe(409);
   await expect(queryStatus(page)).toHaveAttribute('data-state', 'error');
-  await expect(docket(page)).toContainText(error.detail);
+  const alert = docket(page).getByRole('alert');
+  await expect(alert).toContainText('The requested event window could not be read because the active session generation changed.');
+  await expect(alert).toContainText('This does not mean the window is empty or has no events.');
+  await expect(alert).toContainText('Read the event window again explicitly; no automatic retry was attempted.');
+  await expect(docket(page)).not.toContainText(error.detail);
+  await expect(queryStatus(page)).toContainText('Incomplete event window');
+  await expect(queryStatus(page)).toContainText('requested D1–D16 · last examined none · complete through none.');
+  await expect(queryStatus(page)).toContainText('Unexamined suffix: D1–D16.');
+  await expect(queryStatus(page)).not.toContainText('No matching primary-instrument envelopes');
+  const diagnostics = docket(page).locator('details').filter({ has: page.getByText('Event read diagnostics', { exact: true }) });
+  await diagnostics.locator(':scope > summary').click();
+  await expect(diagnostics.locator('pre')).toBeVisible();
+  expect(JSON.parse(await diagnostics.locator('pre').innerText())).toMatchObject({
+    read_error: `HTTP ${error.status}: ${error.detail}`,
+    window_reason: `HTTP ${error.status}: ${error.detail}`,
+  });
+  await diagnostics.locator(':scope > summary').click();
+  await expect(docket(page)).not.toContainText(error.detail);
   await expect(rows(page)).toHaveCount(0);
   expect(ledgers.get(page)!.history).toHaveLength(count + 1);
   expect(ledgers.get(page)!.writes).toEqual(writes);
   await unchangedOwner(page, current);
+  expect(ledgers.get(page)!.history).toHaveLength(count + 1);
   const recovered = await readWindow(page, current);
   expect(recovered.expected.length).toBeGreaterThan(0);
+  await expect(alert).toHaveCount(0);
+  expect(ledgers.get(page)!.history).toHaveLength(count + 17);
   expect(ledgers.get(page)!.writes).toEqual(writes);
 });
 

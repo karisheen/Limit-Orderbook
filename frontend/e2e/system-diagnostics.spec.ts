@@ -9,7 +9,10 @@ type Observation = {
   creates: Promise<Creation>[];
   requests: { method: string; path: string; input: unknown }[];
   frames: Map<string, Frame>;
-  acks: { type: string; frame_id: string; browser_receive_to_paint_ms: number }[];
+  acks: { type: string; frame_id: string; browser_receive_to_paint_ms: number; stream: number }[];
+  streams: { url: string; session_id: string | null; frames: string[]; closed: boolean; errors: string[] }[];
+  failures: { method: string; url: string; error: string | null }[];
+  admission?: { initial: Frame; frame: Frame; creates: number; streams: number };
 };
 const documents = new WeakMap<Page, Observation>();
 const ownedPages = new WeakMap<Page, Page[]>();
@@ -58,9 +61,11 @@ const next = (page: Page, endpoint: string, method = 'POST') => page.waitForResp
   pathOf(response.request()) === `/api/v1/${endpoint}` && response.request().method() === method);
 const mutations = (page: Page) => documents.get(page)!.requests.filter(({ method, path }) =>
   path.startsWith('/api/v1/') && !['GET', 'HEAD', 'OPTIONS'].includes(method) && !(method === 'POST' && readPosts[path]));
+const frameKey = (frame: Pick<Frame, 'session_id' | 'generation' | 'frame_id'>, frameId = frame.frame_id) =>
+  `${frame.session_id}:${frame.generation}:${frameId}`;
 
 function observe(page: Page) {
-  const state: Observation = { creates: [], requests: [], frames: new Map(), acks: [] };
+  const state: Observation = { creates: [], requests: [], frames: new Map(), acks: [], streams: [], failures: [] };
   documents.set(page, state);
   page.on('request', request => {
     const path = pathOf(request);
@@ -71,19 +76,34 @@ function observe(page: Page) {
         const response = await request.response();
         if (response?.status() !== 201) throw new Error(`Native CREATE returned ${response?.status() ?? 'no response'}`);
         const frame = await response.json() as Frame;
-        state.frames.set(frame.frame_id, frame);
+        state.frames.set(frameKey(frame), frame);
         return { frame };
       } catch (error) { return { error }; }
     })());
   });
+  page.on('requestfailed', request => state.failures.push({
+    method: request.method(), url: request.url(), error: request.failure()?.errorText ?? null,
+  }));
   page.on('websocket', socket => {
+    const stream = state.streams.length;
+    const receipt: Observation['streams'][number] = {
+      url: socket.url(), session_id: new URL(socket.url()).searchParams.get('session_id'),
+      frames: [], closed: false, errors: [],
+    };
+    state.streams.push(receipt);
+    socket.on('socketerror', error => receipt.errors.push(error));
+    socket.on('close', () => { receipt.closed = true; });
     socket.on('framereceived', ({ payload }) => {
       const frame = JSON.parse(payload.toString()) as Frame;
-      if (frame.type === 'frame') state.frames.set(frame.frame_id, frame);
+      if (frame.type === 'frame') {
+        const key = frameKey(frame);
+        state.frames.set(key, frame);
+        receipt.frames.push(key);
+      }
     });
     socket.on('framesent', ({ payload }) => {
       const message = JSON.parse(payload.toString()) as Observation['acks'][number];
-      if (message.type === 'ack') state.acks.push(message);
+      if (message.type === 'ack') state.acks.push({ ...message, stream });
     });
   });
 }
@@ -97,6 +117,20 @@ test.afterEach(async ({ page, request }) => {
   const errors: unknown[] = [];
   // Decode every CREATE before closing; close every document before any cleanup.
   const results = (await Promise.all(pages.map(document => Promise.all(documents.get(document)!.creates)))).flat();
+  // Preserve the original single-action transport evidence on both ordinary and
+  // controlled paths, including failed cold sockets and every native CREATE.
+  for (const [index, document] of pages.entries()) {
+    const state = documents.get(document)!;
+    await test.info().attach(`system-document-${index + 1}-raw-receipts`, {
+      body: JSON.stringify({
+        requests: state.requests, failures: state.failures, streams: state.streams,
+        creates: (await Promise.all(state.creates)).map(result =>
+          'error' in result ? { error: String(result.error) } : result),
+        frames: [...state.frames.values()], acks: state.acks, admission: state.admission,
+      }),
+      contentType: 'application/json',
+    });
+  }
   for (const document of pages) {
     try { if (!document.isClosed()) await document.close(); } catch (error) { errors.push(error); }
   }
@@ -164,6 +198,45 @@ async function nativeOwner(page: Page, id: string) {
   const response = await page.request.get(`/api/v1/sessions/${id}`);
   expect(response.ok()).toBe(true);
   return await response.json() as Frame;
+}
+async function admitTimingOwner(page: Page, initial: Frame) {
+  const state = documents.get(page)!;
+  let admitted: Frame | undefined;
+  // Admission is the only boundary allowed to select the established owner.
+  // A CREATE or an open socket alone is not received-and-acknowledged evidence.
+  await expect.poll(async () => {
+    const displayed = await scope(page).evaluate(node => ({
+      session_id: node.getAttribute('data-session-id')!,
+      generation: node.getAttribute('data-generation')!,
+      frame_id: node.getAttribute('data-frame-id')!,
+      connected: node.textContent?.includes('Transport: Connected'),
+    }));
+    const key = frameKey(displayed);
+    const frame = state.frames.get(key);
+    if (!displayed.connected || !frame) return false;
+    const stream = state.streams.findIndex(item =>
+      !item.closed && item.errors.length === 0 && item.session_id === frame.session_id && item.frames.includes(key));
+    if (stream < 0 || !state.acks.some(ack => ack.stream === stream &&
+      state.streams[stream].frames.includes(frameKey(frame, ack.frame_id)))) return false;
+    admitted = frame;
+    return true;
+  }).toBe(true);
+  const frame = admitted!;
+  state.admission = { initial, frame, creates: state.creates.length, streams: state.streams.length };
+  if (frame.session_id !== initial.session_id) test.info().annotations.push({
+    type: 'pre-admission transport replacement',
+    description: `${initial.session_id} → ${frame.session_id}; original CREATE and socket receipts retained`,
+  });
+  const creates = await Promise.all(state.creates);
+  expect(creates.some(result => 'frame' in result && result.frame.session_id === frame.session_id)).toBe(true);
+  expect(frame.generation).toBe(initial.generation);
+  expect(frame.source).toEqual(initial.source);
+  expect(frame.selection).toEqual(initial.selection);
+  expect(frame.status).toBe(initial.status);
+  expect(frame.replay?.cursor).toEqual(initial.replay?.cursor);
+  expect(frame.telemetry.ingestion).toEqual(initial.telemetry.ingestion);
+  await assertScope(page, frame);
+  return frame;
 }
 async function readWorkflow(page: Page) {
   const owner = {
@@ -393,12 +466,13 @@ test('Graphite desktop and Paper 390px traverse System by keyboard without paint
 });
 
 test('Timing describes actual session frame ACK bounds and replay delivery, not exchange latency or chart freshness', async ({ page }) => {
-  const { frame } = await openDemo(page);
+  const { frame: initial } = await openDemo(page);
   await navigate(page, 'System');
+  const frame = await admitTimingOwner(page, initial);
+  const writes = [...mutations(page)];
   await pivot(page, 'Timing');
   await assertScope(page, frame);
   const state = documents.get(page)!;
-  await expect.poll(() => state.acks.length).toBeGreaterThan(0);
   const ack = system(page).getByTestId('system-frame-ack');
   const paint = system(page).getByTestId('system-frame-paint');
   await expect(ack).toHaveAttribute('data-ms', /\d/);
@@ -408,6 +482,8 @@ test('Timing describes actual session frame ACK bounds and replay delivery, not 
   // Take one atomic DOM observation and bind it to the decoded frame that painted it.
   const displayed = await system(page).evaluate(node => ({
     frameId: node.querySelector('[data-testid="system-scope"]')!.getAttribute('data-frame-id')!,
+    session_id: node.querySelector('[data-testid="system-scope"]')!.getAttribute('data-session-id')!,
+    generation: node.querySelector('[data-testid="system-scope"]')!.getAttribute('data-generation')!,
     ack: node.querySelector('[data-testid="system-frame-ack"]')!.getAttribute('data-ms'),
     paint: node.querySelector('[data-testid="system-frame-paint"]')!.getAttribute('data-ms'),
     ackText: node.querySelector('[data-testid="system-frame-ack"]')!.textContent,
@@ -416,9 +492,16 @@ test('Timing describes actual session frame ACK bounds and replay delivery, not 
     delivery: node.querySelector('[data-testid="system-delivery"]')!.textContent,
     rawTiming: Object.fromEntries(Array.from(node.querySelectorAll('details.sys-timing-raw dt'), dt => [dt.textContent, dt.nextElementSibling?.textContent])),
   }));
-  const native = state.frames.get(displayed.frameId);
+  await test.info().attach('system-timing-atomic-observation', {
+    body: JSON.stringify(displayed), contentType: 'application/json',
+  });
+  expect(displayed.session_id).toBe(frame.session_id);
+  expect(displayed.generation).toBe(frame.generation);
+  const native = state.frames.get(frameKey(frame, displayed.frameId));
   expect(native).toBeDefined();
   expect(native!.session_id).toBe(frame.session_id);
+  expect(native!.generation).toBe(frame.generation);
+  expect(native!.replay?.cursor).toEqual(frame.replay?.cursor);
   expect(displayed.ack).toBe(String(native!.telemetry.publish_to_ack_upper_bound_ms));
   expect(displayed.paint).toBe(String(native!.telemetry.browser_receive_to_paint_ms));
   expect(displayed.rawTiming['publish_to_ack_upper_bound_ms · ms']).toBe(String(native!.telemetry.publish_to_ack_upper_bound_ms));
@@ -445,13 +528,20 @@ test('Timing describes actual session frame ACK bounds and replay delivery, not 
   }
   expect(displayed.expired).toContain(String(native!.telemetry.ack_expired));
   expect(displayed.delivery).toContain(native!.replay!.cursor.delivery_index);
-  expect(state.acks.some(item => item.browser_receive_to_paint_ms === native!.telemetry.browser_receive_to_paint_ms)).toBe(true);
+  expect(state.acks.some(item => state.streams[item.stream].session_id === frame.session_id &&
+    state.streams[item.stream].frames.includes(frameKey(frame, item.frame_id)) &&
+    BigInt(item.frame_id) < BigInt(native!.frame_id) &&
+    item.browser_receive_to_paint_ms === native!.telemetry.browser_receive_to_paint_ms)).toBe(true);
   await expect(ack).toContainText(/ms/);
   await expect(paint).toContainText(/ms/);
   await expect(system(page)).toContainText(/upper bound/i);
   await expect(system(page)).toContainText(/browser.*(paint|render)/i);
   await expect(system(page)).toContainText(/not.*(exchange|venue)/i);
   await expect(system(page)).toContainText(/chart/i);
+  await assertScope(page, frame);
+  expect(state.creates).toHaveLength(state.admission!.creates);
+  expect(state.streams).toHaveLength(state.admission!.streams);
+  expect(mutations(page)).toEqual(writes);
 });
 
 test('only explicit Overview reads request separate native workflow populations without mutations or chart queries', async ({ page }) => {
@@ -619,9 +709,15 @@ test('a real committed seek held past the existing deadline stays ambiguous with
     await page.waitForTimeout(MUTATION_TIMEOUT_MS + 100);
     const exactError = `Mutation response timed out after ${MUTATION_TIMEOUT_MS / 1000} seconds. Outcome is ambiguous: the server may have committed it. Inspect current selection, replay or paper run state before any deliberate retry. No automatic retry or session replacement was made.`;
     const incidents = system(page).getByTestId('system-incidents');
-    await expect(incidents).toContainText(exactError);
+    await expect(incidents).toContainText('Action outcome unknown');
+    await expect(incidents).not.toContainText(exactError);
     await expect(incidents.getByRole('button', { name: /reconnect/i })).toHaveCount(0);
-    await expect(incidents).toContainText('Reconnect is not a repair for an ambiguous outcome.');
+    await expect(incidents).toContainText('Do not repeat the operation or replace its owner while the outcome is unknown.');
+    const exactCauses = system(page).getByText('All terminal incidents and exact causes', { exact: true });
+    await expect(exactCauses.locator('..')).not.toHaveAttribute('open', '');
+    await page.getByRole('button', { name: 'Open System diagnostics', exact: true }).click();
+    await expect(exactCauses.locator('..').locator('pre')).toBeVisible();
+    await expect(exactCauses.locator('..').locator('pre')).toContainText(exactError);
     await expect(page.getByTestId('replay-step')).toBeEnabled();
     await assertScope(page, committed);
     const actual = await nativeOwner(page, frame.session_id);
@@ -633,7 +729,8 @@ test('a real committed seek held past the existing deadline stays ambiguous with
     release();
     await finished;
     await pivot(page, 'Overview');
-    await expect(incidents).toContainText(exactError);
+    await expect(incidents).toContainText('Action outcome unknown');
+    await expect(exactCauses.locator('..').locator('pre')).toContainText(exactError);
     await expect(page.locator('.status')).toContainText('Connected');
     expect(mutations(page).slice(writes).map(item => item.path)).toEqual(['/api/v1/replay']);
     expect(documents.get(page)!.creates).toHaveLength(1);

@@ -117,6 +117,10 @@ def test_catalog_worker_cache_bounds_scope_count_bytes_and_oversized_responses(
 class InitialSourceSupervisor(FeedSupervisor):
     """Production decoder/reducer, one immediate real-schema message, then quiet."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fixture_ready = asyncio.Event()
+
     async def run(self):
         self._running = True
         self._start_epoch(False)
@@ -131,6 +135,32 @@ class InitialSourceSupervisor(FeedSupervisor):
                             [{"px": "60000", "sz": "1", "n": 1}],
                             [{"px": "60001", "sz": "2", "n": 1}],
                         ],
+                    },
+                }
+            elif self.key.channel == "reference":
+                message = {
+                    "channel": "allMids",
+                    "data": {"mids": {self.instrument.native_symbol: "60000.5"}},
+                }
+            elif self.key.channel == "context":
+                spot = self.instrument.market_type == "spot"
+                message = {
+                    "channel": "activeSpotAssetCtx" if spot else "activeAssetCtx",
+                    "data": {
+                        "coin": self.instrument.native_symbol,
+                        "ctx": (
+                            {"markPx": "60000.5"}
+                            if spot
+                            else {
+                                "markPx": "60000.5",
+                                "oraclePx": "60000",
+                                "funding": "0.0001",
+                                "openInterest": "100",
+                                "dayNtlVlm": "1000000",
+                                "prevDayPx": "59000",
+                                "premium": "0.00001",
+                            }
+                        ),
                     },
                 }
             else:
@@ -157,6 +187,7 @@ class InitialSourceSupervisor(FeedSupervisor):
             frame = self.queue.get_nowait()
             self.queued_bytes -= len(frame.payload)
             await self._process(frame)
+            self.fixture_ready.set()
             await asyncio.Event().wait()
         finally:
             await self._shutdown()
@@ -1316,189 +1347,484 @@ def test_live_suspended_peer_does_not_reject_active_selection(tmp_path):
     asyncio.run(scenario())
 
 
-@pytest.fixture
-def cohort_product():
+def test_native_primary_is_exact_kraken_pair_without_implicit_context(tmp_path):
+    from src.workstation.adapters.kraken import KrakenAdapter
+
+    class QuietSupervisor(FeedSupervisor):
+        async def run(self):
+            self._running = True
+            self._start_epoch(False)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await self._shutdown()
+
+    async def scenario():
+        metadata = KrakenAdapter().parse_metadata(
+            json.dumps(
+                {
+                    "error": [],
+                    "result": {
+                        "BTCUSD": {
+                            "wsname": "BTC/USD",
+                            "base": "BTC",
+                            "quote": "USD",
+                            "lot_decimals": 8,
+                            "pair_decimals": 2,
+                            "tick_size": "0.01",
+                            "status": "online",
+                        }
+                    },
+                }
+            ).encode(),
+            fetch_wall_ns=1_700_000_000_000_000_000,
+        )
+        (reference,) = metadata.instruments
+        assert reference.instrument_id == "kraken:spot-v2:spot:BTC/USD"
+        unrelated = next(
+            spec.instrument
+            for spec in demo_source().streams
+            if spec.instrument.venue == "hyperliquid"
+        )
+        runtime, registry, _ = live_runtime(
+            tmp_path, instruments=(reference, unrelated)
+        )
+        registry._factory = QuietSupervisor
+        try:
+            session = await runtime.create("live", "live", reference.instrument_id)
+            frame = await session.frame()
+            assert frame["selection"] == {
+                "instrument_id": reference.instrument_id,
+                "metadata_status": reference.metadata_status,
+                "metadata_version": reference.metadata_version,
+                "comparison_ids": [],
+                "context_ids": [],
+            }
+            assert {status.key for status in registry.snapshot()} == runtime._live_keys(
+                reference.instrument_id
+            )
+            assert {spec.key.channel for spec in session.streams} == {"book", "trades"}
+            assert len(frame["market_readiness"]) == 1
+            row = frame["market_readiness"][0]
+            assert row["instrument_id"] == reference.instrument_id
+            assert not row["book"]["eligible"] and not row["trades"]["eligible"]
+            before = (session.generation, session.streams, session.source_identity)
+            with pytest.raises(ValueError):
+                await runtime.compare(
+                    session,
+                    str(session.generation),
+                    reference.instrument_id,
+                    True,
+                    "context",
+                )
+            assert (
+                session.generation,
+                session.streams,
+                session.source_identity,
+            ) == before
+        finally:
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("refusal", ("blocked", "suspended", "unsupported"))
+def test_rejected_primary_and_peer_leave_owned_primary_unchanged(tmp_path, refusal):
     from dataclasses import replace
 
-    from src.workstation.instruments import AssetIdentity
-
-    template = next(
-        spec.instrument
-        for spec in demo_source().streams
-        if spec.instrument.instrument_id == "binance-global:spot-v3:spot:BTCUSDT"
-    )
-
-    def make(
-        venue,
-        quote="USD",
-        market_type="spot",
-        *,
-        suffix="",
-        ticker=None,
-        base="BTC",
-        status="active",
-    ):
-        symbol = f"{base}{quote}{suffix}"
-        return replace(
-            template,
-            instrument_id=f"{venue}:cohort:{market_type}:{symbol}",
-            venue=venue,
-            native_symbol=symbol,
-            market_type=market_type,
-            base=AssetIdentity(base, base),
-            quote=AssetIdentity(quote, ticker or quote),
-            status=status,
+    async def scenario():
+        primary = next(
+            spec.instrument
+            for spec in demo_source().streams
+            if spec.instrument.venue == "hyperliquid"
+            and spec.instrument.base.ticker == "BTC"
         )
-
-    return make
-
-
-@pytest.mark.parametrize("primary_quote", ("USD", "USDT", "USDC"))
-def test_live_cohort_allows_only_exact_or_canonical_usd_family(
-    cohort_product, primary_quote
-):
-    from src.workstation.runtime import _live_cohort
-
-    selected = cohort_product("primary", primary_quote)
-    eligible = tuple(
-        cohort_product(f"peer-{quote}", quote) for quote in ("USD", "USDC", "USDT")
-    )
-    unrelated = tuple(
-        cohort_product(f"other-{index}", quote, ticker="USD")
-        for index, quote in enumerate(
-            ("BRL", "AED", "EUR", "ARS", "AUD", "USD1", "venue:USD", "usd", "BTC")
+        peer = replace(
+            primary,
+            instrument_id="hyperliquid:perp:perpetual:REFUSED",
+            native_symbol="REFUSED",
+            **(
+                {"status": refusal}
+                if refusal == "suspended"
+                else {"data_access": refusal}
+            ),
         )
-    )
-    inputs = (*unrelated, *eligible, selected)
-    cohort = _live_cohort(selected, inputs)
-    assert cohort == (selected, *eligible)
-    assert _live_cohort(selected, tuple(reversed(inputs))) == cohort
-    for actual, original in zip(cohort, (selected, *eligible)):
-        assert actual is original
+        runtime, registry, _ = live_runtime(tmp_path, instruments=(primary, peer))
+        try:
+            session = await runtime.create("live", "live", primary.instrument_id)
+            async with asyncio.timeout(5):
+                while session.delivery < 4:
+                    await asyncio.sleep(0.001)
+            before = (
+                session.generation,
+                session.source_identity,
+                session.engine,
+                session.paper,
+                tuple(session.history),
+                session.streams,
+            )
+            for operation in (
+                runtime.select(session, str(session.generation), peer.instrument_id),
+                runtime.compare(
+                    session, str(session.generation), peer.instrument_id, True
+                ),
+            ):
+                with pytest.raises(ValueError, match=refusal):
+                    await operation
+                assert (
+                    session.generation,
+                    session.source_identity,
+                    session.engine,
+                    session.paper,
+                    tuple(session.history),
+                    session.streams,
+                ) == before
+                assert session.status == "live"
+                assert all(
+                    status.key.instrument_id == primary.instrument_id
+                    for status in registry.snapshot()
+                )
+        finally:
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("primary_quote", ("venue:EUR", "BRL", "ETH", "usd", "USD1"))
-def test_live_cohort_non_usd_quotes_require_exact_asset_identity(
-    cohort_product, primary_quote
+def test_explicit_peer_and_context_preserve_primary_and_expose_owned_analytics(
+    tmp_path,
 ):
-    from src.workstation.runtime import _live_cohort
-
-    selected = cohort_product("primary", primary_quote, ticker="SAME")
-    exact = cohort_product("exact", primary_quote, ticker="DIFFERENT")
-    unrelated = tuple(
-        cohort_product(f"other-{index}", quote, ticker="SAME")
-        for index, quote in enumerate(("USD", "USDT", "USDC", "other:EUR", "EUR"))
+    from src.workstation.api import (
+        ContextRequest,
+        PaperConfigureRequest,
+        PaperOrderInput,
     )
-    assert _live_cohort(selected, (*unrelated, exact, selected)) == (selected, exact)
+
+    async def scenario():
+        instruments = tuple(
+            next(
+                spec.instrument
+                for spec in demo_source().streams
+                if spec.instrument.venue == "hyperliquid"
+                and spec.instrument.base.ticker == ticker
+            )
+            for ticker in ("BTC", "ETH")
+        )
+        runtime, registry, primary = live_runtime(tmp_path, instruments=instruments)
+        try:
+            session = await runtime.create("live", "live", primary.instrument_id)
+            async with asyncio.timeout(5):
+                while session.delivery < 4:
+                    await asyncio.sleep(0.001)
+            generation, source, engine, paper = (
+                session.generation,
+                session.source_identity,
+                session.engine,
+                session.paper,
+            )
+            prefix = tuple(session.history)
+            primary_streams = session.streams
+            identity = {"session_id": session.id, "generation": str(generation)}
+            await session.work(
+                session._paper_configure,
+                PaperConfigureRequest(
+                    **identity, **_perpetual_api_configuration(primary)
+                ),
+            )
+            opened = await session.work(
+                session._paper_order,
+                PaperOrderInput(**identity, side="buy", quantity="0.1"),
+            )
+            assert opened["snapshot"]["fills"]
+            current = await session.work(lambda: session.paper.snapshot(None))
+            from src.workstation.runtime import dto
+
+            accounting = {
+                field: dto(getattr(current, field))
+                for field in ("run", "orders", "fills")
+            }
+            peer = instruments[1]
+            await runtime.compare(session, str(generation), peer.instrument_id, True)
+            await runtime.compare(
+                session, str(generation), primary.instrument_id, True, "context"
+            )
+            async with asyncio.timeout(5):
+                while (
+                    session.delivery < 12
+                    or session.live_inflight
+                    or session.live_queue.qsize()
+                ):
+                    await asyncio.sleep(0.001)
+            frame = await session.frame()
+            assert frame["selection"]["comparison_ids"] == [peer.instrument_id]
+            assert frame["selection"]["context_ids"] == [primary.instrument_id]
+            assert all(row["book"]["eligible"] for row in frame["market_readiness"])
+            assert all(row["trades"]["eligible"] for row in frame["market_readiness"])
+            assert session.engine is engine and session.paper is paper
+            assert (session.generation, session.source_identity) == (generation, source)
+            assert tuple(session.history)[: len(prefix)] == prefix
+            assert session.streams[:2] == primary_streams
+            current = await session.work(lambda: session.paper.snapshot(None))
+            assert {
+                field: dto(getattr(current, field)) for field in accounting
+            } == accounting
+            peer_snapshot = await session.work(
+                session.engine.snapshot, peer.instrument_id, session.live_clock.reading
+            )
+            assert peer_snapshot.tape
+            context = await session.work(
+                session._context_query,
+                ContextRequest(session_id=session.id, generation=str(generation)),
+            )
+            observation = context["snapshot"]["contexts"][0]
+            assert observation["instrument"]["instrument_id"] == primary.instrument_id
+            assert observation["value"]["mark"] == "60000.5"
+            assert observation["value"]["open_interest"] == "100"
+            assert observation["eligibility"]["eligible"]
+            await runtime.compare(session, str(generation), peer.instrument_id, False)
+            await runtime.compare(
+                session, str(generation), primary.instrument_id, False, "context"
+            )
+            assert session.streams == primary_streams
+            assert (session.generation, session.source_identity) == (generation, source)
+            current = await session.work(lambda: session.paper.snapshot(None))
+            assert {
+                field: dto(getattr(current, field)) for field in accounting
+            } == accounting
+            assert session.paper.frozen_reason is None
+            assert tuple(session.history)[: len(prefix)] == prefix
+            assert {
+                status.key for status in registry.snapshot()
+            } == session.primary_keys
+        finally:
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("status", ("suspended", "delisted", "unavailable", "unknown"))
-def test_live_cohort_filters_inactive_and_other_base_products(cohort_product, status):
-    from src.workstation.runtime import _live_cohort
-
-    selected = cohort_product("primary")
-    inactive = cohort_product("peer", status=status)
-    active = cohort_product("peer", "USDT")
-    other_base = cohort_product("other-base", base="ETH")
-    assert _live_cohort(selected, (inactive, other_base, active)) == (selected, active)
-
-
-@pytest.mark.parametrize(
-    ("primary_quote", "quotes", "preferred"),
-    (
-        ("USD", ("USDT", "USDC", "USD"), "USD"),
-        ("USDT", ("USDT", "USDC", "USD"), "USDT"),
-        ("USDC", ("USDT", "USDC", "USD"), "USDC"),
-        ("USD", ("USDT", "USDC"), "USDT"),
-        ("USDT", ("USDC", "USD"), "USDC"),
-        ("USDC", ("USD",), "USD"),
-    ),
-)
-def test_live_cohort_ranks_exact_quote_then_family_then_native_id(
-    cohort_product, primary_quote, quotes, preferred
+@pytest.mark.parametrize("boundary", ("count", "bytes", "inflight"))
+def test_optional_peer_flood_fences_only_peer_and_reserves_primary_admission(
+    tmp_path, monkeypatch, boundary
 ):
-    from src.workstation.runtime import _live_cohort
+    from dataclasses import replace
+    from src.workstation.runtime import PEER_QUEUE_COUNT
+    from src.workstation import runtime as runtime_module
 
-    selected = cohort_product("primary", primary_quote, suffix="z")
-    same_group = cohort_product("primary", primary_quote, suffix="A")
-    peers = tuple(
-        cohort_product("peer", quote, suffix=suffix)
-        for quote in quotes
-        for suffix in ("a", "A")
-    )
-    expected = next(
-        item
-        for item in peers
-        if item.quote.asset_id == preferred and item.native_symbol.endswith("A")
-    )
-    inputs = (same_group, *peers)
-    cohort = _live_cohort(selected, inputs)
-    assert cohort == (selected, expected)
-    assert cohort[0] is selected
-    assert cohort[1] is expected
-    assert _live_cohort(selected, tuple(reversed(inputs))) == cohort
+    async def scenario():
+        instruments = tuple(
+            next(
+                spec.instrument
+                for spec in demo_source().streams
+                if spec.instrument.venue == "hyperliquid"
+                and spec.instrument.base.ticker == ticker
+            )
+            for ticker in ("BTC", "ETH")
+        )
+        runtime, registry, primary = live_runtime(tmp_path, instruments=instruments)
+        try:
+            session = await runtime.create("live", "live", primary.instrument_id)
+            await runtime.compare(
+                session, str(session.generation), instruments[1].instrument_id, True
+            )
+            async with asyncio.timeout(5):
+                while (
+                    session.delivery < 8
+                    or session.live_inflight
+                    or session.live_queue.qsize()
+                ):
+                    await asyncio.sleep(0.001)
+            peer_spec = next(
+                spec
+                for spec in session.streams
+                if spec.key.channel == "trades" and spec.instrument == instruments[1]
+            )
+            primary_prefix = tuple(
+                batch
+                for batch in session.history
+                if batch.events[0].key in session.primary_keys
+            )
+            generation = session.generation
+            async with session.lock:
+                base = session.live_clock.reading.mono_ns + 1
+                admitted = 2 if boundary == "bytes" else PEER_QUEUE_COUNT
+                for index in range(admitted + 2):
+                    events = tuple(
+                        replace(
+                            event,
+                            stream_id=peer_spec.stream_id,
+                            key=peer_spec.key,
+                            instrument_metadata_version=peer_spec.instrument.metadata_version,
+                        )
+                        for event in live_trade_events(
+                            session, primary, 100 + index, base + index
+                        )
+                    )
+                    if boundary == "bytes" and index == 0:
+                        monkeypatch.setattr(
+                            runtime_module, "PEER_QUEUE_BYTES", 2 * len(repr(events))
+                        )
+                    session.offer(events, session.live_books)
+                    if boundary == "inflight" and index == admitted - 1:
+                        async with asyncio.timeout(5):
+                            while not session.live_inflight:
+                                await asyncio.sleep(0)
+                assert peer_spec.key in session.peer_failures
+                assert session.status == "live" and session.generation == generation
+                assert session.peer_count == admitted
+                event = live_trade_events(session, primary, 1000, base + 1000)
+                session.offer(event, session.live_books)
+                assert (
+                    session.live_queue.qsize() + session.live_inflight == admitted + 1
+                )
+                assert (
+                    session.telemetry["queue_highwater_bytes"] >= session.live_bytes > 0
+                )
+            async with asyncio.timeout(5):
+                while session.live_queue.qsize() or session.live_inflight:
+                    await asyncio.sleep(0.001)
+            frame = await session.frame()
+            assert frame["health"]["ready"]
+            rows = {row["instrument_id"]: row for row in frame["market_readiness"]}
+            assert rows[primary.instrument_id]["trades"]["eligible"]
+            assert rows[instruments[1].instrument_id]["trades"]["state"] == "incomplete"
+            assert session.paper.frozen_reason is None
+            assert (
+                tuple(
+                    batch
+                    for batch in session.history
+                    if batch.events[0].key in session.primary_keys
+                )[: len(primary_prefix)]
+                == primary_prefix
+            )
+            assert session.peer_count == session.peer_bytes == 0
+            assert session.generation == generation
+        finally:
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
 
 
-def test_live_cohort_multi_quote_venues_cannot_starve_market_groups(cohort_product):
-    from src.workstation.runtime import _live_cohort
+def test_partial_peer_acquisition_failure_joins_only_new_owners(tmp_path):
+    async def scenario():
+        instruments = tuple(
+            next(
+                spec.instrument
+                for spec in demo_source().streams
+                if spec.instrument.venue == "hyperliquid"
+                and spec.instrument.base.ticker == ticker
+            )
+            for ticker in ("BTC", "ETH")
+        )
+        runtime, registry, primary = live_runtime(tmp_path, instruments=instruments)
+        try:
+            session = await runtime.create("live", "live", primary.instrument_id)
+            async with asyncio.timeout(5):
+                while (
+                    session.delivery < 4
+                    or session.live_inflight
+                    or session.live_queue.qsize()
+                ):
+                    await asyncio.sleep(0.001)
+            owned = {
+                (status.key, status.stream_id, status.connection_epoch)
+                for status in registry.snapshot()
+            }
+            prefix = tuple(session.history)
+            generation, fence = session.generation, session.source_identity
+            original_factory = registry._factory
+            attempts = 0
 
-    groups = (
-        ("coinbase", "spot"),
-        ("kraken", "spot"),
-        ("binance-us", "spot"),
-        ("binance-global", "spot"),
-        ("binance-global", "perpetual"),
-        ("hyperliquid", "spot"),
-        ("hyperliquid", "perpetual"),
-        ("okx", "spot"),
-        ("okx", "perpetual"),
-        ("bitget", "spot"),
-        ("bitget", "perpetual"),
-        ("kucoin", "spot"),
-        ("kucoin", "perpetual"),
-    )
-    selected = cohort_product("coinbase", suffix="selected")
-    inputs = tuple(
-        cohort_product(venue, quote, market, suffix=suffix)
-        for venue, market in groups
-        for quote in ("USD", "USDT", "USDC", "BRL", "EUR", "AED", "AUD", "USD1")
-        for suffix in ("A", "B")
-    )
-    cohort = _live_cohort(selected, inputs)
-    assert cohort[0] is selected
-    assert {(item.venue, item.market_type) for item in cohort} == set(groups)
-    assert len(cohort) == len(groups)
-    assert all(item.quote.asset_id == "USD" for item in cohort)
-    assert _live_cohort(selected, tuple(reversed(inputs))) == cohort
+            def refuse_second(*args, **kwargs):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 2:
+                    raise ValueError("peer admission refused")
+                return original_factory(*args, **kwargs)
+
+            registry._factory = refuse_second
+            with pytest.raises(ValueError, match="peer admission refused"):
+                await runtime.compare(
+                    session, str(generation), instruments[1].instrument_id, True
+                )
+            assert attempts == 2
+            assert session.status == "live"
+            assert (session.generation, session.source_identity) == (generation, fence)
+            assert tuple(session.history) == prefix
+            assert not session.peers
+            assert {
+                (status.key, status.stream_id, status.connection_epoch)
+                for status in registry.snapshot()
+            } == owned
+            frame = await session.frame()
+            assert frame["health"]["ready"]
+            assert frame["selection"]["comparison_ids"] == []
+            assert len(frame["market_readiness"]) == 1
+        finally:
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("selected_market", ("spot", "perpetual"))
-def test_live_cohort_bound_retains_exact_primary_and_prioritizes_selected_market(
-    cohort_product, selected_market
-):
-    from src.workstation.runtime import _live_cohort
+def test_cohort_recording_contains_explicit_owned_keys_not_foreign_owners(tmp_path):
+    async def scenario():
+        instruments = tuple(
+            next(
+                spec.instrument
+                for spec in demo_source().streams
+                if spec.instrument.venue == "hyperliquid"
+                and spec.instrument.base.ticker == ticker
+            )
+            for ticker in ("BTC", "ETH")
+        )
+        runtime, registry, primary = live_runtime(tmp_path, instruments=instruments)
+        try:
+            session = await runtime.create("live", "live", primary.instrument_id)
+            foreign = await runtime.create("live", "live", instruments[1].instrument_id)
+            frame = await session.frame()
+            assert {
+                row["key"]["instrument_id"] for row in frame["telemetry"]["ingestion"]
+            } == {primary.instrument_id}
+            first = await runtime.captures.start(session, "cohort")
+            first_id = first["recording_id"]
+            assert {
+                lease.key for lease in runtime.captures.active[first_id].binding.leases
+            } == session.primary_keys
+            await runtime.captures.stop(session, first_id)
+            await runtime.compare(
+                session, str(session.generation), instruments[1].instrument_id, True
+            )
+            await runtime.compare(
+                session, str(session.generation), primary.instrument_id, True, "context"
+            )
+            confirmed = session.live_keys
+            second = await runtime.captures.start(session, "cohort")
+            second_id = second["recording_id"]
+            assert {
+                lease.key for lease in runtime.captures.active[second_id].binding.leases
+            } == confirmed
+            await runtime.compare(
+                session, str(session.generation), instruments[1].instrument_id, False
+            )
+            assert {
+                lease.key for lease in runtime.captures.active[second_id].binding.leases
+            } == confirmed
+            assert foreign.status == "live"
+            await runtime.captures.stop(session, second_id)
+            assert second_id not in runtime.captures.active
+            assert all(
+                status.reference_count == 1
+                for status in registry.snapshot()
+                if status.key.instrument_id == instruments[1].instrument_id
+            )
+        finally:
+            await runtime.close()
+            await registry.close()
 
-    selected = cohort_product("zz-primary", market_type=selected_market, suffix="z")
-    same_group = cohort_product("zz-primary", market_type=selected_market, suffix="A")
-    inputs = (
-        same_group,
-        *(
-            cohort_product(f"venue-{index:02}", quote, market)
-            for index in range(20)
-            for market in ("spot", "perpetual")
-            for quote in ("USDT", "USDC", "USD")
-        ),
-    )
-    cohort = _live_cohort(selected, inputs)
-    assert len(cohort) == 16
-    assert cohort[0] is selected
-    assert [item.venue for item in cohort[1:]] == [
-        f"venue-{index:02}" for index in range(15)
-    ]
-    assert all(item.market_type == selected_market for item in cohort)
-    assert all(item.quote.asset_id == "USD" for item in cohort)
-    assert len({(item.venue, item.market_type) for item in cohort}) == len(cohort)
-    assert _live_cohort(selected, tuple(reversed(inputs))) == cohort
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("departed", (True, False))
@@ -2803,23 +3129,29 @@ def test_cancelled_native_candle_query_releases_capacity_without_cache(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("stage", ("start", "finalize", "catalog"))
 @pytest.mark.parametrize("cancel_capture", (False, True))
 def test_capture_disk_work_keeps_live_delivery_and_lifecycle_fence(
-    tmp_path, monkeypatch, cancel_capture
+    tmp_path, monkeypatch, cancel_capture, stage
 ):
     from types import SimpleNamespace
+    import httpx
+    from src.workstation.api import create_app
 
     async def scenario():
         runtime, registry, instrument = live_runtime(tmp_path)
         entered, release = threading.Event(), threading.Event()
         capture = selection = None
-        create = runtime.captures._create
+        client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(runtime)),
+            base_url="http://127.0.0.1",
+        )
 
-        def held_create(*args):
+        def held_disk(*args):
             entered.set()
             if not release.wait(15):
                 raise RuntimeError("capture disk worker was not released")
-            return create(*args)
+            return disk_work(*args)
 
         async def drain(session):
             async with asyncio.timeout(5):
@@ -2832,17 +3164,53 @@ def test_capture_disk_work_keeps_live_delivery_and_lifecycle_fence(
                 while session.delivery < 4:
                     await asyncio.sleep(0.001)
             await drain(session)
-            before = session.delivery
             generation = str(session.generation)
-            monkeypatch.setattr(runtime.captures, "_create", held_create)
-            capture = asyncio.create_task(
-                runtime.recording_action(
-                    SimpleNamespace(
-                        session_id=session.id, generation=generation, scope="instrument"
-                    )
+            request = SimpleNamespace(
+                session_id=session.id, generation=generation, scope="instrument"
+            )
+            restarted = ()
+            if stage == "start":
+                disk_owner, disk_method = runtime.captures, "_create"
+            else:
+                restarted = tuple(
+                    entry.supervisor
+                    for key, entry in registry._entries.items()
+                    if key in session.live_keys
+                    and str(key.instrument_id) == session.instrument_id
                 )
+                for supervisor in restarted:
+                    supervisor.fixture_ready.clear()
+                started = await runtime.recording_action(request)
+                async with asyncio.timeout(5):
+                    for supervisor in restarted:
+                        await supervisor.fixture_ready.wait()
+                request.id = started["recording_id"]
+                active = runtime.captures.active[request.id]
+                disk_owner, disk_method = (
+                    (active.recorder, "_finish")
+                    if stage == "finalize"
+                    else (runtime, "_capture_descriptor")
+                )
+            # Exercise cached discovery, without warming recorder initialization
+            # or descriptor verification before their actual held operation.
+            discovery = {}
+            for route in ("/api/v1/sources", "/api/v1/instruments?source_id=live"):
+                response = await client.get(route)
+                assert response.status_code == 200
+                discovery[route] = response.headers["etag"]
+            disk_work = getattr(disk_owner, disk_method)
+            monkeypatch.setattr(disk_owner, disk_method, held_disk)
+            for supervisor in restarted:
+                supervisor.fixture_ready.clear()
+            capture = asyncio.create_task(
+                runtime.recording_action(request, stop=stage != "start")
             )
             assert await asyncio.to_thread(entered.wait, 5)
+            async with asyncio.timeout(5):
+                for supervisor in restarted:
+                    await supervisor.fixture_ready.wait()
+            await drain(session)
+            before = session.delivery
             if cancel_capture:
                 capture.cancel()
                 await asyncio.sleep(0)
@@ -2862,7 +3230,7 @@ def test_capture_disk_work_keeps_live_delivery_and_lifecycle_fence(
                 and key.channel == "book"
             )
             # More than the unchanged queue count bound, delivered through the
-            # native decoder/reducer while real recorder creation is pending.
+            # native decoder/reducer while real capture disk work is pending.
             # Drain in bounded chunks, not by releasing the capture operation.
             for index in range(300):
                 feed._receive(
@@ -2891,7 +3259,17 @@ def test_capture_disk_work_keeps_live_delivery_and_lifecycle_fence(
                     boundary = await session.frame()
                     assert boundary["book"]["bids"][0]["quantity"] == str(index + 2)
             await drain(session)
-            frame = await session.frame()
+            # Go through the real route, including catalog-worker JSONResponse
+            # encoding, rather than stopping at the session's native snapshot.
+            async with asyncio.timeout(5):
+                response = await client.get("/api/v1/sessions/" + session.id)
+                assert response.status_code == 200
+                frame = response.json()
+                for route, etag in discovery.items():
+                    cached = await client.get(route, headers={"If-None-Match": etag})
+                    assert cached.status_code == 304
+                    assert cached.headers["etag"] == etag
+            assert not release.is_set()
             assert frame["status"] == "live"
             assert frame["book"]["bids"][0]["quantity"] == "301"
             assert session.delivery == before + 300
@@ -2911,14 +3289,21 @@ def test_capture_disk_work_keeps_live_delivery_and_lifecycle_fence(
                     await capture
             else:
                 result = await capture
-                assert result["recording_id"] in runtime.captures.active
+                assert result["recording_id"] in runtime.captures.rows
             selected = await selection
             assert selected["generation"] == str(int(generation) + 1)
-            # Cancellation joins the actual attachment before selection is
-            # allowed to change its frozen scope; it never abandons a recorder.
-            assert len(runtime.captures.active) == 1
-            active = next(iter(runtime.captures.active.values()))
-            assert active.owner == session.id
+            # Cancellation joins attachment or final publication before selection
+            # can change the frozen scope; it never abandons a recorder.
+            if stage == "start":
+                assert len(runtime.captures.active) == 1
+                active = next(iter(runtime.captures.active.values()))
+                assert active.owner == session.id
+            else:
+                assert not runtime.captures.active
+                row = runtime.captures.rows[request.id]
+                assert row["status"] == "complete"
+                assert row["source_id"] in runtime.capture_map
+                assert not active.recorder._thread.is_alive()
         finally:
             release.set()
             for task in (capture, selection):
@@ -2926,6 +3311,7 @@ def test_capture_disk_work_keeps_live_delivery_and_lifecycle_fence(
                     await asyncio.gather(task, return_exceptions=True)
             await runtime.close()
             await registry.close()
+            await client.aclose()
 
     asyncio.run(scenario())
 
@@ -4197,5 +4583,1031 @@ def test_live_drain_failure_during_stop_freezes_exact_accounting_prefix(
             release.set()
             await runtime.close()
             await registry.close()
+
+    asyncio.run(scenario())
+
+
+async def wait_fixture_gate(event, *, owner, detail):
+    """Bound a gate and surface a failed owner rather than waiting for its signal."""
+    waiter = asyncio.create_task(event.wait())
+    try:
+        done, _ = await asyncio.wait(
+            (waiter, owner), timeout=5, return_when=asyncio.FIRST_COMPLETED
+        )
+        if owner in done:
+            try:
+                owner.result()
+            except BaseException as error:
+                raise AssertionError(f"{detail}: owner exited before gate") from error
+            raise AssertionError(f"{detail}: owner completed before gate")
+        assert waiter in done, f"{detail}: gate not reached within 5 seconds"
+    finally:
+        waiter.cancel()
+        await asyncio.gather(waiter, return_exceptions=True)
+
+
+async def ready_fixture_entry(entry):
+    await wait_fixture_gate(
+        entry.supervisor.fixture_ready,
+        owner=entry.task,
+        detail=f"initial native delivery for {entry.supervisor.key}",
+    )
+
+
+async def drain_fixture_session(session):
+    """Join the real consumer, then deterministically deliver its accepted suffix."""
+    if session.live_task is not None:
+        session.live_task.cancel()
+        await asyncio.gather(session.live_task, return_exceptions=True)
+    async with session.lock:
+        while not session.live_queue.empty():
+            batch = session._take_live_batch(session.live_queue.get_nowait())
+            await session._consume_live_batch(batch, True)
+
+
+async def ready_fixture_session(runtime, registry, instrument):
+    session = await runtime.create("live", "live", instrument.instrument_id)
+    await asyncio.gather(
+        *(ready_fixture_entry(entry) for entry in registry._entries.values())
+    )
+    await drain_fixture_session(session)
+    return session
+
+
+async def publish_fixture_book(registry, instrument, quantity):
+    entry = next(
+        entry
+        for key, entry in registry._entries.items()
+        if key.instrument_id == instrument.instrument_id and key.channel == "book"
+    )
+    await ready_fixture_entry(entry)
+    feed = entry.supervisor
+    message = {
+        "channel": "l2Book",
+        "data": {
+            "coin": instrument.native_symbol,
+            "time": 1700000001000,
+            "levels": [
+                [{"px": "60000", "sz": str(quantity), "n": 1}],
+                [{"px": "60001", "sz": "2", "n": 1}],
+            ],
+        },
+    }
+    feed._receive(
+        json.dumps(message).encode(), "ws", "wss://api.hyperliquid.xyz/ws", feed.epoch
+    )
+    raw = feed.queue.get_nowait()
+    feed.queued_bytes -= len(raw.payload)
+    await feed._process(raw)
+
+
+@pytest.mark.parametrize("during_join", ("quiet", "book", "reset", "trade"))
+def test_shared_hot_peer_join_registers_exact_prefix_and_seeds_book(
+    tmp_path, monkeypatch, during_join
+):
+    from dataclasses import replace
+    from src.workstation.events import Control
+
+    async def scenario():
+        instruments = tuple(
+            next(
+                spec.instrument
+                for spec in demo_source().streams
+                if spec.instrument.venue == "hyperliquid"
+                and spec.instrument.base.ticker == ticker
+            )
+            for ticker in ("BTC", "ETH")
+        )
+        runtime, registry, primary = live_runtime(tmp_path, instruments=instruments)
+        entered, release = asyncio.Event(), asyncio.Event()
+        operation = None
+        try:
+            foreign = await ready_fixture_session(runtime, registry, instruments[1])
+            session = await ready_fixture_session(runtime, registry, primary)
+            prefix = tuple(session.history)
+            original_work = session.work
+
+            async def held_registration(fn, *args, **kwargs):
+                if fn == session._replace_live_streams:
+                    entered.set()
+                    await release.wait()
+                return await original_work(fn, *args, **kwargs)
+
+            monkeypatch.setattr(session, "work", held_registration)
+            operation = asyncio.create_task(
+                runtime.compare(
+                    session, str(session.generation), instruments[1].instrument_id, True
+                )
+            )
+            await asyncio.wait_for(entered.wait(), 5)
+            expected = None
+            if during_join == "book":
+                await publish_fixture_book(registry, instruments[1], 7)
+            elif during_join in ("reset", "trade"):
+                channel = "book" if during_join == "reset" else "trades"
+                template = next(
+                    event
+                    for batch in reversed(foreign.history)
+                    for event in batch.events
+                    if event.key.channel == channel
+                )
+                expected = replace(
+                    template,
+                    ingest_ordinal=template.ingest_ordinal + 100,
+                    receive_mono_ns=template.receive_mono_ns + 100,
+                    payload=Control("source_change", "authored_join_reset")
+                    if during_join == "reset"
+                    else replace(template.payload, trade_id="join-new-print"),
+                )
+                registry._processed((expected,), None)
+            release.set()
+            await operation
+            await drain_fixture_session(session)
+            assert tuple(session.history)[: len(prefix)] == prefix
+            peer_book = next(
+                (
+                    book
+                    for book in session.live_books
+                    if book.instrument_id == instruments[1].instrument_id
+                ),
+                None,
+            )
+            snapshot = await session.work(
+                session.engine.snapshot,
+                instruments[1].instrument_id,
+                session.live_clock.reading,
+            )
+            if during_join == "reset":
+                assert peer_book is None
+                assert any(expected in batch.events for batch in session.history)
+            else:
+                assert peer_book is not None
+                assert peer_book.bids[0].quantity == (7 if during_join == "book" else 1)
+                assert any(metric.value is not None for metric in snapshot.metrics)
+                assert bool(snapshot.tape) == (during_join == "trade")
+                if expected is not None:
+                    assert snapshot.tape[-1].trade.trade_id == "join-new-print"
+            assert all(
+                status.reference_count == 2
+                for status in registry.snapshot()
+                if status.key.instrument_id == instruments[1].instrument_id
+            )
+        finally:
+            release.set()
+            if operation:
+                await asyncio.gather(operation, return_exceptions=True)
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_peer_remove_joins_observer_filter_and_shared_lease_release(
+    tmp_path, monkeypatch
+):
+    async def scenario():
+        instruments = tuple(
+            next(
+                spec.instrument
+                for spec in demo_source().streams
+                if spec.instrument.venue == "hyperliquid"
+                and spec.instrument.base.ticker == ticker
+            )
+            for ticker in ("BTC", "ETH")
+        )
+        runtime, registry, primary = live_runtime(tmp_path, instruments=instruments)
+        entered, release = asyncio.Event(), asyncio.Event()
+        operation = None
+        try:
+            await ready_fixture_session(runtime, registry, instruments[1])
+            session = await ready_fixture_session(runtime, registry, primary)
+            await runtime.compare(
+                session, str(session.generation), instruments[1].instrument_id, True
+            )
+            original_work = session.work
+
+            async def held_removal(fn, *args, **kwargs):
+                if fn == session._replace_live_streams:
+                    entered.set()
+                    await release.wait()
+                return await original_work(fn, *args, **kwargs)
+
+            monkeypatch.setattr(session, "work", held_removal)
+            operation = asyncio.create_task(
+                runtime.compare(
+                    session,
+                    str(session.generation),
+                    instruments[1].instrument_id,
+                    False,
+                )
+            )
+            await asyncio.wait_for(entered.wait(), 5)
+            operation.cancel()
+            await original_work(lambda: None)
+            operation.cancel()
+            assert not operation.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await operation
+            assert not session.peers
+            assert session.live_keys == session.primary_keys
+            assert all(spec.instrument == primary for spec in session.streams)
+            assert all(
+                book.instrument_id == primary.instrument_id
+                for book in session.live_books
+            )
+            assert all(status.reference_count == 1 for status in registry.snapshot())
+            frame = await session.frame()
+            assert frame["selection"]["comparison_ids"] == []
+            assert frame["selection"]["instrument_id"] == primary.instrument_id
+        finally:
+            release.set()
+            if operation:
+                await asyncio.gather(operation, return_exceptions=True)
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancel_selection", (False, True))
+def test_same_primary_keeps_callback_through_all_peer_closes(
+    tmp_path, monkeypatch, cancel_selection
+):
+    from dataclasses import replace
+    from src.workstation.api import PaperConfigureRequest, PaperOrderInput
+    from src.workstation.events import Control
+
+    clock = [time.monotonic_ns(), time.time_ns()]
+    # Freeze source observation time only. asyncio deadlines use monotonic(),
+    # which must keep advancing while native workers and owner locks are joined.
+    monkeypatch.setattr(time, "monotonic_ns", lambda: clock[0])
+    monkeypatch.setattr(time, "time_ns", lambda: clock[1])
+
+    async def scenario():
+        primary = next(
+            spec.instrument
+            for spec in demo_source().streams
+            if spec.instrument.venue == "hyperliquid"
+            and spec.instrument.market_type == "spot"
+        )
+        peer = replace(
+            primary,
+            instrument_id="hyperliquid:info:spot:@999999",
+            native_symbol="@999999",
+            native_asset_id="999999",
+        )
+        runtime, registry, _ = live_runtime(tmp_path, instruments=(primary, peer))
+        entered, release, applied = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        operation = None
+        try:
+            session = await ready_fixture_session(runtime, registry, primary)
+            await runtime.compare(
+                session, str(session.generation), peer.instrument_id, True
+            )
+            await runtime.compare(
+                session, str(session.generation), primary.instrument_id, True, "context"
+            )
+            await asyncio.gather(
+                *(ready_fixture_entry(entry) for entry in registry._entries.values())
+            )
+            await drain_fixture_session(session)
+            identity = {"session_id": session.id, "generation": str(session.generation)}
+            await session.work(
+                session._paper_configure,
+                PaperConfigureRequest(
+                    **identity,
+                    balances=[
+                        {
+                            "venue": primary.venue,
+                            "asset_id": primary.quote.asset_id,
+                            "available": "100000",
+                        }
+                    ],
+                    fees=[
+                        {
+                            "instrument_id": primary.instrument_id,
+                            "fee_bps": "0",
+                            "fee_provenance": "authored regression",
+                            "fee_date": "2025-01-01",
+                            "fee_asset_id": primary.quote.asset_id,
+                        }
+                    ],
+                    order_latency_ns="1000000000",
+                ),
+            )
+            await session.work(
+                session._paper_order,
+                PaperOrderInput(
+                    **identity,
+                    instrument_id=primary.instrument_id,
+                    side="buy",
+                    quantity="1",
+                ),
+            )
+            owners = {client for client, _streams in session.peers.values()}
+            actual_release, actual_apply = registry.release_client, session._apply_live
+            released = []
+            loop = asyncio.get_running_loop()
+
+            async def held_release(client):
+                if client in owners:
+                    released.append(client)
+                    if len(released) == 1:
+                        entered.set()
+                        await asyncio.wait_for(release.wait(), 5)
+                await actual_release(client)
+
+            def observe_apply(events, books, event_bytes):
+                actual_apply(events, books, event_bytes)
+                if any(
+                    isinstance(event.payload, Control)
+                    and event.payload.reason_code == "during_peer_close"
+                    for event in events
+                ):
+                    loop.call_soon_threadsafe(applied.set)
+
+            monkeypatch.setattr(registry, "release_client", held_release)
+            monkeypatch.setattr(session, "_apply_live", observe_apply)
+            template = next(
+                event
+                for batch in reversed(session.history)
+                for event in batch.events
+                if event.key == session.key
+            )
+            operation = asyncio.create_task(
+                runtime.select(session, str(session.generation), primary.instrument_id)
+            )
+            await wait_fixture_gate(
+                entered, owner=operation, detail="first optional owner close"
+            )
+            assert session.lock.locked()
+            assert session.unsubscribe is not None
+            clock[0] += 2_000_000_000
+            clock[1] += 2_000_000_000
+            boundary = replace(
+                template,
+                ingest_ordinal=template.ingest_ordinal + 100,
+                receive_mono_ns=clock[0],
+                receive_wall_ns=clock[1],
+                process_start_mono_ns=None,
+                process_end_mono_ns=None,
+                publish_mono_ns=None,
+                raw_ref=None,
+                sequence=None,
+                checksum=None,
+                payload=Control("source_change", "during_peer_close"),
+            )
+            registry._processed((boundary,), None)
+            await wait_fixture_gate(
+                applied, owner=operation, detail="primary boundary during peer close"
+            )
+            frozen = await session.work(lambda: session.paper.snapshot(None))
+            assert frozen.orders[0].status == "pending" and not frozen.fills
+            assert "observation_gap" in frozen.reasons
+            if cancel_selection:
+                operation.cancel()
+                await session.work(lambda: None)
+                assert not operation.done()
+            release.set()
+            if cancel_selection:
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(operation, 5)
+            else:
+                frame = await asyncio.wait_for(operation, 5)
+                assert frame["selection"]["instrument_id"] == primary.instrument_id
+            assert set(released) == owners
+            assert not session.peers
+            assert all(
+                lease.client_id not in owners for lease in registry._leases.values()
+            )
+            after = await session.work(lambda: session.paper.snapshot(None))
+            assert after.orders == frozen.orders and after.fills == frozen.fills
+            assert after.balances == frozen.balances
+        finally:
+            release.set()
+            if operation:
+                await asyncio.wait_for(
+                    asyncio.gather(operation, return_exceptions=True), 5
+                )
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("pending_peer", (False, True))
+def test_peer_loss_is_ordered_before_later_primary_delivery_and_paper_command(
+    tmp_path, monkeypatch, pending_peer
+):
+    from dataclasses import replace
+    from src.workstation import runtime as runtime_module
+    from src.workstation.api import PaperConfigureRequest, PaperOrderInput, PaperQuery
+
+    clock = [time.monotonic_ns(), time.time_ns()]
+    monkeypatch.setattr(time, "monotonic_ns", lambda: clock[0])
+    monkeypatch.setattr(time, "time_ns", lambda: clock[1])
+
+    async def scenario():
+        primary = next(
+            spec.instrument
+            for spec in demo_source().streams
+            if spec.instrument.venue == "hyperliquid"
+            and spec.instrument.market_type == "spot"
+        )
+        peer = replace(
+            primary,
+            instrument_id="hyperliquid:info:spot:@999999",
+            native_symbol="@999999",
+            native_asset_id="999999",
+        )
+        runtime, registry, _ = live_runtime(tmp_path, instruments=(primary, peer))
+        try:
+            session = await ready_fixture_session(runtime, registry, primary)
+            await runtime.compare(
+                session, str(session.generation), peer.instrument_id, True
+            )
+            await asyncio.gather(
+                *(ready_fixture_entry(entry) for entry in registry._entries.values())
+            )
+            await drain_fixture_session(session)
+            identity = {"session_id": session.id, "generation": str(session.generation)}
+            await session.work(
+                session._paper_configure,
+                PaperConfigureRequest(
+                    **identity,
+                    balances=[
+                        {
+                            "venue": primary.venue,
+                            "asset_id": primary.quote.asset_id,
+                            "available": "100000",
+                        }
+                    ],
+                    fees=[
+                        {
+                            "instrument_id": instrument.instrument_id,
+                            "fee_bps": "0",
+                            "fee_provenance": "authored regression",
+                            "fee_date": "2025-01-01",
+                            "fee_asset_id": instrument.quote.asset_id,
+                        }
+                        for instrument in (primary, peer)
+                    ],
+                    order_latency_ns="1000000000",
+                ),
+            )
+            await session.work(
+                session._paper_order,
+                PaperOrderInput(
+                    **identity,
+                    instrument_id=peer.instrument_id
+                    if pending_peer
+                    else primary.instrument_id,
+                    side="buy",
+                    quantity="1",
+                ),
+            )
+            before = await session.work(lambda: session.paper.snapshot(None))
+            peer_book = next(
+                book
+                for book in session.live_books
+                if book.instrument_id == peer.instrument_id
+            )
+            template = next(
+                event
+                for batch in reversed(session.history)
+                for event in batch.events
+                if event.key == peer_book.key
+            )
+            monkeypatch.setattr(runtime_module, "PEER_QUEUE_COUNT", 2)
+            accepted = []
+            for index in range(3):
+                event = replace(
+                    template,
+                    ingest_ordinal=100 + index,
+                    receive_mono_ns=clock[0] + index + 1,
+                    receive_wall_ns=clock[1] + index + 1,
+                    process_start_mono_ns=None,
+                    process_end_mono_ns=None,
+                    publish_mono_ns=None,
+                    raw_ref=None,
+                )
+                book = replace(
+                    peer_book, asof=event.ref(), revision=peer_book.revision + index + 1
+                )
+                session.offer((event,), (book,))
+                if index < 2:
+                    accepted.append(event)
+            assert peer_book.key in session.peer_failures
+            with pytest.raises(
+                RuntimeFailure, match="paper observation prefix is pending"
+            ):
+                await session.work(session._paper_query, PaperQuery(**identity))
+            clock[0] += 2_000_000_000
+            clock[1] += 2_000_000_000
+            later = live_trade_events(session, primary, 200, clock[0])
+            session.offer(later, session.live_books)
+            await drain_fixture_session(session)
+            assert all(
+                any(event in batch.events for batch in session.history)
+                for event in accepted
+            )
+            assert any(later[0] in batch.events for batch in session.history)
+            after = await session.work(lambda: session.paper.snapshot(None))
+            if pending_peer:
+                assert after.fills == before.fills and after.balances == before.balances
+                assert after.orders == before.orders
+                assert "observation_gap" in after.reasons
+                assert after.at.mono_ns == accepted[-1].receive_mono_ns
+            else:
+                assert session.paper.frozen_reason is None
+                assert after.orders[0].status == "filled"
+                assert len(after.fills) == 1
+                assert after.fills[0].instrument_id == primary.instrument_id
+                with pytest.raises(RuntimeFailure, match="configured observed scope"):
+                    await session.work(
+                        session._paper_order,
+                        PaperOrderInput(
+                            **identity,
+                            instrument_id=peer.instrument_id,
+                            side="buy",
+                            quantity="1",
+                        ),
+                    )
+        finally:
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
+
+
+def test_peer_removal_fences_paper_before_post_cut_primary_delivery(
+    tmp_path, monkeypatch
+):
+    from dataclasses import replace
+    from src.workstation import runtime as runtime_module
+    from src.workstation.api import PaperConfigureRequest, PaperOrderInput, PaperQuery
+    from src.workstation.events import Control
+
+    clock = [time.monotonic_ns(), time.time_ns()]
+    monkeypatch.setattr(time, "monotonic_ns", lambda: clock[0])
+    monkeypatch.setattr(time, "time_ns", lambda: clock[1])
+
+    async def scenario():
+        primary = next(
+            spec.instrument
+            for spec in demo_source().streams
+            if spec.instrument.venue == "hyperliquid"
+            and spec.instrument.market_type == "spot"
+        )
+        peer = replace(
+            primary,
+            instrument_id="hyperliquid:info:spot:@999999",
+            native_symbol="@999999",
+            native_asset_id="999999",
+        )
+        runtime, registry, _ = live_runtime(tmp_path, instruments=(primary, peer))
+        entered, release, removing = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        operation = None
+        try:
+            session = await ready_fixture_session(runtime, registry, primary)
+            await runtime.compare(
+                session, str(session.generation), peer.instrument_id, True
+            )
+            await asyncio.gather(
+                *(ready_fixture_entry(entry) for entry in registry._entries.values())
+            )
+            await drain_fixture_session(session)
+            identity = {"session_id": session.id, "generation": str(session.generation)}
+            await session.work(
+                session._paper_configure,
+                PaperConfigureRequest(
+                    **identity,
+                    balances=[
+                        {
+                            "venue": peer.venue,
+                            "asset_id": peer.quote.asset_id,
+                            "available": "100000",
+                        }
+                    ],
+                    fees=[
+                        {
+                            "instrument_id": peer.instrument_id,
+                            "fee_bps": "0",
+                            "fee_provenance": "authored regression",
+                            "fee_date": "2025-01-01",
+                            "fee_asset_id": peer.quote.asset_id,
+                        }
+                    ],
+                    order_latency_ns="1000000000",
+                ),
+            )
+            await session.work(
+                session._paper_order,
+                PaperOrderInput(
+                    **identity,
+                    instrument_id=peer.instrument_id,
+                    side="buy",
+                    quantity="1",
+                ),
+            )
+            before = await session.work(lambda: session.paper.snapshot(None))
+            book = next(
+                book
+                for book in session.live_books
+                if book.instrument_id == peer.instrument_id
+            )
+            template = next(
+                event
+                for batch in reversed(session.history)
+                for event in batch.events
+                if event.key == book.key
+            )
+            original_work, original_join = session.work, runtime_module.join_owned
+
+            async def held_apply(fn, *args, **kwargs):
+                if fn == session._apply_live_batch and not entered.is_set():
+                    entered.set()
+                    await release.wait()
+                return await original_work(fn, *args, **kwargs)
+
+            def observe_join(awaitable):
+                if session.removing_stream_ids:
+                    removing.set()
+                return original_join(awaitable)
+
+            monkeypatch.setattr(session, "work", held_apply)
+            monkeypatch.setattr(runtime_module, "join_owned", observe_join)
+            first = live_trade_events(session, primary, 100, clock[0] + 1)
+            session.offer(first, session.live_books)
+            session.live_task = asyncio.create_task(session.consume_live())
+            await wait_fixture_gate(
+                entered,
+                owner=session.live_task,
+                detail="in-flight pre-removal delivery",
+            )
+            accepted = replace(
+                template,
+                ingest_ordinal=100,
+                receive_mono_ns=clock[0] + 2,
+                receive_wall_ns=clock[1] + 2,
+                process_start_mono_ns=None,
+                process_end_mono_ns=None,
+                publish_mono_ns=None,
+                raw_ref=None,
+            )
+            session.offer(
+                (accepted,),
+                (replace(book, asof=accepted.ref(), revision=book.revision + 1),),
+            )
+            frontier = session.live_admitted
+            operation = asyncio.create_task(
+                runtime.compare(
+                    session, str(session.generation), peer.instrument_id, False
+                )
+            )
+            await wait_fixture_gate(
+                removing, owner=operation, detail="removal joining the in-flight owner"
+            )
+            assert session.live_inflight == 1
+            reset = replace(
+                accepted,
+                ingest_ordinal=101,
+                receive_mono_ns=clock[0] + 3,
+                receive_wall_ns=clock[1] + 3,
+                payload=Control("source_change", "during_peer_removal"),
+                sequence=None,
+                checksum=None,
+            )
+            registry._processed((reset,), None)
+            assert session.live_admitted == frontier
+            clock[0] += 2_000_000_000
+            clock[1] += 2_000_000_000
+            later = live_trade_events(session, primary, 200, clock[0])
+            session.offer(later, registry.books())
+            with pytest.raises(
+                RuntimeFailure, match="paper observation prefix is pending"
+            ):
+                await session.work(session._paper_query, PaperQuery(**identity))
+            release.set()
+            await asyncio.wait_for(operation, 5)
+            await drain_fixture_session(session)
+            assert any(accepted in batch.events for batch in session.history)
+            assert any(later[0] in batch.events for batch in session.history)
+            assert not any(reset in batch.events for batch in session.history)
+            after = await session.work(lambda: session.paper.snapshot(None))
+            assert after.orders == before.orders
+            assert after.fills == before.fills and after.balances == before.balances
+            assert after.at.mono_ns == accepted.receive_mono_ns
+            assert "observation_gap" in after.reasons
+            assert json.loads(session.paper.frozen_reason.split(":", 1)[1])[
+                "reason"
+            ] == ("observation_departure")
+            assert session.live_processed == session.live_admitted
+            assert session.live_bytes == session.peer_bytes == session.peer_count == 0
+        finally:
+            release.set()
+            if operation:
+                await asyncio.wait_for(
+                    asyncio.gather(operation, return_exceptions=True), 5
+                )
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failed_channel", ("book", "trades"))
+def test_failed_peer_promotion_keeps_bootstrap_and_hot_primary_during_other_release(
+    tmp_path, monkeypatch, failed_channel
+):
+    from dataclasses import replace
+    from src.workstation import runtime as runtime_module
+    from src.workstation.events import Control
+
+    clock = [time.monotonic_ns(), time.time_ns()]
+    monkeypatch.setattr(time, "monotonic_ns", lambda: clock[0])
+    monkeypatch.setattr(time, "time_ns", lambda: clock[1])
+
+    async def scenario():
+        instruments = tuple(
+            next(
+                spec.instrument
+                for spec in demo_source().streams
+                if spec.instrument.venue == "hyperliquid"
+                and spec.instrument.base.ticker == ticker
+            )
+            for ticker in ("BTC", "ETH")
+        )
+        primary, peer = instruments
+        runtime, registry, _ = live_runtime(tmp_path, instruments=instruments)
+        initializing, initialize_release = asyncio.Event(), asyncio.Event()
+        closing, close_release = asyncio.Event(), asyncio.Event()
+        applied = (asyncio.Event(), asyncio.Event())
+        operation = None
+        try:
+            foreign = await ready_fixture_session(runtime, registry, peer)
+            session = await ready_fixture_session(runtime, registry, primary)
+            await runtime.compare(
+                session, str(session.generation), peer.instrument_id, True
+            )
+            await runtime.compare(
+                session, str(session.generation), primary.instrument_id, True, "context"
+            )
+            await asyncio.gather(
+                *(ready_fixture_entry(entry) for entry in registry._entries.values())
+            )
+            await drain_fixture_session(session)
+            template = next(
+                event
+                for batch in reversed(foreign.history)
+                for event in batch.events
+                if event.key.channel == failed_channel
+            )
+            original_owners = {spec.key: spec.stream_id for spec in foreign.streams}
+            monkeypatch.setattr(runtime_module, "PEER_QUEUE_COUNT", 2)
+            for index in range(3):
+                event = replace(
+                    template,
+                    ingest_ordinal=100 + index,
+                    receive_mono_ns=clock[0] + index + 1,
+                    receive_wall_ns=clock[1] + index + 1,
+                    process_start_mono_ns=None,
+                    process_end_mono_ns=None,
+                    publish_mono_ns=None,
+                    raw_ref=None,
+                )
+                session.offer((event,), registry.books())
+            await drain_fixture_session(session)
+            assert template.key in session.peer_failures
+            assert template.key in session.peer_settled
+            assert session.telemetry["overflows"] == 1
+            assert session.status == "live"
+            clock[0] += 10
+            clock[1] += 10
+            closing_client = session.peers[("context", primary.instrument_id)][0]
+            original_work = session.work
+            original_release, original_apply = (
+                registry.release_client,
+                session._apply_live,
+            )
+            loop = asyncio.get_running_loop()
+            deliveries = []
+
+            async def held_initialize(fn, *args, **kwargs):
+                if fn == session._initialize_live:
+                    initializing.set()
+                    await initialize_release.wait()
+                return await original_work(fn, *args, **kwargs)
+
+            async def held_release(client):
+                if client == closing_client:
+                    closing.set()
+                    await close_release.wait()
+                await original_release(client)
+
+            def observe_apply(events, books, event_bytes):
+                original_apply(events, books, event_bytes)
+                for index, event in enumerate(deliveries):
+                    if event in events:
+                        loop.call_soon_threadsafe(applied[index].set)
+
+            def publish(index):
+                clock[0] += 1
+                clock[1] += 1
+                event = replace(
+                    template,
+                    ingest_ordinal=1000 + index,
+                    receive_mono_ns=clock[0],
+                    receive_wall_ns=clock[1],
+                    process_start_mono_ns=None,
+                    process_end_mono_ns=None,
+                    publish_mono_ns=None,
+                    raw_ref=None,
+                    sequence=None,
+                    checksum=None,
+                    payload=Control("source_change", f"promoted-{index}")
+                    if failed_channel == "book"
+                    else replace(
+                        template.payload,
+                        trade_id=f"promoted-{index}",
+                        dedup_key=f"promoted-{index}",
+                    ),
+                )
+                deliveries.append(event)
+                registry._processed((event,), None)
+
+            monkeypatch.setattr(session, "work", held_initialize)
+            monkeypatch.setattr(registry, "release_client", held_release)
+            monkeypatch.setattr(session, "_apply_live", observe_apply)
+            operation = asyncio.create_task(
+                runtime.select(session, str(session.generation), peer.instrument_id)
+            )
+            await wait_fixture_gate(
+                initializing, owner=operation, detail="new primary baseline sampled"
+            )
+            publish(0)
+            initialize_release.set()
+            await wait_fixture_gate(
+                closing, owner=operation, detail="unrelated optional owner release"
+            )
+            await wait_fixture_gate(
+                applied[0], owner=operation, detail="post-baseline bootstrap delivery"
+            )
+            publish(1)
+            await wait_fixture_gate(
+                applied[1],
+                owner=operation,
+                detail="hot primary during optional release",
+            )
+            assert all(
+                status.stream_id == original_owners[status.key]
+                and status.reference_count == 2
+                for status in registry.snapshot()
+                if status.key.instrument_id == peer.instrument_id
+            )
+            assert not session.peer_failures and not session.peer_settled
+            close_release.set()
+            frame = await asyncio.wait_for(operation, 5)
+            assert frame["selection"]["instrument_id"] == peer.instrument_id
+            assert all(
+                any(event in batch.events for batch in session.history)
+                for event in deliveries
+            )
+            if failed_channel == "book":
+                assert not any(book.key == template.key for book in session.live_books)
+            else:
+                snapshot = await session.work(
+                    session.engine.snapshot,
+                    peer.instrument_id,
+                    session.live_clock.reading,
+                )
+                assert [entry.trade.trade_id for entry in snapshot.tape] == [
+                    "promoted-0",
+                    "promoted-1",
+                ]
+            assert session.telemetry["overflows"] == 1
+        finally:
+            initialize_release.set()
+            close_release.set()
+            if operation:
+                await asyncio.wait_for(
+                    asyncio.gather(operation, return_exceptions=True), 5
+                )
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
+
+
+def test_explicit_context_remains_queryable_without_candle_membership(tmp_path):
+    from dataclasses import replace
+    from src.workstation.api import ContextRequest
+
+    async def scenario():
+        primary = next(
+            spec.instrument
+            for spec in demo_source().streams
+            if spec.instrument.venue == "hyperliquid"
+            and spec.instrument.base.ticker == "BTC"
+        )
+        peer = replace(
+            primary,
+            instrument_id="hyperliquid:info:perpetual:BTCALT",
+            native_symbol="BTCALT",
+            native_asset_id="999999",
+        )
+        unrelated = next(
+            spec.instrument
+            for spec in demo_source().streams
+            if spec.instrument.venue == "hyperliquid"
+            and spec.instrument.base.ticker == "ETH"
+        )
+        runtime, registry, _ = live_runtime(
+            tmp_path, instruments=(primary, peer, unrelated)
+        )
+        try:
+            session = await ready_fixture_session(runtime, registry, primary)
+            for instrument in (peer, unrelated):
+                await runtime.compare(
+                    session,
+                    str(session.generation),
+                    instrument.instrument_id,
+                    True,
+                    "context",
+                )
+            await asyncio.gather(
+                *(ready_fixture_entry(entry) for entry in registry._entries.values())
+            )
+            await drain_fixture_session(session)
+            result = await session.work(
+                session._context_query,
+                ContextRequest(
+                    session_id=session.id,
+                    generation=str(session.generation),
+                ),
+            )
+            observations = {
+                row["instrument"]["instrument_id"]: row
+                for row in result["snapshot"]["contexts"]
+            }
+            assert (
+                observations[unrelated.instrument_id]["value"]["open_interest"] == "100"
+            )
+            assert observations[peer.instrument_id]["value"]["mark"] == "60000.5"
+            with pytest.raises(
+                RuntimeFailure, match="not an active pinned native cohort"
+            ):
+                await session.work(
+                    session._candle_input,
+                    "1m",
+                    10,
+                    (primary.instrument_id, peer.instrument_id),
+                )
+            assert all(
+                status.key.channel in ("reference", "context")
+                for status in registry.snapshot()
+                if status.key.instrument_id
+                in (peer.instrument_id, unrelated.instrument_id)
+            )
+        finally:
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
+
+
+def test_mounted_controlled_recording_uses_shared_synthetic_classifier(
+    tmp_path, monkeypatch
+):
+    from dataclasses import replace
+
+    async def scenario():
+        with await create_demo(tmp_path / "controlled", duration_seconds=1) as capture:
+            path = capture.reader.path
+        runtime = TerminalRuntime(captures=(path,))
+        original = runtime._capture_descriptor
+
+        def controlled_descriptor(location):
+            manifest, identity = original(location)
+            # An authored descriptor with the current controlled-evidence marker,
+            # not the legacy demo fixture keys. Never rewrite recorded evidence.
+            return replace(
+                manifest, config=(("evidence_class", "synthetic_controlled"),)
+            ), identity
+
+        monkeypatch.setattr(runtime, "_capture_descriptor", controlled_descriptor)
+        try:
+            await runtime.start()
+            await runtime.demo_task
+            mounted = next(
+                source
+                for source in runtime.sources.values()
+                if source["mode"] == "replay"
+            )
+            assert mounted["status"] == "ready"
+            assert mounted["synthetic"] is True
+        finally:
+            await runtime.close()
 
     asyncio.run(scenario())

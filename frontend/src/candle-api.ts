@@ -192,11 +192,14 @@ export function useCandleHistory(frame: Frame | null, interval: string, active: 
   const session = frame?.session_id ?? '';
   const generation = frame?.generation ?? '';
   const instrument = frame?.selection.instrument_id ?? '';
-  const cohortKey = JSON.stringify(source === 'venue_ohlcv' ? [instrument] : candleInstrumentIds(instrument, instrumentIds));
-  const blockedReason = candleSourceBlock(source, instrument, instrumentIds, cohortReady);
+  const blockedReason = source === 'session_trades' && frame?.source.mode === 'live' &&
+      instrumentIds.some(id => id !== instrument && !frame.selection.comparison_ids?.includes(id))
+      ? 'Choose only explicitly admitted comparison markets.'
+      : candleSourceBlock(source, instrument, instrumentIds, cohortReady);
+  const cohortKey = JSON.stringify(blockedReason ? [] : source === 'venue_ohlcv' ? [instrument] : candleInstrumentIds(instrument, instrumentIds));
   const usable = !blockedReason && candleQueryUsable(frame, connected, source);
   const query = useMemo(() => {
-    // The full identity also fences source mode/readiness changes absent from the request body.
+    // Identity and admission changes fence cached bars before the display cohort catches up.
     void identity;
     return new CandleHistoryQuery({ session_id: session, generation, instrument_id: instrument, interval, source,
       instrument_ids: JSON.parse(cohortKey) as string[] }, fetchCandlePage);

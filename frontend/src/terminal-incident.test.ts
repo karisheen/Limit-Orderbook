@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { terminalDiagnosticReasons, terminalIncidents, terminalSourceLabel } from './terminal-incident.ts';
+import { terminalDiagnosticReasons, terminalIncidents, terminalSourceLabel, traderReason } from './terminal-incident.ts';
 import type { TerminalIncidentInput } from './terminal-incident.ts';
 import type { Frame } from './api';
 
@@ -67,9 +67,15 @@ test('all-provider availability never becomes selected Coinbase or Hyperliquid e
     const incidents = terminalIncidents({ ...ready, ready: false, connection: 'Disconnected',
       frameError: 'selected transport failed', qualityReasons: degraded.selectedReasons });
     assert.deepEqual(incidents.map(item => item.id), ['frame', 'transport', 'readiness']);
-    assert.match(incidents[2].message, /metadata_unavailable; http_status_403; sequence_gap; capture_incomplete/);
+    assert.match(incidents[2].message, /not verified.*declined access.*rebuilding.*coverage is incomplete/);
     assert.doesNotMatch(incidents[2].message, /binance|bybit/);
   }
+});
+
+test('a healthy bounded ladder describes its coverage rather than reporting an unknown operation', () => {
+  assert.match(traderReason('partial_depth_coverage'), /subscribed depth.*not the full order book/);
+  assert.match(traderReason('display_quantum_not_native_tick'), /display price step.*venue tick size is unverified/);
+  assert.deepEqual(terminalIncidents({ ...ready, qualityReasons: ['partial_depth_coverage'] }), []);
 });
 
 test('non-live source reasons stay separate from selected-book evidence and empty frames stay empty', () => {
@@ -80,7 +86,7 @@ test('non-live source reasons stay separate from selected-book evidence and empt
   assert.deepEqual(terminalDiagnosticReasons(null), { selectedReasons: [], sourceReasons: [], providerReasons: [] });
   const incidents = terminalIncidents({ ...ready, source: syntheticReplay, sourceReasons: scoped.sourceReasons });
   assert.equal(incidents[0].id, 'source');
-  assert.match(incidents[0].message, /capture_incomplete/);
+  assert.match(incidents[0].message, /Recording coverage is incomplete/);
 });
 
 test('provider diagnostics never remove the same raw reason from selected health', () => {
@@ -97,8 +103,8 @@ test('one primary incident has deterministic precedence without discarding concu
     status: 'seeking', source: syntheticDemo, qualityReasons: ['analytical_queue_overflow'] });
   assert.deepEqual(incidents.map(item => item.id), ['overflow', 'terminal', 'frame', 'transport', 'seeking', 'catalog', 'storage', 'synthetic']);
   assert.equal(incidents[0].recovery, 'diagnostics');
-  assert.equal(incidents.find(item => item.id === 'frame')?.message, 'native failed');
-  assert.equal(incidents.find(item => item.id === 'storage')?.message, 'quota denied');
+  assert.equal(incidents.find(item => item.id === 'frame')?.message, traderReason('native failed'));
+  assert.match(incidents.find(item => item.id === 'storage')?.message ?? '', /settings could not be saved.*remain in memory/);
 });
 
 test('recovery reveals remaining incident rather than retaining a stale error', () => {
@@ -110,7 +116,7 @@ test('recovery reveals remaining incident rather than retaining a stale error', 
 test('connected transport does not make invalid source evidence ready', () => {
   const incidents = terminalIncidents({ ...ready, ready: false, qualityReasons: ['sequence_gap'] });
   assert.equal(incidents[0].id, 'readiness');
-  assert.match(incidents[0].message, /sequence_gap/);
+  assert.match(incidents[0].message, /Book verification is rebuilding/);
   assert.equal(terminalIncidents({ ...ready, status: 'unavailable' })[0].id, 'readiness');
 });
 
@@ -125,8 +131,8 @@ test('collector overflow reported only as an error never offers reconnect as its
     const incidents = terminalIncidents({ ...ready, ...failure });
     assert.equal(incidents[0].id, 'overflow');
     assert.equal(incidents[0].recovery, 'diagnostics');
-    assert.match(incidents[0].message, /Operator.*collector capacity/);
-    assert.match(incidents[0].message, /analytical history lost/);
+    assert.match(incidents[0].message, /history was lost at capacity/);
+    assert.match(incidents[0].message, /Inspect Diagnostics/);
     assert.match(incidents[0].message, /cannot recover missing observations/);
     assert.ok(incidents.every(item => item.recovery !== 'reconnect'));
   }
@@ -143,8 +149,100 @@ test('an ambiguous mutation deadline preserves the owner and never proposes reco
   const terminalError = 'Mutation response timed out after 15 seconds. Outcome is ambiguous: the server may have committed it. Inspect current selection, replay or paper run state before any deliberate retry. No automatic retry or session replacement was made.';
   const incidents = terminalIncidents({ ...ready, terminalError });
   assert.equal(incidents[0].id, 'ambiguous');
-  assert.equal(incidents[0].message, terminalError);
+  assert.match(incidents[0].message, /Action outcome unknown.*do not repeat/i);
   assert.equal(incidents[0].recovery, 'diagnostics');
   assert.ok(incidents.every(incident => incident.recovery !== 'reconnect'));
-  assert.equal(terminalIncidents({ ...ready, terminalError: 'socket failed' })[0].recovery, 'reconnect');
+  assert.equal(terminalIncidents({ ...ready, terminalError: 'socket failed' })[0].recovery, 'diagnostics');
+});
+
+test('trader incidents distinguish access, support, pacing, outage and observation states without leaking raw errors', () => {
+  const cases: [string, RegExp][] = [
+    ['kraken:http_status_403: internal upstream payload', /declined access.*blocked/],
+    ['http_status_451', /declined access.*blocked/],
+    ['metadata_access_denied', /declined market details.*not verified/],
+    ['unsupported_channel', /not supported/],
+    ['HTTP 429: payload', /limiting requests.*retry window/],
+    ['http_status_503', /temporarily unavailable/],
+    ['book_stale', /observation is stale/],
+    ['sequence_gap', /rebuilding.*not current/],
+    ['waiting_for_first_trade', /Waiting for a qualifying trade/],
+    ['mutation_pending', /Waiting for confirmation/],
+    ['analytical_queue_overflow', /Order-flow history was lost.*cannot recover/],
+    ['raw_queue_overflow', /lost before recording.*incomplete/],
+    ['writer_queue_full', /Recording capacity.*incomplete/],
+    ['capture_incomplete', /Recording coverage is incomplete/],
+    ['disk_write_failed', /Storage could not complete/],
+    ['disconnected', /Connection lost/],
+  ];
+  for (const [reason, copy] of cases) {
+    assert.match(traderReason(reason), copy);
+    assert.doesNotMatch(traderReason(reason), /internal upstream payload/);
+  }
+  assert.equal(traderReason('arbitrary upstream text: secret/location'), traderReason('another unknown reason'));
+  assert.doesNotMatch(traderReason('arbitrary upstream text: secret/location'), /secret|location|arbitrary/);
+  assert.match(traderReason('Source directory is stale; refresh failed: HTTP 503: internal payload'), /Source directory could not be refreshed.*separate readiness/);
+  assert.match(traderReason('Selected metadata is stale; catalog refresh failed: HTTP 503: internal payload'), /Selected contract details could not be refreshed/);
+});
+
+test('pane draw failure explains withheld freshness and acknowledgment without exposing the exception', () => {
+  const message = traderReason('chart_draw_failed');
+  assert.match(message, /pane could not draw the chart/);
+  assert.match(message, /Displayed freshness is unavailable and paint acknowledgement is withheld/);
+  assert.match(message, /Exact measurement, then Renderer diagnostics/);
+  assert.equal(traderReason('Injected Canvas2D paint failure'), traderReason('another unknown reason'));
+});
+
+test('both API and mutation deadlines remain unknown even when transport disconnects', () => {
+  for (const terminalError of [
+    'API response timed out after 30 seconds. Outcome is ambiguous: the server may have committed the mutation.',
+    'Mutation response timed out after 15 seconds. Outcome is ambiguous:',
+  ]) {
+    const incidents = terminalIncidents({ ...ready, terminalError, connection: 'Disconnected' });
+    assert.equal(incidents[0].id, 'ambiguous');
+    assert.ok(incidents.every(incident => incident.recovery !== 'reconnect'));
+    assert.doesNotMatch(incidents.map(incident => incident.message).join(' '), /retry|committed|30 seconds/);
+  }
+  assert.match(traderReason('recording_stop_reconciling'), /Stop not confirmed.*Checking the recording list.*do not submit another stop/);
+  assert.match(traderReason('recording_start_reconciling'), /start not confirmed.*do not start another capture/);
+});
+
+test('feed continuity gaps and resets do not claim permanent recording loss', () => {
+  for (const reason of ['gap', 'native gap', 'continuity_lost']) {
+    assert.match(traderReason(reason), /continuity is split.*does not establish recording loss/);
+    assert.doesNotMatch(traderReason(reason), /coverage is incomplete|observations were lost|cannot recover/);
+  }
+  for (const reason of ['reset', 'native reset', 'source_reset']) {
+    assert.match(traderReason(reason), /new observation segment.*does not establish recording loss/);
+    assert.doesNotMatch(traderReason(reason), /coverage is incomplete|observations were lost|cannot recover/);
+  }
+  assert.match(traderReason('capture_incomplete'), /Recording coverage is incomplete/);
+});
+
+test('catalog refresh copy retains refusal and retry-window distinctions without attributing them to the current book', () => {
+  assert.match(traderReason('Source directory is stale; refresh failed: HTTP 403: upstream denial'), /Source directory could not be refreshed.*declined access.*separate readiness/);
+  assert.match(traderReason('Selected metadata is stale; catalog refresh failed: HTTP 429: upstream detail'), /Selected contract details could not be refreshed.*limiting requests.*retry window/);
+  assert.match(traderReason('Selected metadata is stale; catalog refresh failed: HTTP 503: upstream detail'), /Selected contract details could not be refreshed.*temporarily unavailable/);
+});
+
+test('exact restore incidents retain requested identity, distinct known refusal and deliberate recovery', () => {
+  const id = 'kraken:spot-v2:spot:BTC/USD';
+  const cases: [string, RegExp][] = [
+    ['not listed in this source catalog', /is not listed/],
+    ['listing status is suspended', /is suspended/],
+    ['listing status is delisted', /has been delisted/],
+    ['blocked: the provider declined data access', /is blocked.*declined data access/],
+    ['unsupported: this provider does not support data access for this product', /is unsupported/],
+    ['data access is unavailable', /has unavailable data access/],
+  ];
+  for (const [reason, copy] of cases) {
+    const terminalError = `Requested exact market ${id}: ${reason}. Choose an eligible exact market explicitly; no other primary was selected.`;
+    const incident = terminalIncidents({ ...ready, terminalError, connection: 'Selection unavailable', source: null })[0]!;
+    assert.ok(incident.message.includes(id));
+    assert.match(incident.message, copy);
+    assert.match(incident.message, /Choose an eligible exact market explicitly; no substitute was selected/);
+    assert.equal(incident.recovery, 'diagnostics');
+  }
+  const unexpected = `Requested exact market ${id}: provider private message. Choose an eligible exact market explicitly; no other primary was selected.`;
+  assert.doesNotMatch(traderReason(unexpected), /provider private message/);
+  assert.doesNotMatch(traderReason(`${unexpected}\nextra raw provider payload`), /private message|raw provider payload/);
 });

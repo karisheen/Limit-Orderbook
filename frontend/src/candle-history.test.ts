@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CandleHistoryQuery, candleQueryUsable } from './candle-api.ts';
 import type { CandlePageRequest, CandlePageTransport } from './candle-api.ts';
-import type { Frame } from './api.ts';
-import { MAX_RETAINED_CANDLES, mergeCandleHistory, normalizeCandlePage, validateCandles } from './candle-model.ts';
+import type { Frame, Metric } from './api.ts';
+import { MAX_RETAINED_CANDLES, candleHorizon, mergeCandleHistory, nativePriceEvidence, normalizeCandlePage, rollingFlowLabel, validateCandles } from './candle-model.ts';
 import type { CandleHistory, CandleRequestIdentity, PriceCandle } from './candle-model.ts';
 
 const origin = 1_704_067_200_000_000_000n;
@@ -322,8 +322,10 @@ test('a response for the wrong pagination boundary retains prior candles and all
 });
 
 test('venue history survives analytical failure but transport and lifecycle boundaries remain gated', () => {
-  const frame: Pick<Frame, 'session_id' | 'generation' | 'selection' | 'status'> = {
+  const frame: Pick<Frame, 'session_id' | 'generation' | 'selection' | 'status' | 'source'> = {
     session_id: expected.session_id, generation: expected.generation, status: 'live',
+    source: { id: 'live', mode: 'live', label: 'Live', status: 'available', synthetic: false,
+      recording: false, duration_ns: null, streams: 1, reasons: [] },
     selection: { instrument_id: expected.instrument_id, metadata_status: null, metadata_version: null },
   };
   for (const status of ['live', 'paused', 'playing', 'ended', 'unavailable', 'error'] as const) {
@@ -332,6 +334,13 @@ test('venue history survives analytical failure but transport and lifecycle boun
     assert.equal(candleQueryUsable(current, true, 'session_trades'), !['unavailable', 'error'].includes(status), status);
     assert.equal(candleQueryUsable(current, false, 'venue_ohlcv'), false, status);
     assert.equal(candleQueryUsable(current, false, 'session_trades'), false, status);
+  }
+  for (const mode of ['demo', 'replay'] as const) {
+    const current = { ...frame, source: { ...frame.source, mode } };
+    // Explicit reference requests are local; provider refusal belongs to the server.
+    assert.equal(candleQueryUsable(current, true, 'venue_ohlcv'), true, mode);
+    assert.equal(candleQueryUsable(current, true, 'session_trades'), true, mode);
+    assert.equal(candleQueryUsable({ ...current, status: 'unavailable' }, true, 'venue_ohlcv'), true, mode);
   }
   for (const source of ['venue_ohlcv', 'session_trades'] as const) {
     for (const status of ['loading', 'seeking'] as const) assert.equal(candleQueryUsable({ ...frame, status }, true, source), false);
@@ -427,4 +436,73 @@ test('venue unavailability keeps verified history stale rather than replacing it
   assert.match(query.getSnapshot().error!, /provider_unavailable/);
   assert.deepEqual(query.getSnapshot().data!.candles.map(candle => candle.start_ns), [3, 4].map(timestamp));
   assert.equal(query.getSnapshot().hasMore, true);
+});
+
+test('one execution in a forming daily bar cannot establish an hour or day of retained price', () => {
+  const history = observedPage([0], { interval: '1d', candles: [{ ...bar(0), end_ns: timestamp(1440), closed: false }],
+    coverage_start_ns: timestamp(5), coverage_end_ns: timestamp(5) });
+  const horizon = candleHorizon(history);
+  assert.equal(horizon.start, BigInt(timestamp(5)));
+  assert.equal(horizon.end, BigInt(timestamp(5)));
+  assert.equal(horizon.span, 0n);
+  assert.equal(candleHorizon({ ...history, coverage_end_ns: timestamp(65) }).span, 60n * minute);
+});
+
+test('forming provider bounds stop at fetch observation even after older-page merging', () => {
+  const forming = page([0], null, { interval: '1d', candles: [{ ...bar(0), end_ns: timestamp(1440), closed: false }],
+    coverage_end_ns: timestamp(1440), fetched_at_ns: timestamp(5) });
+  assert.equal(candleHorizon(forming).end, BigInt(timestamp(5)));
+  const older = page([-1440], timestamp(0), { interval: '1d', candles: [{ ...bar(-1440), end_ns: timestamp(0) }],
+    coverage_end_ns: timestamp(0) });
+  const merged = mergeCandleHistory(forming, older, true).data;
+  assert.equal(merged.coverage_end_ns, timestamp(5));
+  assert.equal(candleHorizon(merged).span, 1445n * minute);
+  assert.equal(candleHorizon(page([0, 3])).gaps, 1);
+  assert.equal(candleHorizon({ ...forming, coverage_end_ns: null }).span, 0n);
+});
+
+function flowFrame(eligible = true, reasons: string[] = []): Frame {
+  const metric: Metric = { name: 'cvd_base', value: eligible ? '2' : null, unit: 'BTC', instrument_id: 'native', venue: 'native',
+    asof: { session_id: 'session', ingest_ordinal: '1', event_index: '0', clock_id: 'clock',
+      receive_wall_ns: timestamp(2), receive_mono_ns: '120000000000', exchange_event_wall_ns: null },
+    window: { start_mono_ns: '60000000000', end_mono_ns: '120000000000', clock_id: 'clock', definition: 'receive_time_(start,end]' },
+    eligibility: { eligible, reasons }, formula_version: 'receive-window-known-aggressor-buy-minus-sell-v1', config_hash: 'config',
+    quality: { last_print_mono_ns: '119000000000', clock_id: 'clock' }, references: [] };
+  return { session_id: 'session', generation: '1', source: { id: 'source' }, selection: { instrument_id: 'native' },
+    status: 'paused', analytics: { instrument_id: 'native', metrics: [metric], tape: [], reasons } } as unknown as Frame;
+}
+
+test('native rolling flow retains its last accepted dated window after a gap, not a calendar minute', () => {
+  const ready = nativePriceEvidence(flowFrame(), null);
+  assert.equal(ready.accepted, true);
+  assert.match(rollingFlowLabel(ready.metric!), /cvd_base.*2024-01-01 00:01:00 UTC.*2024-01-01 00:02:00 UTC/);
+  assert.match(rollingFlowLabel(ready.metric!), /known-aggressor-buy-minus-sell-v1 · not a calendar interval/);
+  const gap = nativePriceEvidence(flowFrame(false, ['trade_gap']), ready);
+  assert.equal(gap.accepted, false);
+  assert.equal(gap.metric, ready.metric);
+  assert.equal(gap.reason, 'trade_gap');
+  const unavailable = nativePriceEvidence({ ...flowFrame(), status: 'unavailable', analytics: null }, gap);
+  assert.equal(unavailable.metric, ready.metric);
+  assert.match(unavailable.emptyTape, /last actual print 119000000000 ns monotonic/);
+  assert.equal(nativePriceEvidence({ ...flowFrame(false), generation: '2' }, gap).metric, null);
+});
+
+test('missing, truncated and insufficient native windows stay distinct without any accepted prior', () => {
+  assert.equal(nativePriceEvidence(flowFrame(false, ['trade_history_overflow']), null).reason, 'retained trade history truncated');
+  const warming = nativePriceEvidence(flowFrame(false, ['trade_window_warming']), null);
+  assert.equal(warming.metric, null);
+  assert.equal(warming.reason, 'insufficient continuous trade coverage');
+  const absent = nativePriceEvidence({ ...flowFrame(), analytics: null }, null);
+  assert.equal(absent.metric, null);
+  assert.match(absent.emptyTape, /analytics unavailable · last actual print unknown/);
+  const unknown = flowFrame(false);
+  unknown.analytics!.metrics[0]!.quality = null;
+  assert.match(nativePriceEvidence(unknown, null).emptyTape, /last actual print unknown/);
+  unknown.market_readiness = [{ instrument_id: 'native', role: 'primary',
+    book: { state: 'waiting', eligible: false, age_ns: null, last_observed_mono_ns: null, clock_id: null, reasons: [] },
+    trades: { state: 'waiting', eligible: false, age_ns: null, last_observed_mono_ns: null, clock_id: 'clock', reasons: ['waiting_for_first_trade'] } }];
+  assert.match(nativePriceEvidence(unknown, null).emptyTape, /waiting for first print/);
+  unknown.analytics!.metrics[0]!.name = 'observed_cvd_base';
+  unknown.analytics!.metrics[0]!.eligibility.eligible = true;
+  assert.equal(nativePriceEvidence(unknown, null).metric, null);
 });

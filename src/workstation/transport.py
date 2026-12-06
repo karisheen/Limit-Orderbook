@@ -9,6 +9,8 @@ shared, verified context is initialized off-loop before opening each TLS leg.
 """
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
@@ -28,6 +30,20 @@ from .adapters.base import TransportRequest, validate_public_endpoint
 from .ownership import join_owned
 from .precision import MAX_MARKET_DATA_BYTES
 
+_EXPLICIT_METADATA_REQUEST: ContextVar[bool] = ContextVar(
+    "explicit_metadata_request", default=False
+)
+
+
+@contextmanager
+def explicit_metadata_requests():
+    """Confine a named catalog operation to one request per necessary page."""
+    token = _EXPLICIT_METADATA_REQUEST.set(True)
+    try:
+        yield
+    finally:
+        _EXPLICIT_METADATA_REQUEST.reset(token)
+
 
 class PublicTransportError(RuntimeError):
     def __init__(
@@ -38,6 +54,7 @@ class PublicTransportError(RuntimeError):
         retry_after: float = 0,
         endpoint_id: str | None = None,
         failure_reason: str | None = None,
+        retry_after_raw: str | None = None,
     ):
         super().__init__(reason)
         self.reason = reason
@@ -45,10 +62,16 @@ class PublicTransportError(RuntimeError):
         self.retry_after = retry_after
         self.endpoint_id = endpoint_id
         self.failure_reason = failure_reason
+        self.retry_after_raw = retry_after_raw
 
     def __str__(self):
         reason = super().__str__()
-        return f"{reason}: {self.endpoint_id}" if self.endpoint_id else reason
+        detail = f"{reason}: {self.endpoint_id}" if self.endpoint_id else reason
+        if self.status is not None:
+            detail += f"; HTTP {self.status}"
+        if self.retry_after_raw is not None:
+            detail += f"; Retry-After={self.retry_after_raw!r}"
+        return detail
 
     @property
     def peer_retryable(self) -> bool:
@@ -57,6 +80,10 @@ class PublicTransportError(RuntimeError):
         A circuit retains its triggering failure: denied, rate-limited, unknown
         and malformed responses must never become cross-origin retry permission.
         """
+        if _EXPLICIT_METADATA_REQUEST.get():
+            return False
+        if self.retry_after > 0:
+            return False
         reason = self.failure_reason if self.reason == "circuit_open" else self.reason
         return (reason == "network_error" and self.status is None) or (
             reason == "server_error"
@@ -74,6 +101,7 @@ class _OriginBudget:
     block_reason: str = "circuit_open"
     block_status: int | None = None
     block_failure_reason: str | None = None
+    block_retry_after_raw: str | None = None
 
 
 _BUDGETS: WeakKeyDictionary = WeakKeyDictionary()
@@ -210,6 +238,8 @@ async def fetch_public(
     validate_public_endpoint(request.endpoint_id)
     if not 1 <= attempts <= 10:
         raise ValueError("attempts must be between 1 and 10")
+    if _EXPLICIT_METADATA_REQUEST.get():
+        attempts = 1
     if client is None:
         async with httpx.AsyncClient(
             timeout=15,
@@ -232,6 +262,7 @@ async def fetch_public(
                     failure_reason=budget.block_failure_reason,
                     endpoint_id=request.endpoint_id,
                     retry_after=budget.blocked_until - now,
+                    retry_after_raw=budget.block_retry_after_raw,
                 )
             delay = max(budget.retry_until, budget.next_request) - now
             if delay > 0:
@@ -273,14 +304,9 @@ async def fetch_public(
             ) as response:
                 status = response.status_code
                 if status in (401, 403, 451):
-                    budget.blocked_until = time.monotonic() + 60
-                    budget.block_reason = "blocked"
-                    budget.block_status = status
-                    budget.block_failure_reason = "blocked"
                     raise PublicTransportError(
                         "blocked",
                         status=status,
-                        retry_after=60,
                         endpoint_id=request.endpoint_id,
                     )
                 if status in (404, 410):
@@ -288,11 +314,13 @@ async def fetch_public(
                         "unsupported", status=status, endpoint_id=request.endpoint_id
                     )
                 if status == 429 or 500 <= status <= 599:
-                    delay = retry_after_seconds(response.headers.get("Retry-After"))
+                    retry_after = response.headers.get("Retry-After")
+                    delay = retry_after_seconds(retry_after)
                     last = PublicTransportError(
                         "rate_limited" if status == 429 else "server_error",
                         status=status,
                         retry_after=delay,
+                        retry_after_raw=retry_after,
                         endpoint_id=request.endpoint_id,
                     )
                     # Other callers cannot jump ahead of Retry-After either.
@@ -307,6 +335,7 @@ async def fetch_public(
                         budget.block_reason = "circuit_open"
                         budget.block_status = status
                         budget.block_failure_reason = last.reason
+                        budget.block_retry_after_raw = retry_after
                         raise last
                 elif not 200 <= status < 300:
                     raise PublicTransportError(
@@ -331,16 +360,18 @@ async def fetch_public(
             last.__cause__ = exc
         budget.failures += 1
         if budget.failures >= 6:
-            budget.blocked_until = time.monotonic() + 30
+            budget.blocked_until = max(time.monotonic() + 30, budget.retry_until)
             budget.block_reason = "circuit_open"
             budget.block_status = last.status
             budget.block_failure_reason = last.reason
+            budget.block_retry_after_raw = last.retry_after_raw
             raise PublicTransportError(
                 "circuit_open",
                 status=last.status,
-                retry_after=30,
+                retry_after=budget.blocked_until - time.monotonic(),
                 endpoint_id=request.endpoint_id,
                 failure_reason=last.reason,
+                retry_after_raw=last.retry_after_raw,
             ) from last
         if attempt + 1 < attempts:
             await asyncio.sleep(

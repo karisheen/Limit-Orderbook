@@ -12,7 +12,7 @@ of page position and trade availability; request/browser wall time is not a cloc
 """
 
 from collections import OrderedDict, deque
-from collections.abc import Mapping
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from functools import partial
@@ -34,6 +34,7 @@ MAX_SCAN_BATCHES = 10_000
 MAX_TRADE_ROWS = 10_000
 MAX_TRADE_BYTES = 8 * 1024 * 1024
 MAX_CLOCK_ORIGINS = 256
+MAX_STREAMS = 256
 
 ClockScope: TypeAlias = tuple[str, str]
 SourceIdentity: TypeAlias = tuple[str, str, str, int]
@@ -53,6 +54,26 @@ TradeHistoryState: TypeAlias = tuple[
     tuple[tuple[str, SourceIdentity], ...],
     tuple[tuple[str, TradeCursor], ...],
 ]
+StreamLossState: TypeAlias = tuple[tuple[str, tuple[str, str, TradeCursor]], ...]
+LegacyStreamLossState: TypeAlias = tuple[tuple[str, tuple[str, str]], ...]
+TradeHistoryCheckpoint: TypeAlias = (
+    TradeHistoryState
+    | tuple[TradeHistoryState, StreamLossState | LegacyStreamLossState]
+)
+
+
+def _history_reasons(
+    reasons: Iterable[str],
+    losses: Mapping[str, tuple[str, str] | tuple[str, str, TradeCursor]],
+    instrument_ids: Container[str],
+    boundary: str,
+) -> set[str]:
+    scoped = set(reasons)
+    for loss in losses.values():
+        identity, reason = loss[0], loss[1]
+        if identity in instrument_ids:
+            scoped.update((boundary, reason))
+    return scoped
 
 
 @dataclass(frozen=True)
@@ -79,6 +100,12 @@ class AdmittedTradeView:
     origins: Mapping[ClockScope, tuple[int, int]]
     now_ns: int | None
     reasons: frozenset[str]
+    stream_losses: Mapping[str, tuple[str, str, TradeCursor]]
+
+    def reasons_for(self, instrument_ids) -> set[str]:
+        return _history_reasons(
+            self.reasons, self.stream_losses, instrument_ids, "session_discontinuities"
+        )
 
     def display_time(self, event: EventEnvelope) -> int | None:
         return _display_time(self.origins, event)
@@ -99,8 +126,9 @@ class AdmittedTradeHistory:
         self, streams: tuple[StreamSpec, ...], engine: AnalyticsEngine | None = None
     ) -> None:
         self.engine = engine
-        self.specs = {spec.stream_id: spec for spec in streams}
+        self.specs: dict[str, StreamSpec] = {}
         self.reset()
+        self.replace_streams(streams)
 
     def reset(self) -> None:
         self.trades: deque[AdmittedTrade] = deque()
@@ -116,6 +144,56 @@ class AdmittedTradeHistory:
         self.floor_cursor: TradeCursor = (0, -1)
         self.stream_sources: dict[str, SourceIdentity] = {}
         self.stream_floors: dict[str, TradeCursor] = {}
+        self.stream_losses: dict[str, tuple[str, str, TradeCursor]] = {}
+
+    def replace_streams(self, streams: tuple[StreamSpec, ...]) -> None:
+        """Replace explicitly owned streams on the analytical owner.
+
+        Exact retained specs keep their admission, source era and cutoffs. A
+        departed/replaced stream leaves no per-stream state to resurrect later.
+        The shared receive projection and delivery cursor never rewind.
+        """
+        if len(streams) > MAX_STREAMS:
+            raise ValueError("admitted trade stream bound exceeded")
+        specs = {str(spec.stream_id): spec for spec in streams}
+        if len(specs) != len(streams):
+            raise ValueError("duplicate admitted trade stream identity")
+        departed = tuple(
+            key for key, spec in self.specs.items() if specs.get(key) != spec
+        )
+        if departed:
+            self._clear_streams(departed, (self.highwater, -1))
+            for key in departed:
+                self.stream_sources.pop(key, None)
+                self.stream_floors.pop(key, None)
+                self.stream_losses.pop(key, None)
+        self.specs = specs
+
+    def invalidate_streams(
+        self, keys: tuple[SubscriptionKey, ...], reason: str
+    ) -> None:
+        """Disclose owner-fenced trade loss without erasing the accepted prefix."""
+        for stream_id, spec in self.specs.items():
+            if spec.key in keys and spec.key.channel in ("trade", "trades"):
+                if stream_id not in self.stream_losses:
+                    last = next(
+                        (
+                            (item.delivery, item.event_index)
+                            for item in reversed(self.trades)
+                            if item.event.stream_id == stream_id
+                        ),
+                        (0, -1),
+                    )
+                    self.stream_losses[stream_id] = (
+                        str(spec.key.instrument_id),
+                        reason,
+                        last,
+                    )
+
+    def reasons_for(self, instrument_ids) -> set[str]:
+        return _history_reasons(
+            self.reasons, self.stream_losses, instrument_ids, "session_discontinuities"
+        )
 
     def checkpoint(self) -> bytes:
         state: TradeHistoryState = (
@@ -144,12 +222,33 @@ class AdmittedTradeHistory:
             tuple(sorted(self.stream_floors.items())),
         )
         # Preserve Decimal spelling: retention sizes include the exact event repr.
-        return dumps(state, canonical=False, decimal_policy=DERIVED_DECIMAL_POLICY)
+        checkpoint = (
+            (state, tuple(sorted(self.stream_losses.items())))
+            if self.stream_losses
+            else state
+        )
+        return dumps(checkpoint, canonical=False, decimal_policy=DERIVED_DECIMAL_POLICY)
 
     def restore(self, state: bytes) -> None:
-        checkpoint: TradeHistoryState = loads(
-            state, TradeHistoryState, decimal_policy=DERIVED_DECIMAL_POLICY
+        checkpoint: TradeHistoryCheckpoint = loads(
+            state, TradeHistoryCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY
         )
+        losses: StreamLossState | LegacyStreamLossState = ()
+        if len(checkpoint) == 2:
+            checkpoint, losses = checkpoint
+        stream_losses: dict[str, tuple[str, str, TradeCursor]] = {
+            stream: (loss[0], loss[1], loss[2] if len(loss) == 3 else (0, -1))
+            for stream, loss in losses
+        }
+        if len(stream_losses) != len(losses) or any(
+            stream not in self.specs
+            or identity != str(self.specs[stream].key.instrument_id)
+            or self.specs[stream].key.channel not in ("trade", "trades")
+            or cursor[0] < 0
+            or cursor[1] < -1
+            for stream, (identity, _, cursor) in stream_losses.items()
+        ):
+            raise ValueError("invalid admitted trade checkpoint losses")
         (
             version,
             specs,
@@ -181,6 +280,7 @@ class AdmittedTradeHistory:
             or floor[1] < -1
             or len(dict(sources)) != len(sources)
             or len(dict(stream_floors)) != len(stream_floors)
+            or any(cursor[0] > highwater for _, _, cursor in stream_losses.values())
             or any(stream not in self.specs for stream, _ in sources)
             or any(
                 stream not in self.specs
@@ -230,6 +330,7 @@ class AdmittedTradeHistory:
         self.floor_cursor = floor
         self.stream_sources = dict(sources)
         self.stream_floors = stream_floor_map
+        self.stream_losses = stream_losses
 
     def prune_through(self, delivery: int, event_index: int) -> None:
         """Retire an inclusive source prefix without changing the source clock.
@@ -281,6 +382,7 @@ class AdmittedTradeHistory:
             MappingProxyType(dict(self.origins)),
             self.now_ns,
             frozenset(self.reasons),
+            MappingProxyType(dict(self.stream_losses)),
         )
 
     @property
@@ -311,6 +413,12 @@ class AdmittedTradeHistory:
                 spec = self.specs.get(event.stream_id)
                 if spec is None:
                     continue
+                if (
+                    event.key != spec.key
+                    or event.instrument_metadata_version
+                    != spec.instrument.metadata_version
+                ):
+                    raise ValueError("admitted trade event identity mismatch")
                 identity = (
                     event.session_id,
                     event.segment_id,
@@ -363,10 +471,6 @@ class AdmittedTradeHistory:
                         (batch.delivery_index, index),
                     )
                 if not isinstance(payload, Trade):
-                    continue
-                spec = self.specs.get(event.stream_id)
-                if spec is None or spec.key != event.key:
-                    self.reasons.add("unknown_trade_stream")
                     continue
                 if stamp is None or stamp < 0:
                     self.reasons.add("unprojectable_trade_clock")
@@ -503,7 +607,7 @@ def _project_market_data(
     trade_history,
     read_batches,
 ):
-    from .runtime import _book_presentation, _live_cohort, dto
+    from .runtime import _book_presentation, dto
 
     delivery, offset = int(request.after_delivery), request.after_event
     floor_cursor = max((floor - 1, floor_event), trade_history.floor_cursor)
@@ -511,26 +615,45 @@ def _project_market_data(
     if gap:
         delivery, offset = floor_cursor
     cursor = {"delivery": str(delivery), "event": offset}
-    selected = next((spec.instrument for spec in streams if spec.key == key), None)
+    selected = next(
+        (
+            spec.instrument
+            for spec in streams
+            if spec.key == key and spec.key.channel in ("book", "trade", "trades")
+        ),
+        None,
+    )
     instruments = {}
     for spec in streams:
+        if spec.key.channel not in ("book", "trade", "trades"):
+            continue
         instrument = spec.instrument
         if (
             selected is None
             or instrument.base.asset_id != selected.base.asset_id
             or instrument.market_type != selected.market_type
+            or (
+                instrument.instrument_id != selected.instrument_id
+                and (
+                    not instrument.streamable
+                    or not (
+                        instrument.quote.asset_id == selected.quote.asset_id
+                        or (
+                            instrument.quote.asset_id in ("USD", "USDT", "USDC")
+                            and selected.quote.asset_id in ("USD", "USDT", "USDC")
+                        )
+                    )
+                )
+            )
         ):
             continue
         identity = str(instrument.instrument_id)
         # The display catalogue describes books; trade leases can retain an
         # older pinned version and must not replace the book's descriptor.
         if spec.key.channel == "book" or identity not in instruments:
+            # Ownership already chose these exact products. Display eligibility
+            # never ranks or substitutes another quote/product from their venue.
             instruments[identity] = instrument
-    if selected is not None:
-        instruments = {
-            str(instrument.instrument_id): instrument
-            for instrument in _live_cohort(selected, tuple(instruments.values()))
-        }
     specs = {spec.stream_id: spec for spec in streams}
     book_instruments = {
         (spec.key, spec.instrument.metadata_version): spec.instrument
@@ -717,6 +840,27 @@ def _project_market_data(
         "has_more": has_more,
         "books": presented_books,
         "instruments": dto(tuple(instruments.values())),
+        "owned_trade_streams": [
+            {
+                "instrument_id": str(spec.instrument.instrument_id),
+                "stream_id": str(spec.stream_id),
+            }
+            for spec in streams
+            if spec.key.channel in ("trade", "trades")
+            and str(spec.instrument.instrument_id) in instruments
+        ],
+        "loss_frontiers": [
+            {
+                "instrument_id": identity,
+                "stream_id": stream,
+                "reason": reason,
+                "through": {"delivery": str(cursor[0]), "event": cursor[1]},
+            }
+            for stream, (identity, reason, cursor) in sorted(
+                trade_history.stream_losses.items()
+            )
+            if identity in instruments
+        ],
         "trades": trades,
         "boundaries": boundaries,
         "now": dto(now),
@@ -725,5 +869,5 @@ def _project_market_data(
         ),
         "source_identity": source_identity,
         "time_basis": "receive_utc",
-        "display_time_reasons": sorted(trade_history.reasons),
+        "display_time_reasons": sorted(trade_history.reasons_for(instruments)),
     }

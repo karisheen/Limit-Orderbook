@@ -18,6 +18,7 @@ from .recording import (
     recover_recordings,
 )
 from .subscriptions import RecorderBinding
+from .events import ClientId
 
 if TYPE_CHECKING:
     from .runtime import CaptureIdentity
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
 
 MAX_CAPTURES = 64
 MAX_ACTIVE = 2
-# Native sessions own at most 16 book/trade pairs and eight context/reference pairs.
+# Native sessions own at most 16 explicit book/trade pairs and eight context pairs.
 MAX_CAPTURE_CHANNELS = 48
 MAX_CAPTURE_INSTRUMENTS = 24
 MAX_METADATA_BYTES = 64 * 1024
@@ -33,6 +34,13 @@ CAPTURE_LIMITS = RecorderLimits(
     managed_budget_bytes=128 * 1024 * 1024,
     retention_max_sessions=1,
 )
+
+
+def is_synthetic_recording(manifest: SessionManifest) -> bool:
+    config = dict(manifest.config)
+    return config.get("evidence_class") == "synthetic_controlled" or (
+        config.get("fixture_version") in ("2", "3") and "fixture_sha256" in config
+    )
 
 
 @dataclass
@@ -85,6 +93,13 @@ class CaptureService:
                     raise ValueError("invalid capture metadata")
                 saved = json.loads(metadata.read_text())
                 session_id = saved["session_id"]
+                initiating_session_id = saved.get("initiating_session_id")
+                if initiating_session_id is not None:
+                    if not isinstance(initiating_session_id, str) or not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", initiating_session_id
+                    ):
+                        raise ValueError("invalid initiating capture owner")
+                    row["initiating_session_id"] = initiating_session_id
                 instrument_id = saved.get("instrument_id")
                 if not isinstance(instrument_id, str) or len(instrument_id) > 512:
                     raise ValueError("invalid capture instrument")
@@ -131,6 +146,7 @@ class CaptureService:
     def _row(capture_id):
         return {
             "id": capture_id,
+            "initiating_session_id": None,
             "label": "Live capture " + capture_id[:8],
             "status": "recording",
             "source_id": None,
@@ -201,7 +217,7 @@ class CaptureService:
             "mode": "replay",
             "label": row["label"],
             "status": "ready",
-            "synthetic": False,
+            "synthetic": is_synthetic_recording(manifest),
             "recording": True,
             "duration_ns": None,
             "streams": len(manifest.streams),
@@ -282,14 +298,26 @@ class CaptureService:
             capture_id = uuid4().hex
             row = self._row(capture_id)
             row["label"] += " / " + session.instrument_id
+            confirmed = self.runtime.registry.owned_keys(
+                (
+                    ClientId(session.id),
+                    *(client for client, _ in session.peers.values()),
+                )
+            )
             keys = frozenset(
-                key
-                for key in session.live_keys
-                if scope == "cohort" or str(key.instrument_id) == session.instrument_id
+                spec.key
+                for spec in session.streams
+                if spec.key in session.live_keys
+                and spec.key in confirmed
+                and (
+                    scope == "cohort"
+                    or str(spec.key.instrument_id) == session.instrument_id
+                )
             )
             if not keys:
                 raise RuntimeFailure(422, "selected scope has no live streams")
             metadata = {
+                "initiating_session_id": session.id,
                 "scope": scope,
                 "instruments": sorted({str(key.instrument_id) for key in keys}),
                 "channels": self._channels(keys),
@@ -309,26 +337,41 @@ class CaptureService:
                 ) from exc
             row.update(metadata)
             self.rows[capture_id] = row
-            recorder = None
-            try:
-                recorder = await self.runtime._catalog_work(
-                    self._create,
-                    capture_id,
-                    self.runtime.registry,
-                    session.instrument_id,
-                    metadata,
+            # Own creation through attachment/publication, not just its worker
+            # future: cancellation after disk creation must not lose the returned
+            # writer. Keep the capture lock until commit or fully joined cleanup.
+            await join_owned(
+                asyncio.create_task(
+                    self._finish_start(session, capture_id, keys, metadata)
                 )
-                binding = await RecorderBinding.start(
-                    self.runtime.registry, recorder, keys
-                )
-                self.active[capture_id] = ActiveCapture(session.id, recorder, binding)
-            except BaseException:
-                row.update(status="error", reasons=["capture_start_failed"])
-                if recorder is not None:
-                    recorder.mark_incomplete("capture_start_failed")
-                    await recorder.finalize()
-                raise
+            )
             return {**self.listing(), "recording_id": capture_id}
+
+    async def _finish_start(self, session, capture_id, keys, metadata):
+        recorder = None
+        try:
+            # This capture's private directory and immutable registry metadata
+            # have no affinity to the shared catalog worker. The capture lock
+            # bounds admission; asyncio's existing pool bounds disk workers.
+            recorder = await asyncio.to_thread(
+                self._create,
+                capture_id,
+                self.runtime.registry,
+                session.instrument_id,
+                metadata,
+            )
+            binding = await RecorderBinding.start(self.runtime.registry, recorder, keys)
+            self.active[capture_id] = ActiveCapture(session.id, recorder, binding)
+        except BaseException:
+            self.rows[capture_id].update(
+                status="error", reasons=["capture_start_failed"]
+            )
+            if recorder is not None:
+                recorder.mark_incomplete("capture_start_failed")
+                await recorder.finalize()
+                if recorder._thread.is_alive():
+                    await asyncio.to_thread(recorder._thread.join)
+            raise
 
     async def _stop(self, capture_id):
         active = self.active[capture_id]
@@ -350,7 +393,7 @@ class CaptureService:
             if active.recorder._thread.is_alive():
                 await asyncio.to_thread(active.recorder._thread.join)
             if manifest.complete:
-                descriptor = await self.runtime._catalog_work(
+                descriptor = await asyncio.to_thread(
                     self.runtime._capture_descriptor, active.recorder.path
                 )
                 self._register(row, active.recorder.path, descriptor)

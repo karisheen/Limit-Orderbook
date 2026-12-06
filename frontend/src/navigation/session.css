@@ -146,3 +146,18 @@
   .statusbar { flex-wrap: wrap; }
   .statusbar .statusbar-meta { flex-basis: 100%; justify-content: start; }
 }
+
+/* Pinned identities and admitted channel lanes never imply subscriptions. */
+.native-controls.native-surface .market-directory-row { display: grid; gap: 5px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.native-controls.native-surface .market-directory-row > .instrument { width: 100%; }
+.native-controls.native-surface .market-exact-id { overflow-wrap: anywhere; color: var(--text-secondary); }
+.market-readiness-lanes { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.native-controls.native-surface .market-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.native-controls.native-surface .market-readiness-band { display: flex; flex: 1 1 320px; flex-wrap: wrap; gap: 6px 16px; min-width: 0; }
+.native-controls.native-surface .market-readiness-lane { min-width: 0; flex: 1 1 240px; overflow-wrap: anywhere; }
+.native-controls.native-surface .market-readiness-lane > strong { font-size: 11px; font-weight: 600; }
+.native-controls.native-surface .market-readiness-band .market-readiness-lanes > small { display: none; }
+@media (max-width: 700px) {
+  .native-controls.native-surface .market-readiness-band { flex-basis: 100%; }
+  .native-controls.native-surface .market-directory-row > .instrument { flex-wrap: wrap; gap: 4px; }
+}

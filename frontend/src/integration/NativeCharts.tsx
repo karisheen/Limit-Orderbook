@@ -34,8 +34,9 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
   viewRequest: { view: PresentationView } | null;
   onViewRequestHandled: (request: { view: PresentationView }) => void;
 }) {
-  const { terminal, preferences: p, updatePreferences: update, workspace: { setPreferences }, instrument: selected, connected, usable, fence } = useNativeTerminal();
-  const { frame } = terminal;
+  const { terminal, preferences: p, updatePreferences: update, workspace: { setPreferences }, instrument: selectedMetadata, connected, usable, fence } = useNativeTerminal();
+  const frame = terminal.selectionPending ? null : terminal.frame;
+  const selected = terminal.selectionPending ? undefined : selectedMetadata;
   const displayStatus = useSessionStore(state => state.displayStatus);
   const cohortMatches = !!selected && displayStatus.primaryInstrumentId === selected.instrument_id
     && frame?.selection.instrument_id === selected.instrument_id;
@@ -227,7 +228,7 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
   const chartProps = { frame, instrument: selected, connected, queryEnabled: !terminal.busy, visualization: terminal.visualization, ladder: terminal.ladder,
     acknowledgeVisualization: terminal.acknowledgeVisualization, crosshair, onCrosshair: setCrosshair, onClockScopeChange: resetClockScope, clockScopeRevision };
   const style = { '--chart-primary-size': `${p.chartSplit}fr`, '--chart-secondary-size': `${100 - p.chartSplit}fr`, '--tape-split': `${p.tapeSplit}%` } as CSSProperties;
-  return <section ref={shell} className="native-chart-area" data-native-view={nativeView} data-analytical-lens={focusedLens ? presentationView === 'native-footprint' ? 'footprint' : presentationView : nativeView === 'price' || nativeView === 'footprint' ? nativeView : undefined} data-focused-lens={focusedLens || undefined} style={style} hidden={!active || !chartVisible}
+  return <section ref={shell} className="native-chart-area" data-native-session={frame?.session_id} data-native-generation={frame?.generation} data-native-instrument={frame?.selection.instrument_id} data-native-view={nativeView} data-analytical-lens={focusedLens ? presentationView === 'native-footprint' ? 'footprint' : presentationView : nativeView === 'price' || nativeView === 'footprint' ? nativeView : undefined} data-focused-lens={focusedLens || undefined} style={style} hidden={!active || !chartVisible}
     onFocusCapture={event => {
       lastFocus.current = event.target as HTMLElement;
       const pane = (event.target as HTMLElement).closest<HTMLElement>('[data-interaction-pane]')?.dataset.interactionPane;
@@ -269,7 +270,7 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
       {/* Visibility suspends native queries and paint, not pane-owned frozen evidence. */}
       <div className="native-chart-workspace" data-testid="workspace" data-maximized={maximized ?? ''}>
       <section id="market-panel-price" className="price-workspace" role="tabpanel" aria-labelledby={narrow ? 'market-tab-price' : 'native-view-price'} data-interaction-pane="price" data-interaction-active={interactionPane === 'price'} hidden={!paneVisible('price')}>
-        <PriceChart frame={frame} instrument={selected} instrumentIds={instrumentIds} cohortReady={cohortReady} connected={connected} active={paneVisible('price')} queryEnabled={!terminal.busy} interval={p.candleInterval} preferences={p.priceChart} onPreferencesChange={value => setPreferences(previous => ({ ...previous, priceChart: { ...previous.priceChart, ...value } }))} maximized={maximized === 'price'} onMaximize={() => toggleMaximize('price')} />
+        <PriceChart frame={frame} instrument={selected} instrumentIds={instrumentIds} cohortReady={cohortReady} connected={connected} active={paneVisible('price')} queryEnabled={!terminal.busy} interval={p.candleInterval} preferences={p.priceChart} onPreferencesChange={value => setPreferences(previous => ({ ...previous, priceChart: { ...previous.priceChart, ...value } }))} maximized={maximized === 'price'} onMaximize={() => toggleMaximize('price')} onInspectNative={() => { update({ showTrades: true, showQuotes: true }); selectView('resting'); }} />
       </section>
       <section id="orderflow-workspace" className="chart-stack native-linked-charts" role={narrow ? undefined : 'tabpanel'} aria-labelledby={narrow ? undefined : 'native-view-orderflow'} aria-label="Market visualizations" hidden={!paneVisible('heatmap') && !paneVisible('flow')}>
         <div id="market-panel-heatmap" role={narrow ? 'tabpanel' : undefined} aria-labelledby={narrow ? 'market-tab-heatmap' : undefined} className="chart-slot primary-chart" data-interaction-pane="heatmap" data-interaction-active={interactionPane === 'heatmap'} hidden={!paneVisible('heatmap')}><ChartPane {...chartProps} key={`heatmap:${fence}`} id="heatmap" title="Liquidity" preferences={p} update={update} presentationMode={focusedLens && presentationView !== 'native-footprint' ? presentationMode : undefined} onPresentationModeChange={focusedLens ? changePresentationMode : undefined} linked={p.links.heatmap} onLinked={() => toggleLink('heatmap')} timeLinked={p.rangeLinked} onTimeChange={intent => changeChartTime('heatmap', intent)} onTimeLinked={intent => toggleTimeLink('heatmap', intent)} interactionActive={active && paneVisible('heatmap') && interactionPane === 'heatmap'} maximized={maximized === 'heatmap'} onMaximize={() => toggleMaximize('heatmap')} active={paneVisible('heatmap')} /></div>
@@ -282,7 +283,7 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
         <div className="analytical-local-side-slot" ref={setLocalTapeTarget} hidden={!paneVisible('tape')} />
       </aside>
       <PlacedSurface target={localSides ? localBookTarget : bookTarget}>
-        <section id="market-panel-dom" role={narrow ? 'tabpanel' : undefined} aria-labelledby={narrow ? 'market-tab-dom' : undefined} className="dom-pane" data-pane="dom" data-interaction-pane="dom" data-interaction-active={interactionPane === 'dom'} hidden={!paneVisible('dom')}>
+        <section id="market-panel-dom" role={narrow ? 'tabpanel' : undefined} aria-labelledby={narrow ? 'market-tab-dom' : undefined} className="dom-pane" data-pane="dom" data-native-session={frame?.session_id} data-interaction-pane="dom" data-interaction-active={interactionPane === 'dom'} hidden={!paneVisible('dom')}>
           <DepthLadder key={`${fence}:${clockScopeRevision}`} active={paneVisible('dom')} extra={<PaneActions pane="DOM" linked={p.links.dom} onLinked={() => toggleLink('dom')} maximized={maximized === 'dom'} onMaximize={chartVisible ? () => toggleMaximize('dom') : undefined} />} data={usable ? views.dom.data : null} loading={views.dom.loading} error={!usable ? 'Stream evidence unavailable' : views.dom.error} frozen={p.domFrozen} viewPaused={false} rows={p.domRows} onRows={domRows => update({ domRows })} onFreeze={() => update({ domFrozen: !p.domFrozen })} crosshair={p.links.dom ? crosshair?.price ?? null : (domCursor?.fence === fence ? domCursor.price : null) ?? pin?.price ?? null} onPrice={linkPrice} pinned={pin?.price ?? null} onPin={pinPrice} priceStep={p.domPriceStep} onPriceStep={domPriceStep => update({ domPriceStep })} unit={p.domUnit} onUnit={domUnit => update({ domUnit })} cumulative={p.domCumulative} onCumulative={domCumulative => update({ domCumulative })} sourceMode={frame?.source.mode ?? 'demo'} />
           <Freshness frame={frame} reference={usable ? views.dom.data?.asof ?? null : null} connected={connected} label="Book" frozen={p.domFrozen} />
         </section>

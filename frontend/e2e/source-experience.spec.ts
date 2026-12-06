@@ -192,18 +192,30 @@ test('missing URL source never opens demo and explicit recovery persists the sou
   await expect(incident).toHaveCount(1);
   await expect(incident).toHaveAttribute('data-incident', 'terminal');
   await openIncident(page);
-  await expect(incident.getByRole('button', { name: 'Reconnect', exact: true })).toBeEnabled();
+  await expect(incident).toContainText('Requested source is missing from the source directory.');
+  await expect(incident).toContainText('Choose an available source explicitly; no substitute was selected.');
+  await expect(incident.getByRole('button', { name: 'Reconnect', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Reconnect terminal', exact: true })).toBeDisabled();
+  await expect(incident.getByRole('button', { name: 'Choose source', exact: true })).toBeEnabled();
+  await expect(page.locator('.source-banner > strong')).toHaveText('NO ADMITTED SESSION');
+  expect(sessions).toBe(0);
   await incident.getByRole('button', { name: /^Diagnostics/ }).click();
   await expect(page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('.diagnostics')).toBeVisible();
-  await page.locator('.diagnostics').getByText('All terminal incidents and exact causes', { exact: true }).click();
-  await expect(page.locator('.diagnostics').getByText('All terminal incidents and exact causes', { exact: true }).locator('..').locator('pre')).toContainText('missing-source-regression');
+  const exactCauses = page.getByRole('region', { name: 'System', exact: true })
+    .getByText('All terminal incidents and exact causes', { exact: true }).locator('..').locator('pre');
+  await expect(exactCauses).toBeVisible();
+  await expect(exactCauses).toContainText('missing-source-regression');
   await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'Market', exact: true }).click();
   await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Native book & tape', exact: true }).click();
   await expect(page.getByTestId('grouped-ladder')).toHaveCount(0);
   expect(sessions).toBe(0);
+  await openIncident(page);
+  await incident.getByRole('button', { name: 'Choose source', exact: true }).click();
+  await expect(page.getByLabel('Data source')).toBeVisible();
+  await expect(page.getByLabel('Data source')).toBeEnabled();
+  expect(sessions).toBe(0);
   const created = creation(page);
-  await page.locator('.workspace-configuration > summary').click();
   await page.getByLabel('Data source').selectOption(demo.id);
   await page.locator('.workspace-configuration > summary').click();
   expect((await (await created).json() as Frame).source.id).toBe(demo.id);
@@ -212,6 +224,120 @@ test('missing URL source never opens demo and explicit recovery persists the sou
   const reloaded = creation(page);
   await page.reload();
   expect((await (await reloaded).json() as Frame).source.id).toBe(demo.id);
+});
+
+test('explicit source refusal persists no departed product, including reload before any new frame', async ({ page }) => {
+  const { catalog, demo } = await demoCatalog(page);
+  const refusedSource = { ...demo, id: 'refused-source-regression', label: 'Refused source regression' };
+  const creations: { source_id?: string; instrument_id?: string }[] = [];
+  await page.route('**/api/v1/sources', async route => {
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
+    const directory = await response.json() as Catalog;
+    await route.fulfill({ response, json: { ...directory, sources: [...directory.sources, refusedSource] } });
+  });
+  await page.route('**/api/v1/instruments?*', async route => {
+    if (new URL(route.request().url()).searchParams.get('source_id') !== refusedSource.id) return route.continue();
+    await route.fulfill({ json: { ...catalog, sources: [] } });
+  });
+  await page.route('**/api/v1/sessions', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const input = route.request().postDataJSON() as { source_id?: string; instrument_id?: string };
+    creations.push(input);
+    if (input.source_id !== refusedSource.id) return route.continue();
+    await route.fulfill({ status: 409, json: { detail: 'Controlled source admission refusal; no session created.' } });
+  });
+  const created = creation(page);
+  await page.goto(`/?source=${encodeURIComponent(demo.id)}`);
+  const initial = await (await created).json() as Frame;
+  await expect(page.locator('.status')).toContainText('Connected');
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '{}'), preferenceKey))
+    .toMatchObject({ instrument: initial.selection.instrument_id });
+  const refused = creation(page);
+  await page.locator('.workspace-configuration > summary').click();
+  await page.getByLabel('Data source').selectOption(refusedSource.id);
+  expect((await refused).status()).toBe(409);
+  await expect(page.locator('.status')).toContainText('Selection unavailable');
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '{}'), preferenceKey))
+    .toMatchObject({ source: { id: refusedSource.id, mode: demo.mode }, sourceExplicit: true, instrument: '' });
+  expect(creations).toHaveLength(2);
+  expect(creations[1]).not.toHaveProperty('instrument_id');
+  const restored = creation(page);
+  await page.reload();
+  expect((await restored).status()).toBe(409);
+  await expect(page.locator('.status')).toContainText('Selection unavailable');
+  expect(creations).toHaveLength(3);
+  expect(creations[2]).toMatchObject({ source_id: refusedSource.id });
+  expect(creations[2]).not.toHaveProperty('instrument_id');
+  await expect(page.getByRole('button', { name: 'Instrument: Choose an exact market', exact: true })).toBeVisible();
+});
+
+test('admitted owner awaiting its first stream cannot create another owner through the market picker', async ({ page }) => {
+  const { catalog, demo } = await demoCatalog(page);
+  let creates = 0;
+  let deletes = 0;
+  let release: (() => void) | undefined;
+  const firstStreamHeld = Promise.withResolvers<void>();
+  // Let navigation and React mount run normally. The socket gate holds evidence
+  // first; only pause timers after admission and its awaiting-stream UI commit.
+  await page.clock.install();
+  await page.routeWebSocket('**/api/v1/stream?*', client => {
+    const server = client.connectToServer();
+    let held = true;
+    let latest: string | Buffer | null = null;
+    server.onMessage(message => {
+      if (held) {
+        latest = message;
+        firstStreamHeld.resolve();
+      } else client.send(message);
+    });
+    release = () => {
+      held = false;
+      if (latest !== null) client.send(latest);
+    };
+  });
+  page.on('request', request => {
+    if (request.url().endsWith('/api/v1/sessions') && request.method() === 'POST') creates++;
+    if (new URL(request.url()).pathname.startsWith('/api/v1/sessions/') && request.method() === 'DELETE') deletes++;
+  });
+  const created = creation(page);
+  await page.goto(`/?source=${encodeURIComponent(demo.id)}`);
+  const initial = await (await created).json() as Frame;
+  await firstStreamHeld.promise;
+  await expect(page.locator('.status')).toContainText('Awaiting stream evidence');
+  await expect(page.getByRole('button', { name: /^Instrument:/ })).toBeVisible();
+  // The emulated browser clock and the runner's wall clock need not agree.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 250));
+  const current = catalog.instruments.find(item => item.instrument_id === initial.selection.instrument_id);
+  expect(current).toBeDefined();
+  const alternative = catalog.instruments.find(item => item.instrument_id !== current!.instrument_id && item.market_type === current!.market_type);
+  expect(alternative).toBeDefined();
+  await page.getByRole('button', { name: /^Instrument:/ }).click();
+  await page.getByRole('combobox', { name: 'Search instrument', exact: true }).fill(alternative!.instrument_id);
+  const option = page.getByRole('listbox', { name: 'Instrument', exact: true }).getByRole('option');
+  await expect(option).toHaveCount(1);
+  await expect(option).toBeDisabled();
+  // A real pointer hit on a disabled option must be inert, as must Enter.
+  const bounds = await option.boundingBox();
+  expect(bounds).not.toBeNull();
+  await page.mouse.click(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
+  await page.getByRole('combobox', { name: 'Search instrument', exact: true }).press('Enter');
+  await expect(option).toBeDisabled();
+  await expect(page.locator('.status')).toContainText('Awaiting stream evidence');
+  expect(creates).toBe(1);
+  expect(deletes).toBe(0);
+  release!();
+  await page.clock.resume();
+  await expect(page.locator('.status')).toContainText('Connected');
+  await expect(option).toBeEnabled();
+  const selected = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions') && response.request().method() === 'POST');
+  await option.click();
+  const next = await (await selected).json() as Frame;
+  expect(next.session_id).toBe(initial.session_id);
+  expect(next.selection.instrument_id).toBe(alternative!.instrument_id);
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '{}'), preferenceKey))
+    .toMatchObject({ instrument: alternative!.instrument_id });
+  expect(creates).toBe(1);
+  expect(deletes).toBe(0);
 });
 
 test('explicit saved paused demo survives a server live preference and URL override wins saved source', async ({ page }) => {
@@ -452,7 +578,9 @@ test('network launch migrates automatic legacy demo to actual public live with a
   await providerDiagnostics.getByText('Raw all-provider reasons · current live source', { exact: true }).click();
   for (const reason of frame.source.reasons) await expect(providerDiagnostics.locator('pre').first()).toContainText(reason);
   await expect(page.getByTestId('selected-market-reasons')).toBeVisible();
-  await expect(page.locator('.source-readiness')).toHaveAttribute('title', /^Selected native book only/);
+  const readiness = page.getByRole('region', { name: 'Independent market readiness' });
+  await expect(readiness.locator(`[data-readiness-instrument-id="${frame.selection.instrument_id}"] [data-readiness-channel="book"]`)).toBeVisible();
+  await expect(readiness.locator(`[data-readiness-instrument-id="${frame.selection.instrument_id}"] [data-readiness-channel="trades"]`)).toBeVisible();
   await page.getByText('Source & instrument details', { exact: true }).click();
   await expect(page.locator('[data-testid="terminal-incident"][data-incident="synthetic"]')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Play synthetic demo', exact: true })).toHaveCount(0);
@@ -484,6 +612,7 @@ test('network launch migrates automatic legacy demo to actual public live with a
   await expect(page.getByTestId('grouped-ladder').locator('tr.ask').last()).toBeInViewport();
   const watchlist = page.locator('.native-controls summary').filter({ hasText: /^Watchlist$/ });
   if (await watchlist.locator('..').getAttribute('open') === null) await watchlist.click();
+  await page.getByRole('button', { name: 'Discover all', exact: true }).click();
   const instruments = page.locator('[data-instrument-id]');
   const firstPage = await instruments.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-instrument-id')));
   expect(firstPage.length).toBeLessThanOrEqual(100);

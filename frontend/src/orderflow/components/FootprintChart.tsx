@@ -15,6 +15,7 @@ import { FootprintLiquidity, useFootprintLiquidity, useFootprintLayerHost } from
 import { footprintTimeSlices, retainedLargePrints, suppressPrintCollisions, printInspection, type PrintBadge } from "../../footprint-layers";
 import { CANVAS_FAILURE_EVENT, type CanvasFailure } from "@/lib/session/canvasScheduler";
 import { layoutFootprintAxis, type FootprintAxisLabel } from "../../footprint-axis";
+import { traderReason } from "../../terminal-incident";
 
 // ─── Footprint Chart ─────────────────────────────────────────────
 // Price × time × executed volume. Each column is one candle; each row is
@@ -70,6 +71,7 @@ interface DrawnFootprint {
   mode: FootprintMode;
   ratio: number;
   scope: string;
+  presentationScope: string;
 }
 
 interface DisplayMeasurement {
@@ -93,7 +95,7 @@ function measurement(frame: DrawnFootprint, candle: FootprintCandle, level: Foot
   return {
     summary: `Display · Sell ${displayQuantity(level.bidVolume)} × Buy ${displayQuantity(level.askVolume)} · Δ ${displayQuantity(level.delta, true)} · Total ${displayQuantity(level.totalVolume)} · Unknown ${displayQuantity(level.unknownVolume)} base`,
     details: [
-      `Display projection · ${frame.mode === "bidask" ? "Bid × Ask" : frame.mode === "delta" ? "Delta" : "Volume"} · ${frame.scope}`,
+      `Display projection · ${frame.mode === "bidask" ? "Bid × Ask" : frame.mode === "delta" ? "Delta" : "Volume"} · ${frame.presentationScope}`,
       `${formatHM(candle.openTime)}–${formatHM(candle.closeTime)} · ${candle.complete ? "closed bucket" : "partial bucket"} · rounded row ${formatPriceValue(level.price, frame.decimals)}`,
       `Sell (bid) ${displayQuantity(level.bidVolume)} × Buy (ask) ${displayQuantity(level.askVolume)} base`,
       `Delta ${displayQuantity(level.delta, true)} · Total ${displayQuantity(level.totalVolume)} base · ${level.tradeCount} trades`,
@@ -157,7 +159,9 @@ export default function FootprintChart({ active = true, onOpenNativeFootprint }:
   const [selection, setSelection] = useState<DisplayMeasurement | null>(null);
   const [inspectPrints, setInspectPrints] = useState(false);
   const [axisKey, setAxisKey] = useState({ text: "", overflow: 0 });
-  const scope = `${symbol} · ${venueLabel(venue)} · ${displayStatus.primaryInstrumentId ?? "no primary"} · global ${timeframe} · ${displayStatus.lagObservation} · ${displayStatus.gap ? "gapped" : "retained coverage"} · ${displayStatus.retainedTradeInstrumentIds.length}/${displayStatus.instrumentIds.length} sources${displayStatus.reasons.length ? ` · ${displayStatus.reasons.join("; ")}` : ""}`;
+  const scopeLabel = `${symbol} · ${venueLabel(venue)} · ${displayStatus.primaryInstrumentId ?? "no primary"} · global ${timeframe} · ${displayStatus.lagObservation} · ${displayStatus.gap ? "history gap" : "retained coverage"} · ${displayStatus.retainedTradeInstrumentIds.length}/${displayStatus.instrumentIds.length} sources`;
+  const scope = `${scopeLabel}${displayStatus.reasons.length ? ` · ${displayStatus.reasons.join("; ")}` : ""}`;
+  const presentationScope = `${scopeLabel}${displayStatus.reasons.length ? ` · ${displayStatus.reasons.map(traderReason).join(" ")}` : ""}`;
 
   const decimals = priceDecimals(tickSize, ticker?.price);
 
@@ -614,7 +618,7 @@ export default function FootprintChart({ active = true, onOpenNativeFootprint }:
         }
         drawnCandles.set(ci, { ...candle, levels, sortedPrices, venueVolumes: { ...candle.venueVolumes } });
       }
-      const frame = { layout, candles: drawnCandles, colW, rowH, decimals, mode, ratio: ind.imbalanceRatio, scope };
+      const frame = { layout, candles: drawnCandles, colW, rowH, decimals, mode, ratio: ind.imbalanceRatio, scope, presentationScope };
       drawnRef.current = frame;
       const selected = selectedRef.current;
       const selectedCandle = selected ? drawnCandles.get(selected.index) : undefined;
@@ -622,7 +626,7 @@ export default function FootprintChart({ active = true, onOpenNativeFootprint }:
       const nextSelection = selectedCandle && selectedLevel ? measurement(frame, selectedCandle, selectedLevel) : null;
       setSelection(current => current?.summary === nextSelection?.summary && current?.details === nextSelection?.details ? current : nextSelection);
     },
-    [active, allCandles, tickSize, volumeProfile, session, ticker, mode, showProfile, showHeatmap, ind, decimals, liquidity.active, liquidity.tiles, prints, scope]
+    [active, allCandles, tickSize, volumeProfile, session, ticker, mode, showProfile, showHeatmap, ind, decimals, liquidity.active, liquidity.tiles, prints, scope, presentationScope]
   );
 
   const { containerRef, canvasRef, redraw } = useCanvas(draw);
@@ -824,8 +828,8 @@ export default function FootprintChart({ active = true, onOpenNativeFootprint }:
           >
             Executed heatmap
           </Button>
-          <Button className="chip" onClick={resetView} title="Follow the live candle and last price (double-click chart)">
-            ⟲ Live
+          <Button className="chip" onClick={resetView} title="Follow the latest retained candle and price (double-click chart); this does not confirm freshness">
+            ⟲ Follow
           </Button>
         </>
       }
@@ -833,9 +837,10 @@ export default function FootprintChart({ active = true, onOpenNativeFootprint }:
         <div className="footprint-legend">
           <span>Display base · sell (bid) × buy (ask) · Δ buy−sell · unknown in total · exact zero neutral</span>
           <details>
-            <summary>Rounded row {formatPriceValue(tickSize, priceDecimals(tickSize))} · global {timeframe} · {displayStatus.lagObservation} · {displayStatus.gap ? "gapped / partial" : "retained coverage"}</summary>
-            <div>{scope} · not complete history. Unknown aggressor: {displayStatus.unknownSideTrades} retained study trades, neutral quantity included in totals, not assigned a side. Profile uses retained candles, not native visible-window profile.</div>
+            <summary>Rounded row {formatPriceValue(tickSize, priceDecimals(tickSize))} · global {timeframe} · {displayStatus.lagObservation} · {displayStatus.gap ? "history gap" : "retained coverage"}</summary>
+            <div>{presentationScope} · not complete history. Unknown aggressor: {displayStatus.unknownSideTrades} retained study trades, neutral quantity included in totals, not assigned a side. Profile uses retained candles, not native visible-window profile.</div>
             <div>Compact overview at low zoom; select a drawn row for display quantities. Stage’s Native footprint provides exact floor bins in a different time window. Tiny nonzero projections can include floating-point residue; they are not exact native delta.</div>
+            {displayStatus.reasons.length > 0 && <details><summary>Display reason diagnostics</summary><code>{displayStatus.reasons.join("; ")}</code></details>}
           </details>
           <details data-testid="footprint-axis-key" style={{ minWidth: 0, maxWidth: "100%" }}>
             <summary>Axis key{axisKey.overflow ? ` · ${axisKey.overflow} labels in key only` : " · all price labels"}</summary>

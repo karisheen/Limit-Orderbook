@@ -1,7 +1,7 @@
 import type { VisualGrid } from './api';
 import { chartTimeTicks } from './chart-time';
 import type { ChartTimeZone } from './chart-time';
-import { CHART_LIMITS, boundedSize, intensity, liquidityRasterRows, liquidityTileKey, observedBucketClose, plotArea, plotNumber, priceCellIndex, priceRowProjector, profileQuantityTicks, saturation, timeFraction } from './market-charts-model';
+import { CHART_LIMITS, boundedSize, intensity, liquidityRasterRows, liquidityTileKey, observedBucketClose, plotArea, plotNumber, plotTradeInWindow, priceCellIndex, priceRowProjector, profileQuantityTicks, sampledColumnMark, saturation, timeFraction, tradeRadius } from './market-charts-model';
 import type { ChartCursor, ChartMode, ChartRowViewport, PlotArea } from './market-charts-model';
 import { THEMES, type Theme } from './orderflow/lib/theme';
 
@@ -10,7 +10,7 @@ type Surface = { canvas: HTMLCanvasElement; context: CanvasRenderingContext2D };
 type LiquidityTile = { canvas: HTMLCanvasElement; raster?: { top: number; unknown: [boolean, boolean][] } };
 type FootprintBucket = { left: number; laneWidth: number; compact: boolean };
 export type RenderReport = { duration: number; tiles: number; allocated: number; dirty: number; trades: number; omittedTrades: number; omittedCells: number; pixelWidth: number; pixelHeight: number; compactFootprint: boolean; compactLiquidity: boolean; footprintProtectedLabels: number };
-export type RenderOptions = { mode: ChartMode; contrast: number; profileQuantityCeiling?: number; showTrades: boolean; showQuotes: boolean; timeZone: ChartTimeZone; rowViewport: ChartRowViewport; quoteUnit?: string; observedPriceOverlay?: boolean; observedPriceAdmissionReason?: string | null };
+export type RenderOptions = { mode: ChartMode; contrast: number; tradeContrast?: number; profileQuantityCeiling?: number; showTrades: boolean; showQuotes: boolean; timeZone: ChartTimeZone; rowViewport: ChartRowViewport; quoteUnit?: string; observedPriceOverlay?: boolean; observedPriceAdmissionReason?: string | null };
 
 const FOOTPRINT_LANES = [
   [0, 'sell_base', 'sell', 'SELL'],
@@ -198,7 +198,7 @@ export class MarketRenderer {
     const footprintMasks: [number, number, number, number][] = [];
     if (options.mode === 'heatmap') {
       const current = new Map(columns.map(column => [column.id, liquidityTileKey(view, column, options.contrast)]));
-      const reset = geometry !== this.geometry || [...this.drawn.keys()].some(id => !current.has(id));
+      const reset = geometry !== this.geometry || [...this.drawn].some(([id, key]) => current.get(id) !== key);
       if (reset) {
         ctx.fillStyle = this.colors.background;
         ctx.fillRect(0, 0, this.width, this.height);
@@ -208,10 +208,11 @@ export class MarketRenderer {
       ctx.beginPath(); ctx.rect(area.x, area.y, area.width, area.height); ctx.clip();
       for (const column of columns) {
         if (!reset && this.drawn.get(column.id) === current.get(column.id)) continue;
-        const left = x(column.time_ns);
-        const width = x(column.end_ns) - left;
-        if (width <= 0 || left >= area.x + area.width || left + width <= area.x) continue;
-        ctx.clearRect(left, area.y, width, area.height);
+        const mark = sampledColumnMark(view, column, area);
+        if (!mark) continue;
+        const { left, width } = mark;
+        ctx.fillStyle = this.colors.background;
+        ctx.fillRect(left, area.y, width, area.height);
         const tile = compactLiquidity ? this.compactTile(view, column, options.contrast, first, count, area.y * this.size.ratio, area.height * this.size.ratio) : null;
         if (tile?.raster) {
           // One source raster row per backing pixel: no nearest-neighbor row loss.
@@ -220,8 +221,7 @@ export class MarketRenderer {
           const nativeTile = this.tile(view, column, options.contrast);
           ctx.drawImage(nativeTile, 0, view.rows - first - count, 2, count, left, area.y, width, area.height);
         }
-        if (!column.eligible) this.missing(ctx, left, area.y, width, area.height);
-        else if (tile?.raster) {
+        if (tile?.raster) {
           // Hatch every unknown contributor, including pixels with a known maximum.
           // Do not erase that observed maximum with the missing-depth background.
           const { top, unknown } = tile.raster;
@@ -497,15 +497,14 @@ export class MarketRenderer {
     if (options.showQuotes) {
       for (const side of ['best_bid', 'best_ask'] as const) {
         ctx.strokeStyle = side === 'best_bid' ? this.colors.bid : this.colors.ask; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
-        let previous: Column | undefined;
+        // Isolated sample ticks: neither bucket width nor adjacent BBO joins imply persistence.
         ctx.beginPath();
         for (const column of columns) {
           const price = column[side];
-          if (!column.eligible || price == null) { previous = undefined; continue; }
-          if (!previous || previous.segment_id !== column.segment_id || previous.end_ns !== column.time_ns) ctx.moveTo(x(column.time_ns), y(price));
-          else ctx.lineTo(x(column.time_ns), y(price));
-          ctx.lineTo(x(column.end_ns), y(price));
-          previous = column;
+          const mark = sampledColumnMark(view, column, area);
+          if (!mark || price == null) continue;
+          ctx.moveTo(mark.left, y(price));
+          ctx.lineTo(mark.left + mark.width, y(price));
         }
         ctx.stroke();
       }
@@ -514,9 +513,10 @@ export class MarketRenderer {
     let count = 0;
     if (options.showTrades) {
       for (const trade of view.trades.slice(-CHART_LIMITS.trades)) {
+        if (!plotTradeInWindow(view, trade)) continue;
         const px = x(trade.time_ns); const py = y(trade.price);
         if (px < area.x || px > area.x + area.width || py < area.y || py > area.y + area.height) continue;
-        const radius = 2 + 7 * Math.sqrt(intensity(trade.base_quantity, options.contrast) ?? 0);
+        const radius = tradeRadius(trade.base_quantity, options.tradeContrast);
         ctx.strokeStyle = trade.taker_side === 'buy' ? this.colors.buy : trade.taker_side === 'sell' ? this.colors.sell : this.colors.unknown; ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 1;
         ctx.setLineDash(trade.is_subscription_history ? [2, 2] : []);
         ctx.beginPath();
@@ -531,18 +531,15 @@ export class MarketRenderer {
     if (options.mode === 'heatmap') {
       const markers: { price: string; label: string; color: string; execution: boolean }[] = [];
       const newestColumn = columns.at(-1);
-      const now = BigInt(view.now_ns), start = BigInt(view.start_ns), end = BigInt(view.end_ns);
-      if (options.showQuotes && view.clock_id && newestColumn?.eligible && newestColumn.asof?.clock_id === view.clock_id &&
-        BigInt(newestColumn.time_ns) < end && BigInt(newestColumn.end_ns) > start &&
-        BigInt(newestColumn.asof.receive_mono_ns) <= now && BigInt(newestColumn.asof.receive_mono_ns) <= end) {
+      if (options.showQuotes && newestColumn && sampledColumnMark(view, newestColumn, area)) {
         if (newestColumn.best_bid !== null) markers.push({ price: newestColumn.best_bid, label: 'B', color: this.colors.bid, execution: false });
         if (newestColumn.best_ask !== null) markers.push({ price: newestColumn.best_ask, label: 'A', color: this.colors.ask, execution: false });
       }
       let latest: VisualGrid['trades'][number] | undefined;
       if (options.showTrades) {
         for (const trade of view.trades.slice(-CHART_LIMITS.trades)) {
-          const time = BigInt(trade.time_ns), received = BigInt(trade.asof.receive_mono_ns);
-          if (trade.is_subscription_history || !view.clock_id || trade.asof.clock_id !== view.clock_id || time < start || time >= end || time > now || received > now || received > end || received < start) continue;
+          const time = BigInt(trade.time_ns);
+          if (trade.is_subscription_history || !plotTradeInWindow(view, trade)) continue;
           if (!latest || time > BigInt(latest.time_ns)) latest = trade;
         }
       }

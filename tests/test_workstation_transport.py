@@ -386,3 +386,105 @@ def test_websocket_failed_trust_initialization_is_joined_and_retryable(monkeypat
     finally:
         release.set()
         transport._cached_websocket_ssl_context.cache_clear()
+
+
+@pytest.mark.parametrize("status", [403, 451, 404, 410])
+def test_denied_operation_does_not_block_unrelated_same_origin_channel(
+    monkeypatch, status
+):
+    clock = ManualClock()
+    monkeypatch.setattr(transport, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(
+        transport,
+        "asyncio",
+        SimpleNamespace(sleep=clock.sleep, get_running_loop=asyncio.get_running_loop),
+    )
+
+    async def scenario():
+        calls = []
+
+        def respond(request):
+            calls.append(request.url.path)
+            return (
+                httpx.Response(status)
+                if request.url.path == "/denied"
+                else httpx.Response(200, content=b"independent observation")
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with pytest.raises(transport.PublicTransportError) as failure:
+                await transport.fetch_public(
+                    TransportRequest("GET", "https://isolated.example/denied"),
+                    client=client,
+                )
+            assert failure.value.status == status
+            assert not failure.value.peer_retryable
+            task = asyncio.create_task(
+                transport.fetch_public(
+                    TransportRequest("GET", "https://isolated.example/healthy"),
+                    client=client,
+                )
+            )
+            try:
+                await clock.expect_sleepers([0.1])
+                clock.advance(0.1)
+                assert await asyncio.wait_for(task, 1) == b"independent observation"
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        assert calls == ["/denied", "/healthy"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("dated", [False, True])
+def test_circuit_preserves_full_provider_deadline_and_forbids_peer_fallback(
+    monkeypatch, status, dated
+):
+    from email.utils import formatdate
+
+    clock = ManualClock()
+    monkeypatch.setattr(
+        transport,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock.now, time=lambda: 1000.0),
+    )
+    header = formatdate(1120, usegmt=True) if dated else "120"
+
+    async def scenario():
+        calls = []
+        request = TransportRequest("GET", "https://cooling.example/book")
+        transport._budget(request.endpoint_id).failures = 5
+
+        def respond(incoming):
+            calls.append(clock.now)
+            if len(calls) == 1:
+                return httpx.Response(status, headers={"Retry-After": header})
+            return httpx.Response(200, content=b"recovered native observation")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with pytest.raises(transport.PublicTransportError) as first:
+                await transport.fetch_public(request, client=client)
+            assert first.value.retry_after == 120
+            assert first.value.retry_after_raw == header
+            assert not first.value.peer_retryable
+            clock.advance(30)
+            with pytest.raises(transport.PublicTransportError) as cooling:
+                await transport.fetch_public(request, client=client)
+            assert cooling.value.retry_after == 90
+            assert cooling.value.status == status
+            assert not cooling.value.peer_retryable
+            assert calls == [0]
+            clock.advance(120)
+            assert await transport.fetch_public(request, client=client) == (
+                b"recovered native observation"
+            )
+        assert calls == [0, 120]
+
+    asyncio.run(scenario())
+
+
+def test_service_error_without_cooldown_retains_official_peer_permission():
+    failure = transport.PublicTransportError("server_error", status=503)
+    assert failure.peer_retryable

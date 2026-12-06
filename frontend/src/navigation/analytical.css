@@ -72,6 +72,16 @@
 @media (max-width: 965px) {
   .analytical-side-slot { min-height: 240px; }
   .native-chart-area > .native-chart-tabs > button { padding-inline: 8px; }
+  /* Compact tabs expose one pane. Hidden siblings must not reserve desktop
+     split rows or squeeze the wrapped controls over the active plot. */
+  .native-chart-area[data-native-view="orderflow"] .native-chart-workspace > .native-linked-charts {
+    grid-template-rows: minmax(min-content, 1fr);
+    min-height: min-content;
+  }
+  .native-chart-area[data-native-view="orderflow"] .native-linked-charts :is(.chart-slot, .chart-pane, .m4-charts) {
+    min-height: min-content;
+  }
+  .native-chart-area[data-native-view="orderflow"] .native-linked-charts > .chart-splitter { display: none; }
 }
 /* Four lenses, then the two wider native routes: no hidden active tab at touch widths. */
 @media (max-width: 700px) {

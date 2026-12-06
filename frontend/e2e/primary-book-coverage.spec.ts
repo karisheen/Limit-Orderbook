@@ -23,6 +23,10 @@ for (const fault of ['missing', 'ineligible'] as const) {
       item.base.asset_id === primary.base.asset_id && item.quote.ticker === 'USD');
     if (!primary || !peer) throw new Error('Demo must provide Binance BTC/USDT and Kraken BTC/USD spot instruments');
 
+    const mutations: string[] = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && /\/api\/v1\/(sessions|subscriptions|comparisons|replay)$/.test(request.url())) mutations.push(request.url());
+    });
     let boundedPrimary = false;
     let depthLimit = 2;
     let primaryBidPrices: number[] = [];
@@ -70,6 +74,7 @@ for (const fault of ['missing', 'ineligible'] as const) {
     const frame = await creation.json() as Frame;
     expect(frame.selection.instrument_id).toBe(primary.instrument_id);
     await expect(page.locator('.status')).toContainText('Connected');
+    const mutationsBefore = mutations.length;
 
     await page.getByRole('button', { name: /^Venue:/ }).click();
     await page.getByRole('listbox', { name: 'Venue', exact: true }).getByRole('option', { name: /^All spot/ }).click();
@@ -166,6 +171,12 @@ for (const fault of ['missing', 'ineligible'] as const) {
     // Display mode does not retarget financial/native session selection.
     const current = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
     expect(current.ok()).toBe(true);
-    expect((await current.json() as Frame).selection.instrument_id).toBe(primary.instrument_id);
+    const unchanged = await current.json() as Frame;
+    expect(unchanged.selection).toEqual(frame.selection);
+    expect(unchanged.source).toEqual(frame.source);
+    expect(unchanged.generation).toBe(frame.generation);
+    expect(unchanged.book?.asof).toEqual(frame.book?.asof);
+    expect(unchanged.replay?.cursor).toEqual(frame.replay?.cursor);
+    expect(mutations).toHaveLength(mutationsBefore);
   });
 }

@@ -59,6 +59,10 @@
 .m4-charts button:disabled { opacity: .4; cursor: not-allowed; }
 .m4-charts button:hover:not(:disabled) { background: var(--bg-hover); }
 .m4-chart-navigation > span { margin-left: 5px; }
+.m4-chart-observation-strip { display: flex; align-items: center; flex: 0 0 auto; gap: 12px; min-width: 0; padding: 2px 9px; overflow-x: auto; white-space: nowrap; color: var(--m4-muted); font: 12px/1.4 var(--font-ui); }
+.m4-chart-observation-strip > * { flex-shrink: 0; }
+.m4-chart-observation-strip label { display: inline-flex; align-items: center; gap: 4px; }
+.m4-chart-observation-strip input { width: 9ch; min-height: 26px; box-sizing: border-box; padding: 2px 4px; color: var(--text-primary); background: var(--bg-panel-alt); border: 1px solid var(--control-edge); border-radius: var(--radius-sm); font: inherit; }
 .m4-chart-plot { position: relative; flex: 1 1 0; min-height: 0; min-width: 0; isolation: isolate; touch-action: none; cursor: crosshair; overflow: hidden; background: var(--bg-chart); }
 .m4-chart-plot[data-dragging] { cursor: grabbing; }
 .m4-chart-plot:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

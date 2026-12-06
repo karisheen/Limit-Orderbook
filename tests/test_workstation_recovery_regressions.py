@@ -262,7 +262,7 @@ def test_initialized_native_malformed_frame_requires_fresh_snapshot(factory, mal
 
 
 class ControlledTime:
-    """Gate supervisor sleeps without patching asyncio's own timeout clock."""
+    """Gate owned cooldowns without patching asyncio's own timeout clock."""
 
     def __init__(self, monkeypatch):
         self.now = 1000.0
@@ -276,16 +276,14 @@ class ControlledTime:
                 time_ns=lambda: int(self.now * 1_000_000_000),
             ),
         )
-        monkeypatch.setattr(ingestion, "asyncio", self)
 
-    def __getattr__(self, name):
-        return getattr(asyncio, name)
+        async def cooldown(feed, delay):
+            if delay > 0 and not feed._stop_requested:
+                await self.sleep(delay)
+
+        monkeypatch.setattr(FeedSupervisor, "_cooldown", cooldown)
 
     async def sleep(self, delay):
-        if delay == 0:
-            # A cooperative yield is not a scheduled timer or clock advance.
-            await asyncio.sleep(0)
-            return
         release = asyncio.Event()
         self.actions.put_nowait(("sleep", delay, release))
         await release.wait()
@@ -516,6 +514,7 @@ def test_owner_cancellation_during_connector_entry_joins_socket_without_publicat
                 feed.request_stop()
             owner.cancel()
             await bounded(cancelled.wait())
+            owner.cancel()  # Repeated cancellation cannot abandon connector cleanup.
             assert not owner.done(), "owner must join pending connector cleanup"
             assert socket.live and not socket.sent
             assert not raw and not books
@@ -692,7 +691,7 @@ def test_owner_cancellation_during_http_cooldown_prevents_fallback_request(
                 if attempt + 1 < fallback_threshold:
                     release.set()
 
-            # The final sleep is the cooldown immediately before REST fallback.
+            # The final cooldown precedes the next REST-only request.
             # Cancellation must join it without waiting for virtual time to pass.
             stopped_at = clock.now
             await stop_owner(owner, feed)

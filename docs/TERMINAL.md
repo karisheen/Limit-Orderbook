@@ -4,7 +4,8 @@ Chart redesign is implemented. See the
 [verification record and limits](CHART_REDESIGN_PLAN.md#recorded-implementation-observations)
 for gate receipts and actual captures.
 
-For the short task-oriented path, start with [QUICKSTART](QUICKSTART.md).
+Start with the [PR10 offline operator entry](live-market-reliability-pr10/README.md)
+for the short inspection path, or [QUICKSTART](QUICKSTART.md) for the full manual.
 Current stabilization evidence and pending final gates are separate in
 [STABILITY_REVIEW](STABILITY_REVIEW.md); historical chart captures do not certify
 the current change set.
@@ -25,36 +26,24 @@ exact financial workflows.
 
 ## Launch
 
-Use Python 3.13.5, uv 0.8.4 and Node 22.22.0/npm 10.9.4:
-
-```sh
-export PATH="$PWD/.tools/node/bin:$PATH"
-export UV_PROJECT_ENVIRONMENT="$PWD/.venv-b2"
-uv sync --locked --offline --python 3.13.5 --group dev
-npm --prefix frontend ci --offline --no-audit --no-fund
-npm --prefix frontend run build
-STATE_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/lob-pr3-state.XXXXXX")"
-"$UV_PROJECT_ENVIRONMENT/bin/python" -m src.workstation.cli serve \
-  --state-dir "$STATE_DIRECTORY"
-```
-
-Retain an already pinned external Node PATH instead if appropriate. These offline
-commands require populated local dependency caches; missing artifacts are a
-prerequisite to resolve separately, not permission for network installation.
-
-Open `http://127.0.0.1:8000/`. The backend serves `frontend/dist`; no production
-Node server is needed. This launch uses explicit disposable local state and the
-sparse, initially paused synthetic offline demo. **Play** advances fixture
-deliveries, not real exchange orders. It does not create a durable recording.
+Use the [ordinary offline demo commands](live-market-reliability-pr10/README.md#ordinary-offline-demo):
+existing locked Python 3.13.5, uv 0.8.4, Node 22.22.0/npm 10.9.4, a cleared
+environment and fresh private state. Missing cached dependencies are a
+prerequisite to resolve separately, not permission to install over the network.
+Python serves `frontend/dist` at `http://127.0.0.1:8000/`; no production Node
+server is needed. The sparse synthetic offline demo starts paused; **Play**
+advances fixture deliveries, not exchange orders, and starts no recording.
+The separate controlled preview is authored synthetic software exercise only,
+never production deployment or market-performance evidence.
 
 For optional test-only raw-capture generation and `serve --capture` registration,
 see the [PR3 operator route](terminal-b2-pr3/operate.md). HTTP clients select the
 catalog source ID actually returned, never a filesystem path or an assumed ID.
 PR3 requires no live feed, account, credentials or network permission. Live data
-being unavailable must not silently select demo; public-network collection is a
-separate explicit operator choice, not part of this offline route.
-Do not explicitly select Venue/Ticker history during offline reproduction:
-venue OHLCV can issue public HTTP independently of `--network`. Keep Observed
+being unavailable must not silently select demo. PR10 live qualification remains
+[blocked](live-market-reliability-pr10/live-admission.md); ordinary `serve --network`
+is not an authorized launch.
+Demo and replay refuse venue OHLCV before any provider request. Use Observed
 flow/session trades or offline Auto.
 
 `serve --state-dir data/workstation-state` selects durable local storage (also
@@ -146,12 +135,24 @@ The compact instrument/context strip exposes **Instrument**, **Venue**, **Market
 are in the command header's display controls. Instrument search groups native
 choices by quote/market and matches case/separator-normalized
 symbols and venue keywords; normalization never changes the selected native
-identity. Choices come from the active source catalog, including streaming-only
-crypto candidates while official metadata loads. Friendly venue labels retain
-native IDs. **All perps / All spot** selects the actual native cohort, not a
-guess from the newest catalog. Observed Price action, footprint and studies use
-that cohort; ticker Price action stays exact-primary. All share one persisted
-interval selector. The exact primary remains the financial order target.
+identity. Choices come from the active source catalog, including unverified
+streaming-only candidates. Friendly venue labels retain native IDs.
+**All perps / All spot** filters already admitted display evidence; it does not
+subscribe to a cohort. Observed Price action, footprint and studies use the
+display scope; ticker Price action and financial actions keep the exact primary.
+All share one persisted interval selector.
+
+A fresh live session chooses only verified eligible Kraken BTC/USD spot
+(`kraken:spot-v2:spot:BTC/USD`) when present, otherwise **Selection unavailable**.
+An explicitly saved unavailable exact market is refused, not replaced. The
+default live scope is that primary's two canonical book/trades keys. In
+**Watchlist**, **Pinned markets** and **Discover all** separate saved identities
+from subscriptions. **Pin / Unpin** is independent of layouts. Selecting the
+market row changes primary; **Add comparison / Remove comparison** and supported
+**Add context / Remove context** change only those named scopes, preserving
+primary generation/history. Browsing, **Inspect market**, pinning, display
+filters and chart presentation never subscribe. Read each book/trade lane:
+not checked, waiting, stale and incomplete do not mean current.
 
 The desktop KPI strip uses one compact horizontal line with internal scrolling
 rather than consuming additional chart rows. Compact source/clock/coverage
@@ -176,17 +177,17 @@ Discovery excludes Bybit linear TradFi products (stock, ETF, commodity and
 forex classifications) and Bitget RWA/non-perpetual futures classifications.
 Native crypto quantity, quote and settlement metadata remain intact.
 
-Binance and Bybit begin direct public WebSocket subscriptions without waiting for
-REST metadata. Their spot/perpetual metadata requests run independently in the
-background. A **Streaming-only metadata** notice means tick, lot and order limits
-are unknown—not that delivered market data is synthetic. Charts, studies and
-recording/replay can work; exact costs, comparison, proposed risk and paper orders
-remain disabled until the session's pinned metadata is verified.
-Catalog candidates, observed native books, retained ordered prints and verified
-financial metadata are distinct signals. Trade readiness uses retained
-non-history prints, not book presence or only the recent tape window.
-REST metadata restrictions do not prove WebSocket unavailability, and source
-readiness does not certify every feed.
+For explicitly requested candidates, Binance and Bybit can subscribe without
+verified REST metadata. **Streaming-only metadata** means tick, lot and order
+limits are unknown, not that delivered data is synthetic. Charts and recording
+may work while exact financial workflows remain disabled.
+Outside the pair-specific Kraken startup reference, metadata lookup is explicit:
+**Watchlist → Discover all → Venue to discover → Discover this venue**.
+It checks only the named official venue catalog, not book/trade readiness;
+browsing never fans out requests. Respect refusals; do not route around them.
+Catalog candidates, native books, retained non-history prints and verified
+financial metadata remain independent evidence. A healthy book cannot qualify
+the tape, and source readiness cannot certify every feed.
 **Source & instrument details** retains metadata warnings. If newer verified
 metadata becomes available, close other sessions and stop recordings holding that
 instrument, then reconnect/reselect; existing shared streams keep their old version.
@@ -324,12 +325,15 @@ unavailable rather than being substituted. Source changes fence foreign
 instrument, clock and workflow evidence; connection status alone is not data
 quality.
 
-**Watchlist** retains its search and filters. Selecting an instrument closes the
-popover and returns focus to its summary. Floating source/workspace, watchlist,
-DOM settings and tape settings disclosures close on outside interaction or
-**Escape**. Capture & Replay is an inline workspace, not a floating disclosure;
-opening Watchlist does not close its capture controls. **System → Diagnostics**
-opens the inline evidence workbench; its sections do not create another session.
+**Watchlist** retains search and filters across **Pinned markets / Discover all**.
+Absent pinned exact identities remain visible without a substitute. Selecting
+an instrument closes the popover and returns focus to its summary. Floating
+source/workspace, Watchlist, DOM settings and tape settings close on outside
+interaction or **Escape**. Capture & Replay remains inline; opening Watchlist
+does not close its controls. **System → Diagnostics** opens the raw evidence
+workbench without creating a session or reconnecting: retain source/receive UTC,
+native key, mode/generation, gap range, retry/response details and full reason
+codes separately from the short trader-facing message.
 
 **Saved layouts** contains **Saved layout**, **Layout name**, **Save layout**,
 **Load layout**, **Rename layout** and **Delete layout**. Save up to **12** unique
@@ -441,6 +445,20 @@ retains the display-session renderer and indicators. **Native footprint** in
 that toolbar (also in Function directory) focuses the existing native flow pane.
 Modes remain available; none of these routes starts a session or changes scope.
 
+For a short price-aligned inspection, use **Price → Inspect 2D resting + prints**.
+It opens the existing Resting field with native prints/BBO enabled, not a new
+subscription. **Inspector → Exact data / quality** exposes the selected native
+price row/time and retained execution references. **Print-size scale ceiling**
+is separate from resting-color calibration. Depth samples appear only at their
+observed times; gaps remain blank, not stretched walls. Disappearing liquidity
+does not identify a cancellation, fill or spoof; clustered dots are not one trade.
+From Price, **Inspect retained print** opens **Retained actual print · independent
+receive clock**. Compare its receive/exchange clocks with current book state:
+inspection is not replay seek, and ticker exchange time is not observed-flow time.
+**15m focus / Retained hour / Retained day** use loaded price context only;
+longer buttons require enough retained span. Price history, order flow and native
+depth horizons remain independently disclosed.
+
 With no explicit/restored view, Market recommends Price action and Microstructure
 Resting. An explicit legacy view/preset/layout wins instead; changing destination
 does not load a preset. See [precedence](terminal-b2-pr3/lenses.md).
@@ -538,10 +556,9 @@ visible. Kraken is recent-only (720 native bars); Hyperliquid is limited to its
 recent 5,000-candle window. A short or empty response alone is not proof that all
 older history is exhausted.
 
-Ticker history can request current public HTTP even in demo/replay without
-`serve --network`, but only by explicit selection there. Its warning means
-**current external history is not replay evidence**; observed candles remain
-prefix-bound. Never interpret a ticker page as data available at a recorded cursor.
+Public ticker history requires a live source and its exact pinned instrument.
+Demo and replay refuse it before provider I/O: **current external history is
+not replay evidence**. Observed candles remain bound to the delivered prefix.
 
 Drag to pan, wheel/pinch to navigate, and drag the price scale to adjust it.
 **Auto** fits the price scale; **Log** selects logarithmic price display (invalid

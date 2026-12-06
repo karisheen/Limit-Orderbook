@@ -10,6 +10,7 @@ import pytest
 
 from src.workstation import ingestion
 from src.workstation.adapter_catalog import AdapterCatalog
+from src.workstation.adapters.binance import BinanceGlobalAdapter
 from src.workstation.adapters.hyperliquid import HyperliquidAdapter
 from src.workstation.events import BookUpdate, Control, Gap, SubscriptionKey
 from src.workstation.ingestion import FeedSupervisor, SupervisorConfig
@@ -86,11 +87,9 @@ class ControlledSupervisor(FeedSupervisor):
         self.started.put_nowait(self.epoch)
         try:
             while True:
-                payload, delivered = await self.commands.get()
+                payload, delivered, transport, endpoint = await self.commands.get()
                 try:
-                    self._receive(
-                        payload, "ws", "wss://api.hyperliquid.xyz/ws", self.epoch
-                    )
+                    self._receive(payload, transport, endpoint, self.epoch)
                     frame = self.queue.get_nowait()
                     self.queued_bytes -= len(frame.payload)
                     await self._process(frame)
@@ -105,9 +104,11 @@ class ControlledSupervisor(FeedSupervisor):
             await self.allow_stop.wait()
             await self._shutdown()
 
-    async def emit(self, payload):
+    async def emit(
+        self, payload, *, transport="ws", endpoint="wss://api.hyperliquid.xyz/ws"
+    ):
         delivered = asyncio.get_running_loop().create_future()
-        self.commands.put_nowait((payload, delivered))
+        self.commands.put_nowait((payload, delivered, transport, endpoint))
         return await asyncio.wait_for(delivered, 5)
 
 
@@ -130,7 +131,7 @@ def recorder_fixture(tmp_path, registry, **options):
         clock_id=registry.clock_id,
         config=registry.recording_config,
         limits=RecorderLimits(min_free_bytes=0, checkpoint_interval_batches=1),
-        provenance="synthetic Hyperliquid source-schema binding fixture",
+        provenance="synthetic source-schema binding fixture",
         **options,
     )
 
@@ -322,6 +323,121 @@ def test_fresh_capture_does_not_inherit_loss_or_erase_overlapping_capture_loss(
                 for reason in earlier_manifest.incomplete_reasons
             )
             assert_complete_drain(fresh, fresh_manifest, [raw], instruments["BTC"])
+        finally:
+            await registry.close()
+            await earlier.finalize()
+            await fresh.finalize()
+
+    asyncio.run(scenario())
+
+
+def test_fresh_binance_binding_bootstrap_is_complete_after_overlapping_capture_loss(
+    tmp_path,
+):
+    async def scenario():
+        adapter = BinanceGlobalAdapter()
+        metadata = adapter.parse_metadata(
+            json.dumps(
+                {
+                    "symbols": [
+                        {
+                            "symbol": "BTCUSDT",
+                            "baseAsset": "BTC",
+                            "quoteAsset": "USDT",
+                            "status": "TRADING",
+                            "filters": [
+                                {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                                {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+                            ],
+                        }
+                    ]
+                }
+            ).encode()
+        )
+        instrument = metadata.instruments[0]
+        key = SubscriptionKey.for_instrument(instrument, depth=5000)
+        catalog = AdapterCatalog()
+        catalog.adapters[adapter.venue] = adapter
+        catalog.instruments.apply_metadata(metadata)
+        registry = SubscriptionRegistry(
+            catalog,
+            config=SupervisorConfig(queue_count=1),
+            supervisor_factory=ControlledSupervisor,
+            lock_path=tmp_path / "collector",
+        )
+        earlier = recorder_fixture(tmp_path / "earlier", registry)
+        fresh = recorder_fixture(tmp_path / "fresh", registry)
+        endpoint = adapter.ws_endpoint(instrument, key)
+        snapshot_endpoint = adapter.snapshot_request(instrument, key).endpoint_id
+
+        def diff(first, last, price):
+            return json.dumps(
+                {
+                    "stream": "btcusdt@depth@100ms",
+                    "data": {
+                        "e": "depthUpdate",
+                        "s": "BTCUSDT",
+                        "E": 1700000000000,
+                        "U": first,
+                        "u": last,
+                        "b": [[str(price), "3.000"]],
+                        "a": [],
+                    },
+                }
+            ).encode()
+
+        async def bootstrap(owner, sequence, price):
+            await owner.emit(diff(sequence, sequence + 2, price), endpoint=endpoint)
+            return await owner.emit(
+                json.dumps(
+                    {
+                        "lastUpdateId": sequence,
+                        "bids": [[str(price), "1.000"]],
+                        "asks": [[str(price + 2), "2.000"]],
+                    }
+                ).encode(),
+                transport="rest",
+                endpoint=snapshot_endpoint,
+            )
+
+        try:
+            earlier_binding = await RecorderBinding.start(registry, earlier, (key,))
+            owner = registry._entries[earlier_binding.leases[0].key].supervisor
+            await asyncio.wait_for(owner.started.get(), 5)
+            await bootstrap(owner, 100, 199)
+            for sequence in (103, 104):
+                owner._receive(
+                    diff(sequence, sequence, 199), "ws", endpoint, owner.epoch
+                )
+            assert not owner.capture_complete
+            fresh_binding = await RecorderBinding.start(registry, fresh, (key,))
+            await asyncio.wait_for(owner.started.get(), 5)
+            final_snapshot = await bootstrap(owner, 200, 299)
+            fresh_manifest = await fresh_binding.stop()
+            earlier_manifest = await earlier_binding.stop()
+            assert fresh_manifest.complete, fresh_manifest.incomplete_reasons
+            assert not earlier_manifest.complete
+            assert any(
+                reason.startswith("source_capture_lost:")
+                for reason in earlier_manifest.incomplete_reasons
+            )
+            for mode in ("raw", "normalized"):
+                with RecordingReader(fresh.path) as reader:
+                    session = ReplaySession(reader, mode=mode)
+                    try:
+                        session.seek(final_snapshot.ingest_ordinal)
+                        assert session.checkpoint_status == "restored"
+                        reducer = next(iter(session.projection.reducers.values()))
+                        assert reducer.synchronized
+                        assert reducer.sequence.last == "202"
+                        assert reducer.quality.capture_complete
+                        (book,) = session.books()
+                        assert book.quality.integrity == "valid"
+                        assert book.quality.capture_complete
+                        assert str(book.bids[0].price) == "299"
+                        assert str(book.bids[0].quantity) == "3.000"
+                    finally:
+                        session.close()
         finally:
             await registry.close()
             await earlier.finalize()

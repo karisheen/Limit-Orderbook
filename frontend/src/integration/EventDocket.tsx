@@ -4,6 +4,7 @@ import { useSessionStore } from '../orderflow/lib/session/SessionContext';
 import { useNativeTerminal } from './NativeContext';
 import { defaultEventWindow, describeEvent, EventHistoryQuery, eventHistoryPath, eventScope, eventUnits, parseEventWindow, sameEventScope, sampleIsAdmitted } from './event-history';
 import type { EventHistoryResponse, EventSample, EventScope } from './event-history';
+import { traderReason } from '../terminal-incident';
 import './event-docket.css';
 
 interface EventDocketProps {
@@ -24,6 +25,25 @@ function ExactDisclosure({ label, active, value, testId }: {
     <summary>{label}</summary>
     {active && open && <pre data-testid={testId}>{JSON.stringify(value(), null, 2)}</pre>}
   </details>;
+}
+
+function describeTraderEvent(...args: Parameters<typeof describeEvent>) {
+  const description = describeEvent(...args);
+  const payload = args[0].payload;
+  if (description.kind === 'Gap') return { ...description,
+    summary: `History gap · continuity lost: ${payload.continuity_lost === true ? 'yes' : payload.continuity_lost === false ? 'no' : 'unknown'} · capture loss reported: ${payload.capture_lost === true ? 'yes' : payload.capture_lost === false ? 'no' : 'unknown'}. ${traderReason(String(payload.reason_code ?? 'gap'))}` };
+  if (description.kind === 'Control') return { ...description,
+    summary: `${payload.kind === 'disconnect' ? 'Connection ended' : payload.kind === 'source_change' ? 'Source observation period changed' : payload.kind === 'reset' ? 'Book reset' : 'Stream control'}. ${traderReason(String(payload.reason_code ?? 'unknown'))}` };
+  if (description.kind === 'Book' && Array.isArray(payload.changes)) return { ...description,
+    summary: `${payload.kind === 'snapshot' ? 'Book snapshot' : 'Book update'} · ${payload.changes.length} changes · depth ${payload.subscribed_depth ?? 'unknown'}${payload.reset_reason ? ` · ${traderReason(String(payload.reset_reason))}` : ''}` };
+  return description;
+}
+
+function describeEventReadReason(reason: string) {
+  if (reason === 'HTTP 409: obsolete session generation') {
+    return 'The requested event window could not be read because the active session generation changed. This does not mean the window is empty or has no events. Read the event window again explicitly; no automatic retry was attempted.';
+  }
+  return traderReason(reason);
 }
 
 export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek }: EventDocketProps) {
@@ -94,9 +114,9 @@ export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek 
   const fieldsDisabled = !readReady || state.busy;
   const selectedIndex = selection && selection.window === sample?.window ? selection.index : null;
   const selected = selectedIndex === null ? null : sample?.rows[selectedIndex];
-  const described = selected ? describeEvent(selected.envelope, instrument) : null;
+  const described = selected ? describeTraderEvent(selected.envelope, instrument) : null;
   const units = selected ? eventUnits(selected.envelope, instrument) : null;
-  const descriptions = useMemo(() => active ? sample?.rows.map((row, index) => ({ row, index, description: describeEvent(row.envelope, instrument) })) ?? [] : [], [active, sample, instrument]);
+  const descriptions = useMemo(() => active ? sample?.rows.map((row, index) => ({ row, index, description: describeTraderEvent(row.envelope, instrument) })) ?? [] : [], [active, sample, instrument]);
   const rows = useMemo(() => descriptions.filter(item => filter === 'all' || item.description.kind === filter), [descriptions, filter]);
   const selectedOutsideFilter = !!selected && !rows.some(item => item.index === selectedIndex);
   const status = state.busy ? 'reading' : readReason ? 'unavailable' : state.error ? 'error'
@@ -143,19 +163,20 @@ export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek 
       <p>Inclusive 1–16 deliveries · up to 1000 events total · 1 MiB retained-response budget. Sequential singleton reads only; no automatic polling or continuation.</p>
       <p>Retained evidence is not an atomic market snapshot or continuity certificate. Each delivery is queried separately.</p>
     </details>
-    {inputError && <p role="alert">{inputError}</p>}
-    {state.error && <p role="alert">{state.error}</p>}
+    {inputError && <p role="alert">{traderReason(inputError)} Choose 1–16 deliveries within the current delivery and an event limit of 1–1000.</p>}
+    {state.error && <p role="alert">{describeEventReadReason(state.error)}</p>}
+    {(inputError || state.error || sample?.reason) && <ExactDisclosure label="Event read diagnostics" active={active && visible} value={() => ({ input_error: inputError, read_error: state.error, window_reason: sample?.reason })} />}
     <div className="event-docket-status" role="status" data-testid="event-query-status" data-state={status}>
       {state.busy ? 'Reading fixed event window…' : sample ? <>
         {readReason && <span>{readReason} </span>}
         <strong>{readReason ? sample.complete ? 'Retained completed read' : 'Retained incomplete window' : sample.complete ? 'Read complete' : 'Incomplete event window'}</strong>
         {' · '}{sample.rows.length} envelopes · requested D{sample.window.start}–D{sample.window.end}
         {' · '}last examined {sample.examined ? `D${sample.examined}` : 'none'} · complete through {sample.completeThrough ? `D${sample.completeThrough}` : 'none'}.
-        {sample.reason && sample.reason !== state.error && <span> {sample.reason}</span>}
+        {sample.reason && sample.reason !== state.error && <span> {describeEventReadReason(sample.reason)}</span>}
         {!sample.complete && <span> Unexamined suffix: {sample.examined && BigInt(sample.examined) < BigInt(sample.window.end)
           ? `D${BigInt(sample.examined) + 1n}–D${sample.window.end}` : sample.examined ? 'none; the last examined delivery may be incomplete' : `D${sample.window.start}–D${sample.window.end}`}.</span>}
         {sample.complete && sample.rows.length === 0 && <span> No matching primary-instrument envelopes in this admitted window.</span>}
-      </> : readReason ?? state.error ?? 'Choose an admitted window and read explicitly.'}
+      </> : readReason ?? (state.error ? describeEventReadReason(state.error) : 'Choose an admitted window and read explicitly.')}
     </div>
     {sample && <>
       <div className="event-docket-scope">
@@ -231,7 +252,8 @@ export function EventDocket({ active, onClose, canOpenLens, onLens, onStageSeek 
     {frame?.book && <details className="event-current-book"><summary>Current book quality — not selected event eligibility</summary>
       <p>Current book {frame.book.instrument_id} · revision {frame.book.revision} · source clock {frame.book.asof.clock_id}.</p>
       <p>Lifecycle {frame.book.quality.lifecycle} · integrity {frame.book.quality.integrity} · capture complete {String(frame.book.quality.capture_complete)}.</p>
-      <p>Reasons: {frame.book.quality.reason_codes.join(', ') || 'none reported'}. History gaps can report continuity lost without capture lost.</p>
+      <p>Reasons: {frame.book.quality.reason_codes.map(traderReason).join(' ') || 'none reported'}. History gaps can report continuity lost without capture lost.</p>
+      <ExactDisclosure label="Exact current-book reason codes" active={active && visible} value={() => frame.book?.quality.reason_codes} />
     </details>}
   </section>;
 }

@@ -247,7 +247,7 @@ class RecordingProjection:
             )
         return dumps(
             (
-                1,
+                2,
                 self.dedup_capacity,
                 str(self.poll_interval),
                 tuple(streams),
@@ -263,11 +263,24 @@ class RecordingProjection:
     ) -> None:
         version, capacity, interval, streams, dedup = loads(auxiliary, _Auxiliary)
         if (
-            version != 1
+            version not in (1, 2)
             or capacity != self.dedup_capacity
             or interval != str(self.poll_interval)
         ):
             raise ValueError("incompatible projection checkpoint")
+        # Version 1 could persist a falsely complete Binance spot bridge after
+        # inherited capture loss. Even a later REST checkpoint can carry that
+        # erased history, so do not trust its current source mode or loss bit.
+        # Reject only the affected reconstruction family; ReplaySession either
+        # rebuilds from immutable deliveries or explicitly rejects the seek.
+        if version == 1 and any(
+            (spec := self.specs[StreamId(row[0])]).key.venue == "binance-global"
+            and spec.key.api_family == "spot-v3"
+            and spec.key.channel == "book"
+            and spec.instrument.metadata_status != "streaming_only"
+            for row in streams
+        ):
+            raise ValueError("legacy_binance_capture_quality")
         if len(dedup) > capacity or len(set(dedup)) != len(dedup):
             raise ValueError("invalid checkpoint dedup history")
         saved = {checkpoint.stream_id: checkpoint for checkpoint in checkpoints}

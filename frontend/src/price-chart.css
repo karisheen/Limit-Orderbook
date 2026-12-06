@@ -30,7 +30,7 @@
 /* Same row height on every viewport; only narrow strips expose scroll buttons.
    Keep them outside the scrollport so focus-driven scrolling cannot hide either edge. */
 .price-chart__strip { display: flex; flex-shrink: 0; min-width: 0; }
-.price-chart__strip > :is(.price-chart__toolbar, .price-chart__legend, .price-chart__positioning) { flex: 1; min-width: 0; }
+.price-chart__strip > :is(.price-chart__toolbar, .price-chart__horizon, .price-chart__legend, .price-chart__positioning) { flex: 1; min-width: 0; }
 .price-chart .price-chart__scroll { display: none; }
 .price-chart__toolbar { display: flex; align-items: center; flex-wrap: nowrap; gap: 3px 8px; min-height: 28px; padding: 1px 6px; border-bottom: 1px solid var(--border); background: var(--bg-surface); font-size: 12px; flex-shrink: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
 .price-chart__toolbar > * { flex-shrink: 0; white-space: nowrap; }
@@ -96,6 +96,12 @@
 .price-chart__table-scroll caption { text-align: left; padding: 5px 0; }
 .price-chart__table-scroll th, .price-chart__table-scroll td { border-bottom: 1px solid var(--border); padding: 4px 8px; text-align: right; white-space: nowrap; font-weight: normal; }
 .price-chart__table-scroll thead th { position: sticky; top: 0; background: var(--bg-panel-alt); color: var(--text-primary); }
+/* Context has its own scrollport; only the exact OHLC inspector is a legend. */
+.price-chart__horizon { display: flex; align-items: center; gap: 12px; box-sizing: border-box; min-height: 30px; padding: 2px 8px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; white-space: nowrap; border-bottom: 1px solid var(--border-muted); color: var(--text-secondary); font: 12px/18px var(--font-ui); }
+.price-chart__horizon > * { flex-shrink: 0; }
+.price-chart__print { display: grid; grid-template-columns: minmax(100px, auto) minmax(0, 1fr); gap: 4px 12px; }
+.price-chart__print dd { margin: 0; overflow-wrap: anywhere; font-family: var(--font-mono); }
+.price-chart__details select { max-width: 100%; color: var(--text-primary); background: var(--bg-panel-alt); border: 1px solid var(--control-edge); }
 /* One transient disclosure; its options do not add a persistent control row. */
 .analytical-precision { position: relative; flex-shrink: 0; font: 12px var(--font-ui); color: var(--text-secondary); }
 .analytical-precision > summary { cursor: pointer; min-height: 26px; display: flex; align-items: center; padding: 2px 6px; box-sizing: border-box; border: 1px solid var(--control-edge); border-radius: var(--radius-sm, 4px); }
@@ -114,10 +120,11 @@
 }
 @media (max-width: 700px) {
   .price-chart .price-chart__scroll { display: block; flex: 0 0 auto; align-self: stretch; min-height: 28px; padding: 1px 4px; border-radius: 0; font-size: 10px; color: var(--text-primary); background: var(--bg-surface); }
-  .price-chart__strip > :is(.price-chart__toolbar, .price-chart__legend, .price-chart__positioning) { overscroll-behavior-x: contain; scroll-padding-inline: 6px; }
+  .price-chart__strip > :is(.price-chart__toolbar, .price-chart__horizon, .price-chart__legend, .price-chart__positioning) { overscroll-behavior-x: contain; scroll-padding-inline: 6px; }
   .price-chart__toolbar { gap: 3px 6px; }
   .price-chart__legend { gap: 4px 8px; }
   .price-chart__bar-state { margin-left: 0; }
   .price-chart__plot-frame { flex-basis: 300px; min-height: 300px; }
   .price-chart__positioning, .price-chart__footer, .price-chart__warning { padding-left: 8px; padding-right: 8px; }
+  .price-chart__print { grid-template-columns: minmax(0, 1fr); }
 }

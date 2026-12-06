@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }) => {
   owners.set(page, observed);
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
-    if (request.method() === 'POST' && ['/api/v1/sessions', '/api/v1/subscriptions', '/api/v1/replay'].includes(path)) {
+    if (request.method() === 'POST' && ['/api/v1/sessions', '/api/v1/subscriptions', '/api/v1/comparisons', '/api/v1/replay'].includes(path)) {
       observed.mutations.push(path);
     }
   });
@@ -92,6 +92,7 @@ async function sameOwner(page: Page, before: Frame, mutations: number) {
   expect(after.source.mode).toBe(before.source.mode);
   expect(after.selection).toEqual(before.selection);
   expect(after.generation).toBe(before.generation);
+  expect(after.book?.asof).toEqual(before.book?.asof);
   expect(after.replay?.cursor).toEqual(before.replay?.cursor);
   await ready(page, after);
   expect(owners.get(page)!.mutations).toHaveLength(mutations);
@@ -446,23 +447,25 @@ test('balanced laptop tiles expose both primary touches, the latest print and us
   let frame = await openDemo(page);
   const instrumentId = 'coinbase:advanced-trade:spot:BTC-USD';
   if (frame.selection.instrument_id !== instrumentId) {
-    await page.locator('summary').filter({ hasText: /^Watchlist$/ }).click();
-    await page.getByRole('searchbox', { name: 'Search instruments', exact: true }).fill('BTC');
-    const subscribed = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions') && response.ok());
-    await page.getByTitle(instrumentId, { exact: true }).click();
+    await page.getByRole('radiogroup', { name: 'Market', exact: true }).getByRole('radio', { name: 'Spot', exact: true }).click();
+    await page.getByRole('button', { name: /^Instrument:/ }).click();
+    await page.getByRole('combobox', { name: 'Search instrument', exact: true }).fill(instrumentId);
+    const subscribed = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions') && response.ok()
+      && response.request().postDataJSON().instrument_id === instrumentId);
+    await page.getByRole('listbox', { name: 'Instrument', exact: true }).getByRole('option')
+      .filter({ hasText: instrumentId }).click();
     frame = await (await subscribed).json() as Frame;
+    expect(frame.selection.instrument_id).toBe(instrumentId);
     await ready(page, frame);
   }
   const venue = page.getByRole('button', { name: /^Venue:/ });
-  if (await venue.getAttribute('aria-label') !== 'Venue: Coinbase') {
-    await venue.click();
-    const subscribed = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions') && response.ok());
-    await page.getByRole('listbox', { name: 'Venue', exact: true }).getByRole('option', { name: /^Coinbase(?:\s|$)/ }).click();
-    frame = await (await subscribed).json() as Frame;
-    await ready(page, frame);
-  }
+  const mutationsBeforeVenue = owners.get(page)!.mutations.length;
+  await venue.click();
+  await page.getByRole('listbox', { name: 'Venue', exact: true }).getByRole('option')
+    .filter({ hasText: instrumentId }).click();
+  await sameOwner(page, frame, mutationsBeforeVenue);
   expect(frame.selection.instrument_id).toBe(instrumentId);
-  await expect(venue).toHaveAttribute('aria-label', 'Venue: Coinbase');
+  await expect(venue).toContainText('Coinbase');
   await expect(page.getByRole('radiogroup', { name: 'Market', exact: true }).getByRole('radio', { name: 'Spot', exact: true })).toHaveAttribute('aria-checked', 'true');
   // Apply the existing default preset once during setup, not a larger/fewer-panel
   // layout to conceal the defect. Neither viewport check changes market or layout.

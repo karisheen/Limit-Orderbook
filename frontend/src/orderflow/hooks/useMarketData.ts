@@ -11,14 +11,16 @@ import type { Timeframe } from "@/lib/types/market";
 export function useMarketData() {
   const { terminal, instrument, usable, preferences } = useNativeTerminal();
   const session = useMarketSession();
-  const { frame, workflow, busy } = terminal;
+  const { frame, workflow, busy, selectionPending } = terminal;
   const sessionId = frame?.session_id;
   const generation = frame?.generation;
   const sourceId = frame?.source.id;
   const sourceMode = frame?.source.mode;
+  const comparisonKey = JSON.stringify(frame?.selection.comparison_ids ?? []);
+  const comparisonIds = useMemo(() => JSON.parse(comparisonKey) as string[], [comparisonKey]);
   const metadataScope = nativeMetadataScope(frame);
   const instrumentEvidence = useMemo(() => nativeInstrumentEvidence(instrument), [instrument]);
-  const canDrain = usable && !busy && instrumentEvidence !== null && !!sessionId && !!generation && !!sourceId;
+  const canDrain = usable && !selectionPending && !busy && instrumentEvidence !== null && !!sessionId && !!generation && !!sourceId;
   const venue = useSessionStore(s => s.venue);
   const selectedVenues = useSessionStore(s => s.selectedVenues);
   const timeframe = preferences.candleInterval as Timeframe;
@@ -33,11 +35,11 @@ export function useMarketData() {
     if (state.timeframe !== timeframe) state.setTimeframe(timeframe);
   }, [session, timeframe]);
 
-  // Busy/unusable pauses polling, not evidence. Only the native scope fences caches.
+  // Busy/unusable pauses polling; pending selection must retire departed evidence.
   useLayoutEffect(() => {
-    session.bridge.reset(instrument && sessionId && generation && sourceId
-      ? { sessionId, generation, sourceId, primary: instrument, sourceMode } : null);
-  }, [session, sessionId, generation, sourceId, sourceMode, instrument]);
+    session.bridge.reset(!selectionPending && instrument && sessionId && generation && sourceId
+      ? { sessionId, generation, sourceId, primary: instrument, sourceMode, comparisonIds } : null);
+  }, [session, sessionId, generation, sourceId, sourceMode, instrument, comparisonIds, selectionPending]);
 
   useLayoutEffect(() => () => session.bridge.reset(null), [session]);
 
@@ -64,5 +66,5 @@ export function useMarketData() {
     };
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [session, workflow, metadataScope, instrumentEvidence, canDrain]);
+  }, [session, workflow, metadataScope, instrumentEvidence, canDrain, comparisonKey]);
 }

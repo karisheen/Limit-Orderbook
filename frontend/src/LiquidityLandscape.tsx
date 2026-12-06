@@ -5,6 +5,7 @@ import type { ChartCursor, ChartRowViewport } from './market-charts-model';
 import { CHART_LIMITS, intensity, observedPriceUnavailable, priceRowProjector, saturation, timeFraction } from './market-charts-model';
 import { ProjectionSurface } from './ProjectionSurface';
 import type { ProjectionMark } from './ProjectionSurface';
+import { traderReason } from './terminal-incident';
 
 const TIME_SLICE = 16;
 const PRICE_SLICE = 16;
@@ -72,6 +73,12 @@ function columnReason(view: VisualGrid, column: VisualColumn, bounds = admittedB
   const time = BigInt(column.time_ns), end = BigInt(column.end_ns), reference = BigInt(column.asof.receive_mono_ns);
   if (end < time || time < bounds.start || time > bounds.end || reference > bounds.end || reference > time) return 'Outside admitted native sample boundary';
   return null;
+}
+
+function presentedLiquidityReason(reason: string | null, column: VisualColumn): string | null {
+  return reason?.startsWith('Ineligible: ')
+    ? `Ineligible: ${column.reasons.map(traderReason).join(' ') || 'Sample eligibility is not confirmed.'}`
+    : reason;
 }
 
 export function liquidityAdmission(view: VisualGrid | null): string | null {
@@ -256,7 +263,7 @@ function LiquidityDepthPlan({ slice, columns, firstColumn, side, ceiling, unit, 
               const cell = slice.cells[columnIndex * slice.rowCount + offset]!;
               const height = cell.reason ? null : intensity(cell.quantity, ceiling);
               const state = cell.admissionReason ? 'ineligible' : cell.quantity === null ? 'unknown' : height === null ? 'unprojectable' : height === 0 ? 'zero' : 'measured';
-              const label = `${cell.column.id} · observed boundary ${cell.column.time_ns} ns · price bin ${cell.priceBin} · ${side} ${cell.quantity ?? 'Absent / unknown'} ${unit} · ${cell.reason ?? 'Eligible'}; ordinal sample slot, zero time duration`;
+              const label = `${cell.column.id} · observed boundary ${cell.column.time_ns} ns · price bin ${cell.priceBin} · ${side} ${cell.quantity ?? 'Absent / unknown'} ${unit} · ${presentedLiquidityReason(cell.reason, cell.column) ?? 'Eligible'}; ordinal sample slot, zero time duration`;
               return <button key={cell.key} className={`liquidity-raster-cell${cell.reason ? '' : ' projection-plan-mark'}`} data-liquidity-cell={cell.key} data-projection-key={cell.reason ? undefined : cell.key} data-state={state}
                 data-column-id={cell.column.id} data-price={cell.price} data-selected={selected === cell.key}
                 tabIndex={cell.key === focusKey ? 0 : -1} aria-pressed={selected === cell.key} aria-label={label} title={label}
@@ -369,7 +376,8 @@ export function LiquidityLandscape({ view, scope, viewport, contrast, frozen, so
             <dt>Native grid / exact price step</dt><dd>{view.grid_id} / {view.price_step} · each price is the inclusive lower edge of [edge, edge + step); upper edge excluded</dd>
             <dt>Sampling / quantity unit</dt><dd>{view.sampling} / {view.quantity_unit} · bucket {view.bucket_ns} ns; no persistence claim</dd>
             <dt>Coverage</dt><dd>{view.complete_window ? 'Complete native window' : 'Partial native window'}{view.truncated ? ' · native response truncated' : ''}; per-cell nulls remain unknown. VisualGrid does not certify full venue depth.</dd>
-            <dt>Reasons</dt><dd>{[...view.reasons, ...view.time_axis.reasons].join('; ') || 'None reported'}</dd></dl>
+            <dt>Reasons</dt><dd>{[...view.reasons, ...view.time_axis.reasons].map(traderReason).join(' ') || 'None reported'}</dd></dl>
+          <details><summary>Diagnostic window reason codes</summary><code>{JSON.stringify({ view: view.reasons, time_axis: view.time_axis.reasons })}</code></details>
           <p data-testid="liquidity-landscape-initial-slice">{initialSlice.label}</p>
           <p role="status">Bounded slice: columns {timeIndex * TIME_SLICE + 1}–{Math.min((timeIndex + 1) * TIME_SLICE, columns.length)} of {columns.length} presented-window columns; native rows {slice.firstRow + 1}–{slice.firstRow + slice.rowCount} of {view.rows}. {view.columns.length} returned columns; {Math.max(0, view.columns.length - CHART_LIMITS.columns)} outside the chart column cap. {view.rows - rows} rows outside the presented row viewport / chart cap. {slice.marks.length} projected cells / {slice.cells.length} exact slice cells. No quantity-ranked or silent top-N cut.</p>
         </div>
@@ -400,8 +408,8 @@ export function LiquidityLandscape({ view, scope, viewport, contrast, frozen, so
         return <li key={column.id} data-column-id={column.id} data-segment-id={column.segment_id}>
           <strong>{column.time_ns} ns</strong> · segment {column.segment_id || 'unavailable'} · {reset ? 'Recorded continuity reset; never joined' : previous ? 'Same recorded continuity segment' : 'First returned boundary'}
           {gap ? ` · Missing sampling interval [${previous.end_ns}, ${column.time_ns}) ns; no supplied samples` : ' · No missing sampling interval reported here'}
-          {' · '}{columnReason(view, column) ?? 'Admitted boundary'} · bucket [{column.time_ns}, {column.end_ns}) ns (metadata only)
-          <details><summary>Reasons &amp; native asof</summary>{column.reasons.join('; ') || 'None reported'}<code>{column.asof ? JSON.stringify(column.asof) : 'Unavailable'}</code></details>
+          {' · '}{presentedLiquidityReason(columnReason(view, column), column) ?? 'Admitted boundary'} · bucket [{column.time_ns}, {column.end_ns}) ns (metadata only)
+          <details><summary>Diagnostic reason codes &amp; native asof</summary>{column.reasons.join('; ') || 'None reported'}<code>{column.asof ? JSON.stringify(column.asof) : 'Unavailable'}</code></details>
         </li>;
       })}</ul></div></details>
     </section>
@@ -438,13 +446,13 @@ export function LiquidityLandscape({ view, scope, viewport, contrast, frozen, so
         </div>
         <p className="liquidity-profile-note">One native sample, not a time sum. Each side has its own 0–{ceiling} {view.quantity_unit} ruler. Click a row to select the active {side} side.</p>
         <details><summary>Sample references &amp; coverage</summary><div className="liquidity-expanded"><p>Native best bid {profileColumn?.best_bid ?? 'Unavailable'} · best ask {profileColumn?.best_ask ?? 'Unavailable'} · no inferred touch</p>
-          <p>{profileCells[0]?.admissionReason ?? 'Admitted sample'} · {profileColumn?.reasons.join('; ') || 'No column reasons reported'}</p>
+          <p>{profileCells[0] ? presentedLiquidityReason(profileCells[0].admissionReason, profileCells[0].column) ?? 'Admitted sample' : 'No sample'} · {profileColumn?.reasons.map(traderReason).join(' ') || 'No column reasons reported'}</p>
           <p>Segment {profileColumn?.segment_id ?? 'Unavailable'} · hash {profileColumn?.liquidity_hash ?? 'Unavailable'}</p>
           <code>{profileColumn?.asof ? JSON.stringify(profileColumn.asof) : 'Native asof unavailable'}</code></div></details>
       </section>
     </div>
     <section data-testid="liquidity-landscape-selection" data-column-id={selected?.column.id} data-price={selected?.price} aria-label="Selected native liquidity cell">
-      <p>{selected ? `Column ${selected.column.id} · observed boundary ${selected.column.time_ns} ns · price bin ${selected.priceBin} · exact step ${view.price_step} · cursor lower edge ${selected.price} · ${side} ${selected.quantity ?? 'Absent'} ${view.quantity_unit} · ${selected.reason ?? 'Eligible'}`
+      <p>{selected ? `Column ${selected.column.id} · observed boundary ${selected.column.time_ns} ns · price bin ${selected.priceBin} · exact step ${view.price_step} · cursor lower edge ${selected.price} · ${side} ${selected.quantity ?? 'Absent'} ${view.quantity_unit} · ${presentedLiquidityReason(selected.reason, selected.column) ?? 'Eligible'}`
         : selection ? 'Presented snapshot or slice changed; select a cell again.' : 'Select a surface cell or exact table row. Raster and paired ladder selections stay in this pane.'}</p>
       <button disabled={!cursor} onClick={() => { if (selected && cursor) onInspect(view, selected); }}>Inspect selected cell in chart</button>
       <details><summary>Exact chart handoff</summary><p>Explicit pane-local exact time/price handoff only. Freeze, time range, other cursors and source/replay position are unchanged.{!frozen ? ' Freeze the pane before opening to hold a snapshot for inspection.' : ''}</p></details>
@@ -459,7 +467,7 @@ export function LiquidityLandscape({ view, scope, viewport, contrast, frozen, so
           <td>{cell.column.id}</td><td>{cell.column.time_ns}</td><td>{cell.column.end_ns}</td><td>{cell.priceBin}<br />step {view.price_step} · cursor {cell.price}</td>
           <td>{cell.admissionReason ? 'Ineligible' : cell.column.cells[cell.row]?.[0] ?? 'Absent / unknown'}</td>
           <td>{cell.admissionReason ? 'Ineligible' : cell.column.cells[cell.row]?.[1] ?? 'Absent / unknown'}</td>
-          <td>{cell.reason ?? 'Eligible'}{cell.column.reasons.length ? ` · ${cell.column.reasons.join('; ')}` : ''}</td><td>{cell.column.segment_id}</td><td>{cell.column.liquidity_hash}</td>
+          <td>{presentedLiquidityReason(cell.reason, cell.column) ?? 'Eligible'}{cell.column.reasons.length ? ` · ${cell.column.reasons.map(traderReason).join(' ')}` : ''}</td><td>{cell.column.segment_id}</td><td>{cell.column.liquidity_hash}</td>
           <td>{cell.admissionReason ? 'Not admitted' : cell.start}</td><td><code>{cell.column.asof ? JSON.stringify(cell.column.asof) : 'Unavailable'}</code></td>
         </tr>)}</tbody>
       </table>

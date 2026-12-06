@@ -176,7 +176,12 @@ async function selectEther(page: Page, catalog: Catalog) {
   const choice = page.locator('.native-watchlist').getByTitle(instrument.instrument_id, { exact: true });
   await choice.click();
   const frame = await body<Frame>(selected);
-  await expect(choice).toHaveAttribute('aria-pressed', 'true');
+  const marketContext = page.getByRole('banner', { name: 'Market context', exact: true });
+  await expect(marketContext).toBeVisible();
+  await expect(marketContext).toHaveAttribute('data-primary-instrument', instrument.instrument_id);
+  await expect(marketContext).toHaveAttribute('data-session-id', frame.session_id);
+  await expect(marketContext).toHaveAttribute('data-generation', frame.generation);
+  await expect(marketContext.getByRole('button', { name: /^Instrument:/ })).toContainText('ETH');
   const watchlist = page.locator('.native-controls details').filter({ has: page.locator(':scope > summary', { hasText: /^Watchlist$/ }) });
   await expect(watchlist).not.toHaveAttribute('open', '');
   await expect(watchlist.locator(':scope > summary')).toBeFocused();
@@ -237,7 +242,7 @@ test('latest visibility in a batched notification resumes actual canvas painting
   expect(await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL())).not.toBe(before);
 });
 
-test('one-sided native liquidity occupies the whole time bucket without false temporal gaps', async ({ page }) => {
+test('one-sided native liquidity marks the sampled boundary without painting through silence', async ({ page }) => {
   await openDemo(page);
   const response = nextResponse(page, 'visualization', request => request.recenter === true);
   await recenterChart(page);
@@ -252,25 +257,32 @@ test('one-sided native liquidity occupies the whole time bucket without false te
     const canvas = node as HTMLCanvasElement;
     const context = canvas.getContext('2d')!;
     const ratio = canvas.width / Math.floor(canvas.getBoundingClientRect().width);
-    const pixel = (x: number, y: number) => [...context.getImageData(Math.floor(x * ratio), Math.floor(y * ratio), 1, 1).data];
+    const pixel = (x: number, y: number) => [...context.getImageData(x, y, 1, 1).data];
+    const field = canvas.closest<HTMLElement>('[data-testid="market-charts"]')!;
+    const first = Number(field.dataset.rowFirst), count = Number(field.dataset.rowCount);
+    const swatch = document.createElement('canvas').getContext('2d')!;
     const start = BigInt(view.start_ns);
     const span = Number(BigInt(view.end_ns) - start);
-    const sides = [0, 1].map(side => {
-      const column = view.columns.find(column => column.eligible
+    return [0, 1].map(side => {
+      const saturated = (cell: [string | null, string | null], row: number) =>
+        row >= first && row < first + count && Number(cell[side]) >= 1 && cell[1 - side] === '0';
+      const column = view.columns.find(column => column.eligible && column.asof?.clock_id === view.clock_id
         && BigInt(column.time_ns) >= start && BigInt(column.end_ns) <= BigInt(view.end_ns)
-        && column.cells.some(cell => cell[side] != null && cell[side] !== '0' && cell[1 - side] === '0'));
-      if (!column) throw new Error(`Native fixture has no covered one-sided liquidity for side ${side}`);
-      const row = column.cells.findIndex(cell => cell[side] != null && cell[side] !== '0' && cell[1 - side] === '0');
+        && Number(BigInt(column.end_ns) - BigInt(column.time_ns)) / span * area.width > 6 && column.cells.some(saturated));
+      if (!column) throw new Error(`No visible saturated one-sided native sample for side ${side}`);
+      const row = column.cells.findIndex(saturated);
       const left = area.x + Number(BigInt(column.time_ns) - start) / span * area.width;
       const width = Number(BigInt(column.end_ns) - BigInt(column.time_ns)) / span * area.width;
-      const y = area.y + area.height * (1 - (row + 0.5) / view.rows);
-      return { side, firstHalf: pixel(left + width * 0.25, y), secondHalf: pixel(left + width * 0.75, y) };
+      const y = Math.floor((area.y + area.height * (1 - (row - first + 0.5) / count)) * ratio);
+      swatch.fillStyle = getComputedStyle(canvas).getPropertyValue(side === 0 ? '--buy' : '--sell').trim();
+      swatch.fillRect(0, 0, 1, 1);
+      return { side, expected: [...swatch.getImageData(0, 0, 1, 1).data],
+        observed: pixel(Math.ceil(left * ratio), y), quiet: pixel(Math.floor((left + width * 0.75) * ratio), y) };
     });
-    return { background: pixel(0, 0), sides };
   }, { view, area });
-  for (const sample of samples.sides) {
-    expect(sample.firstHalf, `side ${sample.side} must visibly contain native liquidity`).not.toEqual(samples.background);
-    expect(sample.secondHalf, `side ${sample.side} must cover the same observed time bucket`).toEqual(sample.firstHalf);
+  for (const sample of samples) {
+    expect(sample.observed, `saturated native side ${sample.side} is visible at its evaluation boundary`).toEqual(sample.expected);
+    for (const side of samples) expect(sample.quiet, 'no resting size carried across the unsampled bucket').not.toEqual(side.expected);
   }
 });
 
@@ -1190,7 +1202,7 @@ for (const width of [320, 390]) {
     await expect(page.locator('.native-tools-content')).toBeHidden();
     await expect(workflowInspector).toBeFocused();
     await selectEther(page, catalog);
-    await expect(page.locator('.native-watchlist [aria-pressed="true"]')).toContainText('ETH');
+    await expect(page.getByRole('banner', { name: 'Market context', exact: true }).getByRole('button', { name: /^Instrument:/ })).toContainText('ETH');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await tabs.getByRole('tab', { name: 'Liquidity', exact: true }).click();
     for (const [id, name] of [['orderBook', 'Order Book'], ['timeSales', 'Time & Sales']] as const) {
@@ -1268,9 +1280,15 @@ test('narrow active panes keep loading, empty, stale and disconnected evidence v
     await expect(page.locator('.dom-status [role="alert"]')).toContainText('Stale');
     await expect(page.locator('.status')).toContainText(/\bConnected$/i);
     await tabs.getByRole('tab', { name: 'Liquidity', exact: true }).click();
+    const retainedView = await primary(page).getByTestId('market-charts').getAttribute('data-painted-view-id');
+    expect(retainedView).toBeTruthy();
     await primary(page).getByLabel('Time bucket', { exact: true }).selectOption('5000000000');
     await expect(primary(page).getByRole('alert')).toContainText('stale');
     await expect(primary(page).getByRole('alert')).toBeVisible();
+    await expect(primary(page).getByTestId('market-charts')).toHaveAttribute('data-drawn-view-id', retainedView!);
+    await expect(primary(page).getByTestId('market-charts')).toHaveAttribute('data-painted-view-id', retainedView!);
+    await expect(primary(page).getByTestId('liquidity-canvas')).toBeVisible();
+    await expect(primary(page).getByRole('alert')).not.toContainText('Market evidence is unavailable');
     await expect(page.locator('.status')).toContainText(/\bConnected$/i);
     await network.send('Network.setBlockedURLs', { urls: [] });
     const resetting = nextResponse(page, 'replay', request => request.action === 'reset');

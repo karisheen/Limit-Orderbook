@@ -755,3 +755,68 @@ def test_context_rejects_conflicting_descriptors_for_same_metadata_version():
                 spec(replace(instrument, data_access="blocked"), "trades"),
             )
         )
+
+
+def test_explicit_unrelated_context_retains_exact_units_without_cross_asset_basis():
+    feed = Feed(perp=perpetual("ETH"))
+    feed.book()
+    event = feed.context(price="2000", open_interest=D("12"))
+    ordinary = feed.snapshot(selected=feed.spot.instrument_id)
+    assert ordinary.contexts == ()
+    assert ordinary.basis == ()
+    result = feed.engine.snapshot(
+        feed.spot.instrument_id,
+        books=feed.books,
+        now=feed.clock.reading,
+        context_ids=(str(feed.perp.instrument_id),),
+    )
+    assert result.instrument_id == feed.spot.instrument_id
+    assert len(result.contexts) == 1
+    row = result.contexts[0]
+    assert row.instrument == feed.perp
+    assert row.value.mark == D("2000")
+    assert row.value.open_interest == D("12")
+    assert row.value.open_interest_unit == "base"
+    assert row.value.funding_interval_ns == FUNDING_INTERVAL_NS
+    assert row.asof == event.ref()
+    assert row.eligibility.eligible
+    assert result.basis == ()
+    assert "no_related_spot_perpetual_pair" in result.reasons
+    # Explicit IDs select only admitted evidence; they do not create channels.
+    unknown = feed.engine.snapshot(
+        feed.spot.instrument_id,
+        books=feed.books,
+        now=feed.clock.reading,
+        context_ids=("unowned-ETH",),
+    )
+    assert unknown.contexts == ()
+    assert feed.snapshot(selected=feed.spot.instrument_id) == ordinary
+    stale = feed.engine.snapshot(
+        feed.spot.instrument_id,
+        books=feed.books,
+        now=ClockReading(event.clock_id, 20 * SECOND),
+        context_ids=(str(feed.perp.instrument_id),),
+    )
+    assert not stale.contexts[0].eligibility.eligible
+    assert stale.contexts[0].asof == event.ref()
+
+
+def test_explicit_context_targets_are_bounded_and_do_not_mutate_evidence():
+    feed = Feed()
+    feed.context()
+    before = feed.engine.checkpoint()
+    with pytest.raises(ValueError, match="context target bound"):
+        feed.engine.snapshot(
+            feed.spot.instrument_id,
+            books=(),
+            now=feed.clock.reading,
+            context_ids=tuple(str(index) for index in range(65)),
+        )
+    with pytest.raises(ValueError, match="invalid identifier"):
+        feed.engine.snapshot(
+            feed.spot.instrument_id,
+            books=(),
+            now=feed.clock.reading,
+            context_ids=("x" * 513,),
+        )
+    assert feed.engine.checkpoint() == before

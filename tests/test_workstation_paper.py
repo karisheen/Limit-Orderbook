@@ -1255,3 +1255,60 @@ def test_quiet_retained_selection_has_complete_prefix_and_settles_pending_order(
     assert snapshot.fills[0].at == arrival
     assert snapshot.fills[0].book_asof == book.asof
     store.close()
+
+
+@pytest.mark.parametrize("reason", ("analytical_peer_loss", "observation_departure"))
+@pytest.mark.parametrize("latency", (0, 20))
+def test_retired_idle_book_cannot_execute_or_reactivate_from_delayed_input(
+    tmp_path, reason, latency
+):
+    instrument = synthetic_instrument()
+    store, engine, stream, book, now = setup(
+        tmp_path, cfg=config(instrument, feed_latency_ns=latency)
+    )
+    try:
+        _, next_book, batch = observation(instrument, mono=101, delivery=2)
+        now = deliver(engine, next_book, batch)
+        before = engine.snapshot(now)
+        engine.retire_observations(frozenset((stream.key,)), reason=reason, at=now)
+        assert engine.frozen_reason is None
+        retired = engine.snapshot(now)
+        assert retired.balances == before.balances and not retired.fills
+        later = replace(now, mono_ns=200, wall_ns=now.wall_ns + 99)
+        engine.advance_time(later)
+        refused = engine.submit(request(stream), now=later, delivery_index=2)
+        assert not refused.filled_quantity
+        # Re-adding scope alone cannot resurrect cached/deferred pre-loss depth.
+        engine.replace_streams((stream,), books=(), now=later)
+        refused = engine.submit(request(stream), now=later, delivery_index=2)
+        assert not refused.filled_quantity
+        assert not engine.snapshot(later).fills
+    finally:
+        store.close()
+
+
+def test_retiring_pending_book_preserves_frozen_historical_prefix(tmp_path):
+    instrument = synthetic_instrument()
+    store, engine, stream, book, now = setup(
+        tmp_path, cfg=config(instrument, order_latency_ns=20)
+    )
+    try:
+        engine.submit(request(stream), now=now, delivery_index=1)
+        before = engine.snapshot(now)
+        boundary = replace(now, mono_ns=110, wall_ns=now.wall_ns + 10)
+        engine.retire_observations(
+            frozenset((stream.key,)), reason="analytical_peer_loss", at=boundary
+        )
+        frozen = engine.snapshot(boundary)
+        assert frozen.at == before.at and frozen.orders == before.orders
+        assert frozen.balances == before.balances and frozen.fills == before.fills
+        checkpoint = engine.checkpoint()
+        engine.retire_observations(
+            frozenset((stream.key,)), reason="observation_departure", at=boundary
+        )
+        assert engine.snapshot(boundary) == frozen
+        assert engine.checkpoint() == checkpoint
+        with pytest.raises(PaperError, match="observation_gap"):
+            engine.submit(request(stream), now=boundary, delivery_index=1)
+    finally:
+        store.close()

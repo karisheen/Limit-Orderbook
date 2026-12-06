@@ -85,7 +85,12 @@ async function openDemo(page: Page) {
   await page.getByTitle(instrument.instrument_id, { exact: true }).click();
   frame = await body<Frame>(selected);
   expect(frame.selection.instrument_id).toBe(instrument.instrument_id);
-  await expect(page.getByTitle(instrument.instrument_id, { exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const marketContext = page.getByRole('banner', { name: 'Market context', exact: true });
+  await expect(marketContext).toBeVisible();
+  await expect(marketContext).toHaveAttribute('data-primary-instrument', instrument.instrument_id);
+  await expect(marketContext).toHaveAttribute('data-session-id', frame.session_id);
+  await expect(marketContext).toHaveAttribute('data-generation', frame.generation);
+  await expect(marketContext.getByRole('button', { name: /^Instrument:/ })).toContainText(instrument.base.ticker);
   await expect(watchlist.locator('..')).not.toHaveAttribute('open', '');
   await expect(watchlist).toBeFocused();
   await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Native book & tape', exact: true }).click();

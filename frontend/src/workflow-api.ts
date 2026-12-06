@@ -206,6 +206,8 @@ export interface ResearchResponse {
 export interface ManagedRecording {
   id: string;
   session_id: string | null;
+  /** Immutable initiating owner, distinct from current capture ownership. Absent on legacy rows. */
+  initiating_session_id?: string | null;
   label: string;
   status: 'recording' | 'complete' | 'incomplete' | 'error';
   source_id: string | null;

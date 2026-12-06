@@ -35,10 +35,12 @@ test('a silent open socket loses current status and recovers with a new session'
   if (await incidentDisclosure.getAttribute('open') === null) await incidentDisclosure.locator(':scope > summary').click();
   await expect(incident).toBeVisible();
   await incident.getByRole('button', { name: /^Diagnostics/ }).click();
-  const diagnostics = page.locator('.diagnostics');
+  const diagnostics = page.getByRole('region', { name: 'System', exact: true }).locator('.diagnostics');
   await expect(page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(diagnostics).toBeVisible();
-  await diagnostics.getByText('All terminal incidents and exact causes', { exact: true }).click();
+  const exactCauses = diagnostics.getByText('All terminal incidents and exact causes', { exact: true }).locator('..').locator('pre');
+  await expect(exactCauses).toBeVisible();
+  await expect(exactCauses).toContainText(initial.session_id);
   // Return to the analytical destination before recovery: hidden canvases must
   // not paint, and the inspector must retain its selected costs panel.
   await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'Market', exact: true }).click();
@@ -95,15 +97,76 @@ test('a silent open socket loses current status and recovers with a new session'
 
 test('setup retries survive repeated HTTP failure without a manual reconnect', async ({ page }) => {
   let failures = 0;
+  let sessions = 0;
+  page.on('request', request => { if (request.url().endsWith('/api/v1/sessions') && request.method() === 'POST') sessions++; });
   await page.route(/\/api\/v1\/instruments(?:\?.*)?$/, async route => {
-    if (failures < 3) { failures++; await route.abort('connectionfailed'); }
+    expect(route.request().method()).toBe('GET');
+    if (failures < 3) { expect(sessions).toBe(0); failures++; await route.abort('connectionfailed'); }
     else await route.continue();
   });
   await page.goto('/');
   await expect(page.locator('.status')).toContainText('Connected', { timeout: 20_000 });
   expect(failures).toBe(3);
+  expect(sessions).toBe(1);
   await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Native book & tape', exact: true }).click();
   await expect(page.locator('.ladder tbody tr').first()).toBeVisible();
+});
+
+for (const status of [403, 451, 404]) {
+  test(`startup metadata HTTP ${status} does not retry discovery or create a session`, async ({ page }) => {
+    let reads = 0;
+    let sessions = 0;
+    await page.clock.install();
+    page.on('request', request => { if (request.url().endsWith('/api/v1/sessions') && request.method() === 'POST') sessions++; });
+    await page.route(/\/api\/v1\/instruments(?:\?.*)?$/, route => {
+      reads++;
+      return route.fulfill({ status, json: { detail: 'Controlled permanent metadata refusal' } });
+    });
+    await page.goto('/');
+    await expect(page.locator('.status')).toContainText('Selection unavailable');
+    await page.clock.runFor(15_000);
+    expect(reads).toBe(1);
+    expect(sessions).toBe(0);
+  });
+}
+
+test('startup transient directory retries stop at their bound without creating a session', async ({ page }) => {
+  let reads = 0;
+  let sessions = 0;
+  await page.clock.install();
+  page.on('request', request => { if (request.url().endsWith('/api/v1/sessions') && request.method() === 'POST') sessions++; });
+  await page.route('**/api/v1/sources', route => {
+    reads++;
+    return route.fulfill({ status: 503, json: { detail: 'Controlled directory outage' } });
+  });
+  await page.goto('/');
+  await expect(page.locator('.status')).toContainText('Selection unavailable', { timeout: 10_000 });
+  await page.clock.runFor(15_000);
+  expect(reads).toBe(4);
+  expect(sessions).toBe(0);
+});
+
+test('a committed creation with a failed transport receipt never retries the POST', async ({ page }) => {
+  let sessions = 0;
+  let committed: Frame | undefined;
+  await page.clock.install();
+  await page.route('**/api/v1/sessions', async route => {
+    if (route.request().method() !== 'POST') { await route.continue(); return; }
+    sessions++;
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    committed = await response.json() as Frame;
+    await route.abort('connectionfailed');
+  });
+  try {
+    await page.goto('/');
+    await expect(page.locator('.status')).toContainText('Selection unavailable');
+    await page.clock.runFor(15_000);
+    expect(sessions).toBe(1);
+    await expect(page.getByRole('button', { name: 'Instrument: Choose an exact market', exact: true })).toBeVisible();
+  } finally {
+    if (committed) await page.request.delete(`/api/v1/sessions/${encodeURIComponent(committed.session_id)}`);
+  }
 });
 
 test('a replaced session does not inherit an obsolete mutation lock', async ({ page }) => {
@@ -238,7 +301,16 @@ test('a real canvas render failure clears displayed freshness and cannot acknowl
   expect(failedResult.ok()).toBe(true);
   const failed = await failedResult.json() as VisualGrid;
   await expect(canvas).toHaveAttribute('data-failed-view-id', failed.view_id);
-  await expect(pane.getByRole('alert')).toContainText('Injected Canvas2D paint failure');
+  await expect(pane.getByRole('alert')).toContainText('This pane could not draw the chart.');
+  await expect(pane.getByRole('alert')).toContainText('Displayed freshness is unavailable and paint acknowledgement is withheld.');
+  await expect(pane.getByRole('alert')).not.toContainText('Injected Canvas2D paint failure');
+  const exactError = pane.getByText('Exact renderer diagnostics: Injected Canvas2D paint failure', { exact: true });
+  await expect(exactError).toHaveCount(0);
+  await pane.getByRole('button', { name: 'Exact measurement', exact: true }).click();
+  await pane.getByText('Renderer diagnostics', { exact: true }).click();
+  await expect(exactError).toBeVisible();
+  await pane.getByRole('button', { name: 'Liquidity settings', exact: true }).click();
+  await expect(exactError).toHaveCount(0);
   await expect(chart).toHaveAttribute('data-painted-view-id', '');
   await expect(freshness).not.toHaveAttribute('data-view-id');
   await expect(freshness).toHaveAttribute('data-unavailable-reason', 'chart identity mismatch / unavailable');
@@ -309,7 +381,9 @@ test('a committed mutation with a held HTTP response times out without retry or 
     await expect(page.locator('.cursor')).toHaveText(before!);
     // Stream traffic remains live, including the committed reset generation.
     // The held HTTP body must not own the busy/drain fence indefinitely.
-    await expect(page.getByTestId('terminal-incident')).toContainText('Outcome is ambiguous', { timeout: MUTATION_TIMEOUT_MS + 5000 });
+    await expect(page.getByTestId('terminal-incident')).toContainText('Action outcome unknown', { timeout: MUTATION_TIMEOUT_MS + 5000 });
+    await expect(page.getByTestId('terminal-incident')).toContainText('do not repeat it');
+    await expect(page.getByTestId('terminal-incident')).not.toContainText('Mutation response timed out');
     await expect(page.getByTestId('replay-step')).toBeEnabled();
     await expect(page.getByTestId('data-freshness').first()).toHaveAttribute('data-generation', committed.generation);
     await expect(page.locator('.cursor')).toHaveText(new RegExp(`^${committed.replay!.cursor.delivery_index} /`));
@@ -333,7 +407,12 @@ test('catalog refresh failures retain selected evidence and surface stale metada
   let failDirectory = false;
   let failMetadata = false;
   let sessions = 0;
-  page.on('request', request => { if (request.url().endsWith('/api/v1/sessions') && request.method() === 'POST') sessions++; });
+  let subscriptions = 0;
+  page.on('request', request => {
+    if (request.method() !== 'POST') return;
+    if (request.url().endsWith('/api/v1/sessions')) sessions++;
+    if (request.url().endsWith('/api/v1/subscriptions')) subscriptions++;
+  });
   await page.route('**/api/v1/sources', route => failDirectory
     ? route.fulfill({ status: 503, json: { detail: 'fault_injected_directory_failure' } }) : route.continue());
   await page.route(/\/api\/v1\/instruments\?/, route => failMetadata
@@ -344,19 +423,25 @@ test('catalog refresh failures retain selected evidence and surface stale metada
   await expect(page.locator('.status')).toContainText('Connected');
   await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Native book & tape', exact: true }).click();
   await expect(page.locator('.ladder tbody tr').first()).toBeVisible();
+  await page.getByText('Watchlist', { exact: true }).click();
   const selected = page.locator(`[data-instrument-id="${initial.selection.instrument_id}"]`);
+  await expect(selected).toBeVisible();
+  await expect(selected).toHaveAttribute('aria-pressed', 'true');
   failDirectory = true;
-  await expect(page.getByTestId('terminal-incident')).toContainText('Source directory is stale', { timeout: 10_000 });
+  await expect(page.getByTestId('terminal-incident')).toContainText('Source directory could not be refreshed', { timeout: 10_000 });
+  await expect(page.getByTestId('terminal-incident')).not.toContainText('fault_injected_directory_failure');
   await expect(page.locator('.ladder tbody tr').first()).toBeVisible();
   await expect(selected).toHaveAttribute('aria-pressed', 'true');
   failMetadata = true;
-  await expect(page.getByTestId('terminal-incident')).toContainText('Selected metadata is stale', { timeout: 10_000 });
+  await expect(page.getByTestId('terminal-incident')).toContainText('Source directory and selected contract details could not be refreshed', { timeout: 10_000 });
+  await expect(page.getByTestId('terminal-incident')).not.toContainText('fault_injected_metadata_failure');
   await expect(page.locator('.ladder tbody tr').first()).toBeVisible();
   await expect(selected).toHaveAttribute('aria-pressed', 'true');
   failDirectory = false;
   failMetadata = false;
   await expect(page.getByTestId('terminal-incident')).not.toHaveAttribute('data-incident', 'catalog', { timeout: 10_000 });
   expect(sessions).toBe(1);
+  expect(subscriptions).toBe(0);
 });
 
 test('equivalent metadata and source status refresh do not restart a held native drain; a new generation does', async ({ page }) => {

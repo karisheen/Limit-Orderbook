@@ -4,8 +4,9 @@ import asyncio
 from dataclasses import dataclass, replace
 from importlib import import_module
 import time
+from typing import TYPE_CHECKING, cast
 
-from .adapters.base import Adapter
+from .adapters.base import Adapter, TransportRequest
 from .events import BookUpdate, RawFrame, SessionId, StreamId, SubscriptionKey, Trade
 from .ingestion import FeedCallbacks, FeedSupervisor, SupervisorConfig
 from .instruments import (
@@ -14,7 +15,11 @@ from .instruments import (
     InstrumentQuery,
     asset_identity_metadata_version,
 )
-from .transport import PublicTransportError, fetch_public
+from .transport import PublicTransportError, explicit_metadata_requests, fetch_public
+
+if TYPE_CHECKING:
+    from .adapters.hyperliquid import HyperliquidAdapter
+    from .adapters.kraken import KrakenAdapter
 
 
 ADAPTER_CLASSES = {
@@ -29,6 +34,21 @@ ADAPTER_CLASSES = {
     "bitget": ("bitget", "BitgetAdapter"),
     "deribit": ("deribit", "DeribitAdapter"),
 }
+
+REFERENCE_INSTRUMENT_ID = "kraken:spot-v2:spot:BTC/USD"
+REFERENCE_METADATA_URL = "https://api.kraken.com/0/public/AssetPairs?pair=XBTUSD"
+
+
+@dataclass(frozen=True)
+class DiscoveryReceipt:
+    venue: str
+    kind: str = "none"
+    state: str = "unknown"
+    detail: str = "not_checked_this_session"
+    started_wall_ns: int | None = None
+    settled_wall_ns: int | None = None
+    denial_status: int | None = None
+    instrument_id: str | None = None
 
 
 def create_adapter(venue: str) -> Adapter:
@@ -101,6 +121,20 @@ def metadata_status(
     return VenueStatus(venue, state, detail[:4096], dependencies, time.time_ns())
 
 
+def _family_denial_status(adapter: Adapter | None) -> int | None:
+    """Family aggregation may raise an earlier error than a later access denial."""
+    return next(
+        (
+            code
+            for _, state, evidence in getattr(adapter, "discovery_evidence", ())
+            if state == "blocked"
+            for code in (401, 403, 451)
+            if f"(HTTP {code})" in evidence
+        ),
+        None,
+    )
+
+
 class AdapterCatalog:
     def __init__(self, *, include_binance_us: bool = False):
         self.instruments = InstrumentCatalog()
@@ -112,6 +146,197 @@ class AdapterCatalog:
             if include_binance_us or venue != "binance-us"
         }
         self._authoritative_families: set[tuple[str, str]] = set()
+        self.discovery_receipts = {
+            venue: DiscoveryReceipt(venue) for venue in self.statuses
+        }
+        self._discovery_active = False
+        self._discovery_next: dict[str, float] = {}
+        self._discovery_denied: set[str] = set()
+        self._reference_settled = False
+
+    async def discover_reference(
+        self, *, metadata_timeout: float = 20
+    ) -> tuple[VenueStatus, ...]:
+        """Settle one exact reference request, once; never claim family coverage."""
+        if not self._reference_settled:
+            await self._discover_scoped(
+                "kraken", reference=True, metadata_timeout=metadata_timeout
+            )
+        return self.snapshot()
+
+    async def discover_venue(
+        self, venue: str, *, metadata_timeout: float = 20
+    ) -> VenueStatus:
+        """Explicit operator metadata discovery, with no probes or subscriptions."""
+        return await self._discover_scoped(
+            venue, reference=False, metadata_timeout=metadata_timeout
+        )
+
+    async def _discover_scoped(
+        self, venue: str, *, reference: bool, metadata_timeout: float
+    ) -> VenueStatus:
+        if venue not in self.statuses:
+            raise ValueError("venue is not admitted")
+        if venue in self._discovery_denied:
+            raise PublicTransportError("blocked")
+        if self._discovery_active:
+            raise PublicTransportError("discovery_in_progress")
+        remaining = self._discovery_next.get(venue, 0) - time.monotonic()
+        if remaining > 0:
+            raise PublicTransportError("rate_limited", retry_after=remaining)
+        if not 0 < metadata_timeout <= 20:
+            raise ValueError(
+                "metadata timeout must be greater than zero and at most 20"
+            )
+        self._discovery_active = True
+        receipt = DiscoveryReceipt(
+            venue,
+            "reference" if reference else "venue",
+            "loading",
+            "metadata_pending",
+            time.time_ns(),
+            instrument_id=REFERENCE_INSTRUMENT_ID if reference else None,
+        )
+        self.discovery_receipts[venue] = receipt
+        adapter = None
+        try:
+            with explicit_metadata_requests():
+                async with asyncio.timeout(metadata_timeout):
+                    adapter = self.adapter(venue)
+                    if reference:
+                        raw = await fetch_public(
+                            TransportRequest("GET", REFERENCE_METADATA_URL), attempts=1
+                        )
+                        # A reference payload is small; reject broad/unexpected responses
+                        # before admitting any product or complete-family evidence.
+                        if len(raw) > 65536:
+                            raise ValueError(
+                                "reference metadata exceeds response budget"
+                            )
+                        snapshot = cast("KrakenAdapter", adapter).parse_metadata(
+                            raw, fetch_wall_ns=time.time_ns()
+                        )
+                        if len(snapshot.instruments) != 1:
+                            raise ValueError(
+                                "reference metadata must contain one exact product"
+                            )
+                        instrument = snapshot.instruments[0]
+                        if (
+                            str(instrument.instrument_id) != REFERENCE_INSTRUMENT_ID
+                            or instrument.native_asset_id not in ("XXBTZUSD", "XBTUSD")
+                            or instrument.base.native_token_id != "XXBT"
+                            or instrument.quote.native_token_id != "ZUSD"
+                            or instrument.metadata_status != "verified"
+                        ):
+                            raise ValueError(
+                                "reference metadata does not match Kraken BTC/USD"
+                            )
+                        snapshot = replace(
+                            snapshot,
+                            source=REFERENCE_METADATA_URL,
+                            instruments=(
+                                replace(
+                                    instrument, metadata_source=REFERENCE_METADATA_URL
+                                ),
+                            ),
+                        )
+                        self.instruments.apply_metadata(snapshot)
+                        status = VenueStatus(
+                            venue,
+                            "available",
+                            "reference_metadata_only",
+                            (("metadata:product", "available"),),
+                            time.time_ns(),
+                            REFERENCE_INSTRUMENT_ID,
+                        )
+                    else:
+                        discover_metadata = getattr(adapter, "discover_metadata", None)
+                        if venue == "hyperliquid":
+                            snapshot = await cast(
+                                "HyperliquidAdapter", adapter
+                            ).discover(metadata_only=True)
+                        elif discover_metadata is None:
+                            snapshot = await adapter.discover()
+                        else:
+                            snapshot = await discover_metadata(timeout=metadata_timeout)
+                        self._apply_discovery(venue, adapter, snapshot)
+                        status = metadata_status(venue, adapter)
+            self.statuses[venue] = status
+            if status.state == "blocked" or any(
+                state == "blocked" for _, state in status.dependencies
+            ):
+                self._discovery_denied.add(venue)
+            self.discovery_receipts[venue] = replace(
+                receipt,
+                state=status.state,
+                detail=status.detail,
+                settled_wall_ns=time.time_ns(),
+                denial_status=_family_denial_status(adapter),
+            )
+        except (Exception, asyncio.CancelledError) as exc:
+            reason = (
+                exc.reason if isinstance(exc, PublicTransportError) else "unavailable"
+            )
+            denial = (
+                exc.status
+                if isinstance(exc, PublicTransportError)
+                and exc.status in (401, 403, 451)
+                else None
+            )
+            families = getattr(adapter, "discovery_evidence", ())
+            blocked = any(state == "blocked" for _, state, _ in families)
+            if denial in (401, 403, 451) or reason == "blocked" or blocked:
+                self._discovery_denied.add(venue)
+                reason = "blocked"
+            if isinstance(exc, PublicTransportError):
+                self._discovery_next[venue] = time.monotonic() + max(
+                    30, exc.retry_after
+                )
+            detail = (
+                "metadata_cancelled"
+                if isinstance(exc, asyncio.CancelledError)
+                else "metadata_timeout"
+                if isinstance(exc, TimeoutError)
+                else str(exc)[:4096]
+            )
+            if families:
+                detail += "; " + "; ".join(
+                    f"{family}: {state}: {evidence}"
+                    for family, state, evidence in families
+                )
+                # Family discovery aggregates errors and may raise the first
+                # (ordinary) failure although a later family was declined.
+                if denial not in (401, 403, 451):
+                    denial = _family_denial_status(adapter)
+            dependencies = (
+                ("metadata:product" if reference else "metadata", reason),
+            ) + tuple((f"metadata:{family}", state) for family, state, _ in families)
+            status = VenueStatus(
+                venue,
+                reason if reason in ("blocked", "unsupported") else "unavailable",
+                detail[:4096],
+                dependencies,
+                time.time_ns(),
+                REFERENCE_INSTRUMENT_ID if reference else None,
+            )
+            self.statuses[venue] = status
+            self.discovery_receipts[venue] = replace(
+                receipt,
+                state=status.state,
+                detail=status.detail,
+                settled_wall_ns=time.time_ns(),
+                denial_status=denial,
+            )
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+        finally:
+            self._discovery_active = False
+            self._discovery_next[venue] = max(
+                self._discovery_next.get(venue, 0), time.monotonic() + 30
+            )
+            if reference:
+                self._reference_settled = True
+        return status
 
     def seed_streaming(self) -> tuple[Instrument, ...]:
         """Explicitly publish candidates without overwriting discovery evidence."""

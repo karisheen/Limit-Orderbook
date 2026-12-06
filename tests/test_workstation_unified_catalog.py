@@ -758,3 +758,101 @@ def test_retirement_versions_preserve_captured_asset_identity_policy():
     )
     assert retired[0].base.asset_id == "bybit:BNB"
     assert retired[1].base.asset_id == "BNB"
+
+
+def reference_metadata_payload(*, symbol="XBT/USD"):
+    return json.dumps(
+        {
+            "error": [],
+            "result": {
+                "XXBTZUSD": {
+                    "wsname": symbol,
+                    "base": "XXBT",
+                    "quote": "ZUSD",
+                    "lot_decimals": 8,
+                    "pair_decimals": 1,
+                    "status": "online",
+                }
+            },
+        }
+    ).encode()
+
+
+def test_reference_discovery_is_exact_once_and_does_not_retire_other_products(
+    monkeypatch,
+):
+    async def scenario():
+        catalog = AdapterCatalog()
+        catalog.seed_streaming()
+        before = {
+            item.instrument_id: item
+            for item in catalog.instruments.list()
+            if str(item.instrument_id) != adapter_catalog.REFERENCE_INSTRUMENT_ID
+        }
+        calls = []
+
+        async def fetch(request, *, attempts):
+            calls.append((request.method, request.endpoint_id, attempts))
+            return reference_metadata_payload()
+
+        monkeypatch.setattr(adapter_catalog, "fetch_public", fetch)
+        await catalog.discover_reference()
+        await catalog.discover_reference()
+        assert calls == [("GET", adapter_catalog.REFERENCE_METADATA_URL, 1)]
+        exact = catalog.instruments.get(adapter_catalog.REFERENCE_INSTRUMENT_ID)
+        assert exact.metadata_status == "verified"
+        assert exact.native_symbol == "BTC/USD"
+        assert exact.metadata_source == adapter_catalog.REFERENCE_METADATA_URL
+        assert {
+            item.instrument_id: item
+            for item in catalog.instruments.list()
+            if str(item.instrument_id) != adapter_catalog.REFERENCE_INSTRUMENT_ID
+        } == before
+        assert ("kraken", "spot-v2") not in catalog._authoritative_families
+        assert dict(catalog.statuses["kraken"].dependencies) == {
+            "metadata:product": "available"
+        }
+        assert not catalog.statuses["kraken"].fully_usable
+        assert set(catalog.adapters) == {"kraken"}
+        receipt = catalog.discovery_receipts["kraken"]
+        assert receipt.kind == "reference"
+        assert receipt.settled_wall_ns >= receipt.started_wall_ns
+        assert all(
+            status.state == "unknown"
+            for venue, status in catalog.statuses.items()
+            if venue != "kraken"
+        )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", ["wrong_product", "denied", "timeout", "empty"])
+def test_reference_failure_settles_without_verified_seed_or_retry(monkeypatch, failure):
+    async def scenario():
+        calls = 0
+
+        async def fetch(request, *, attempts):
+            nonlocal calls
+            calls += 1
+            if failure == "denied":
+                raise PublicTransportError("blocked", status=451)
+            if failure == "timeout":
+                await asyncio.Event().wait()
+            if failure == "empty":
+                return b'{"error":[],"result":{}}'
+            return reference_metadata_payload(symbol="ETH/USD")
+
+        monkeypatch.setattr(adapter_catalog, "fetch_public", fetch)
+        catalog = AdapterCatalog()
+        await catalog.discover_reference(metadata_timeout=0.01)
+        await catalog.discover_reference(metadata_timeout=0.01)
+        assert calls == 1
+        assert catalog.instruments.list() == ()
+        receipt = catalog.discovery_receipts["kraken"]
+        assert receipt.state == ("blocked" if failure == "denied" else "unavailable")
+        assert receipt.settled_wall_ns is not None
+        assert receipt.denial_status == (451 if failure == "denied" else None)
+        if failure == "timeout":
+            assert receipt.detail == "metadata_timeout"
+
+    asyncio.run(scenario())

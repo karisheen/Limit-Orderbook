@@ -1287,8 +1287,8 @@ def test_transport_origin_circuit_retains_cause_status_and_request_provenance(st
                 failures.append(failure.value)
                 assert failure.value.status == status
                 assert failure.value.endpoint_id == endpoint
-                assert failure.value.peer_retryable is (status == 503)
-            assert len(calls) == 1
+                assert not failure.value.peer_retryable
+            assert len(calls) == (2 if status in (403, 451) else 1)
             assert failures[1].reason == (
                 "blocked" if status in (403, 451) else "circuit_open"
             )

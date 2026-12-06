@@ -1,12 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { compact, exact, label } from './format';
+import { compact, exact } from './format';
+import { traderReason } from './terminal-incident';
 
 export function Value({ value, className = '' }: { value: string | null | undefined; className?: string }) {
   return <span className={`number ${className}`} title={exact(value)}>{compact(value)}</span>;
 }
-export function Reasons({ reasons }: { reasons: string[] }) {
-  return reasons.length > 0 ? <ul className="reasons">{[...new Set(reasons)].map(reason => <li key={reason}>{label(reason)}</li>)}</ul> : null;
+export const ReasonPresentation = createContext<'trader' | 'diagnostic'>('trader');
+
+export function Reasons({ reasons, diagnostic }: { reasons: readonly string[]; diagnostic?: boolean }) {
+  const presentation = useContext(ReasonPresentation);
+  if (!reasons.length) return null;
+  const raw = [...new Set(reasons)];
+  const exactReasons = <ul className="reasons">{raw.map(reason => <li key={reason}><code>{reason}</code></li>)}</ul>;
+  if (diagnostic ?? presentation === 'diagnostic') return exactReasons;
+  return <><ul className="reasons">{[...new Set(raw.map(traderReason))].map(reason => <li key={reason}>{reason}</li>)}</ul>
+    <details><summary>Diagnostic reason codes</summary>{exactReasons}</details></>;
 }
 export function Details({ title = 'Evidence', value, lazy = false, active = true }: { title?: string; value: unknown; lazy?: boolean; active?: boolean }) {
   const disclosure = useRef<HTMLDetailsElement>(null);

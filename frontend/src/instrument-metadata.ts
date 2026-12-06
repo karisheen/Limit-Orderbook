@@ -1,4 +1,4 @@
-import type { Frame, Instrument } from './api';
+import type { Frame, Instrument, Mode } from './api';
 
 /** Subscription candidates are not evidence that a feed is fresh or connected. */
 export function streamableInstrument(instrument: Instrument): boolean {
@@ -6,16 +6,27 @@ export function streamableInstrument(instrument: Instrument): boolean {
 }
 
 export function selectableInstrument(instrument: Instrument): boolean {
-  return streamableInstrument(instrument) && instrument.data_access !== 'blocked';
+  return streamableInstrument(instrument) &&
+    instrument.data_access !== 'blocked' && instrument.data_access !== 'unsupported' && instrument.data_access !== 'unavailable';
+}
+
+/** Explain the requested identity's refusal; never resolve it to another product. */
+export function instrumentSelectionRefusal(instrumentId: string, instrument: Instrument | undefined, mode: Mode): string | null {
+  let reason: string;
+  if (!instrument) reason = 'not listed in this source catalog';
+  else if (mode !== 'live' || selectableInstrument(instrument)) return null;
+  else if (instrument.data_access === 'blocked') reason = 'blocked: the provider declined data access';
+  else if (instrument.data_access === 'unsupported') reason = 'unsupported: this provider does not support data access for this product';
+  else if (!streamableInstrument(instrument)) reason = `listing status is ${instrument.status}`;
+  else reason = 'data access is unavailable';
+  return `Requested exact market ${instrumentId}: ${reason}. Choose an eligible exact market explicitly; no other primary was selected.`;
 }
 
 export function initialLiveInstrument(instruments: readonly Instrument[]): Instrument | undefined {
-  const available = instruments.filter(selectableInstrument);
-  const accessible = available.filter(instrument => instrument.data_access === 'available');
-  const candidates = accessible.length ? accessible : available;
-  return candidates.find(instrument => instrument.venue === 'binance-global' && instrument.market_type === 'spot' && instrument.native_symbol === 'BTCUSDT')
-    ?? candidates.find(instrument => instrument.venue === 'hyperliquid' && instrument.market_type === 'perpetual' && instrument.native_symbol === 'BTC')
-    ?? candidates[0];
+  return instruments.find(instrument =>
+    instrument.instrument_id === 'kraken:spot-v2:spot:BTC/USD' &&
+    selectableInstrument(instrument) && instrument.metadata_status === 'verified' &&
+    instrument.status === 'active');
 }
 
 /** Only native session-pinned metadata can enable financial operations. */

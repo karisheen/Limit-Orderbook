@@ -49,6 +49,7 @@ test('streaming-only native candidates start and switch without enabling financi
   if (other) {
     await page.getByRole('tab', { name: 'Paper', exact: true }).click();
     await page.locator('.native-controls summary').filter({ hasText: /^Watchlist$/ }).click();
+    await page.getByRole('button', { name: 'Discover all', exact: true }).click();
     await page.getByLabel('Search instruments', { exact: true }).fill(other.instrument_id);
     const choice = page.getByTitle(other.instrument_id, { exact: true });
     await expect(choice).toBeEnabled();

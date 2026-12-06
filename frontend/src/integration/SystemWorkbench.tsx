@@ -2,9 +2,9 @@ import { useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import type { Destination } from '../navigation/commands';
 import type { TerminalIncident } from '../terminal-incident';
-import { terminalDiagnosticReasons, terminalIncidents, terminalSourceLabel } from '../terminal-incident';
+import { terminalDiagnosticReasons, terminalIncidents, terminalSourceLabel, traderReason } from '../terminal-incident';
 import { nativeReadinessEvidence } from '../instrument-metadata';
-import { Details } from '../WorkflowUI';
+import { Details, ReasonPresentation } from '../WorkflowUI';
 import { useNativeTerminal } from './NativeContext';
 import { SystemFrontiers } from './SystemFrontiers';
 import { SystemChannels } from './SystemChannels';
@@ -27,7 +27,7 @@ const incidentScope: Record<TerminalIncident['id'], string> = {
 
 function nextAction(incident: TerminalIncident): string {
   switch (incident.id) {
-    case 'ambiguous': return 'Inspect the same owner’s selection, replay cursor and paper run before a deliberate retry. A displayed cursor does not acknowledge the request. Reconnect is not a repair for an ambiguous outcome.';
+    case 'ambiguous': return 'Reconcile the existing operation with authoritative native state. A displayed cursor is not an acknowledgement. Do not repeat the operation or replace its owner while the outcome is unknown.';
     case 'seeking': return 'Wait for native reconstruction. Previous-generation evidence is unavailable; do not treat connected transport as completion.';
     case 'catalog': return 'Inspect the directory disclosure below. The existing refresh owns retry; current session evidence is separate.';
     case 'storage': return 'Inspect browser storage permissions. Current settings remain in memory; navigation does not repair persistence.';
@@ -43,15 +43,17 @@ function RawReasons({ reasons, empty }: { reasons: readonly string[]; empty: str
     : <p className="sys-note">{empty}</p>;
 }
 
-export function SystemWorkbench({ navigate, diagnosticsRef, providerDiagnostics }: {
+export function SystemWorkbench({ navigate, diagnosticsRef, exactCausesRef, providerDiagnostics }: {
   navigate: (destination: Destination) => void;
   diagnosticsRef: RefObject<HTMLDetailsElement | null>;
+  exactCausesRef: RefObject<HTMLDetailsElement | null>;
   providerDiagnostics: ReactNode;
 }) {
   const { terminal, instrument, connected, usable, workspace } = useNativeTerminal();
   const { frame } = terminal;
   const [section, setSection] = useState<'Overview' | 'Channels' | 'Timing'>('Overview');
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(true);
+  const [exactCausesOpen, setExactCausesOpen] = useState(false);
   const { selectedReasons, sourceReasons } = terminalDiagnosticReasons(frame);
   const incidents = terminalIncidents({ terminalError: terminal.error, frameError: frame?.error ?? null,
     catalogError: terminal.catalogError, storageError: workspace.storageError, connection: terminal.connection,
@@ -71,11 +73,11 @@ export function SystemWorkbench({ navigate, diagnosticsRef, providerDiagnostics 
   const displayedIncidents = incidents.flatMap(incident => {
     if (incident.id === 'synthetic' || incident.id === 'overflow') return [];
     if (!analyticalLoss) return [incident];
-    if ((incident.id === 'frame' || incident.id === 'terminal') && isOverflowReason(incident.message)) return [];
+    if ((incident.id === 'frame' && frame?.error && isOverflowReason(frame.error)) || (incident.id === 'terminal' && terminal.error && isOverflowReason(terminal.error))) return [];
     const reasons = incident.id === 'readiness' ? selectedReasons : incident.id === 'source' ? sourceReasons : null;
     if (!reasons?.some(isOverflowReason)) return [incident];
     const otherReasons = reasons.filter(reason => !isOverflowReason(reason));
-    return otherReasons.length ? [{ ...incident, message: `${incident.id === 'readiness' ? 'Selected-market evidence not ready' : 'Non-live source evidence'} · ${otherReasons.join('; ')}` }] : [];
+    return otherReasons.length ? [{ ...incident, message: [...new Set(otherReasons.map(traderReason))].join(' ') }] : [];
   });
   const evidence = nativeReadinessEvidence(frame);
   const book = usable && evidence.bookObserved ? frame?.book : null;
@@ -84,7 +86,7 @@ export function SystemWorkbench({ navigate, diagnosticsRef, providerDiagnostics 
   const sourceLabel = terminalSourceLabel(frame?.source);
   const bookState = !usable ? 'Unavailable' : !book ? 'Unobserved' : !frame?.health.ready ? 'Observed · degraded' : 'Observed · native scope only';
 
-  return <section className="native-task-page native-system-page native-surface" aria-label="System">
+  return <ReasonPresentation.Provider value="diagnostic"><section className="native-task-page native-system-page native-surface" aria-label="System">
     <header className="sys-page-heading"><h1>System</h1><p className="sys-note">Scoped native evidence · not exchange health</p></header>
     <details ref={diagnosticsRef} className="diagnostics" open onToggle={event => {
       if (event.target === event.currentTarget) setDiagnosticsOpen(event.currentTarget.open);
@@ -190,9 +192,28 @@ export function SystemWorkbench({ navigate, diagnosticsRef, providerDiagnostics 
       </div>}
       {section === 'Channels' && <SystemChannels />}
       {section === 'Timing' && <SystemTiming />}
-      <Details title="All terminal incidents and exact causes" value={{ incidents, selectedMarketReasons: selectedReasons, nonLiveSourceReasons: sourceReasons,
-        nativeFrameError: frame?.error ?? null, selectedHealthReasons: frame?.health.reasons ?? null, bookQualityReasons: frame?.book?.quality.reason_codes ?? null }} />
       </>}
+      <details ref={exactCausesRef} className="evidence" onToggle={event => {
+        if (event.target === event.currentTarget) setExactCausesOpen(event.currentTarget.open);
+      }}>
+        <summary>All terminal incidents and exact causes</summary>
+        {diagnosticsOpen && exactCausesOpen && <pre>{JSON.stringify({
+          incidents, selectedMarketReasons: selectedReasons, nonLiveSourceReasons: sourceReasons,
+          terminalError: terminal.error, nativeFrameError: frame?.error ?? null, catalogError: terminal.catalogError,
+          metadataError: terminal.metadataError, preferenceNotice: terminal.preferenceNotice, storageError: workspace.storageError,
+          connection: terminal.connection, status: frame?.status ?? null, sessionId: frame?.session_id ?? null,
+          generation: frame?.generation ?? null, frameId: frame?.frame_id ?? null,
+          source: frame?.source ?? null, selection: frame?.selection ?? null, marketReadiness: frame?.market_readiness ?? null,
+          selectedHealth: frame?.health ?? null, bookQuality: frame?.book?.quality ?? null, bookReference: frame?.book?.asof ?? null,
+          selectedBook: frame?.book ? { key: frame.book.key, asof: frame.book.asof, quality: frame.book.quality,
+            segmentId: frame.book.segment_id, connectionEpoch: frame.book.connection_epoch } : null,
+          retainedTradeReference: trade?.asof ?? null, ingestion: frame?.telemetry.ingestion ?? null,
+        }, null, 2)}</pre>}
+      </details>
+      <Details title="Exact instrument metadata" value={instrument ?? null} />
+      <Details title="Source & capture descriptor" value={frame?.source ?? null} />
+      <Details title="Session-pinned metadata identity" value={frame?.selection ?? null} />
+      <Details title={frame?.telemetry.ingestion.length ? `Live ingestion evidence · ${frame.telemetry.ingestion.length} subscriptions` : 'Live ingestion evidence · unavailable / not observed'} value={frame?.telemetry.ingestion.length ? frame.telemetry.ingestion : null} />
     </details>
-  </section>;
+  </section></ReasonPresentation.Provider>;
 }

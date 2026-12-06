@@ -54,12 +54,12 @@ export function NativeProvider({ children }: { children: ReactNode }) {
   const metadataError = terminal.metadataError;
   const metadata = useMemo(() => retainConfirmedCatalog(confirmedCatalog.current, metadataFrame, catalogInstruments, metadataError),
     [metadataFrame, catalogInstruments, metadataError]);
-  useEffect(() => { confirmedCatalog.current = metadata; }, [metadata]);
-  const instruments = metadata?.instruments ?? emptyInstruments;
+  useEffect(() => { if (metadata) confirmedCatalog.current = metadata; }, [metadata]);
+  const instruments = metadata?.instruments ?? catalogInstruments;
   const instrument = metadata?.selected;
   const financialInstruments = useMemo(() => financialInstrumentsForSelection(instruments, selectedId, instrument), [instruments, selectedId, instrument]);
   const connected = terminal.connection === 'Connected';
-  const usable = connected && !!frame && !['seeking', 'unavailable', 'error', 'loading'].includes(frame.status);
+  const usable = connected && !terminal.selectionPending && !!frame && !['seeking', 'unavailable', 'error', 'loading'].includes(frame.status);
   const fence = frame ? `${frame.session_id}:${frame.generation}:${frame.source.id}:${frame.selection.instrument_id}` : '';
   const attachedFence = useRef<string | null>(null);
   const initialSource = useRef(preferences.source);
@@ -75,33 +75,39 @@ export function NativeProvider({ children }: { children: ReactNode }) {
     }));
   }, [setPreferences]);
   const selectInstrument = useCallback(async (id: string) => {
-    resetViews();
     await select(id);
-  }, [resetViews, select]);
+  }, [select]);
   const selectSource = useCallback((next: Source) => {
-    resetViews();
-    updatePreferences({ source: { mode: next.mode, id: next.id }, sourceExplicit: true });
+    updatePreferences({ source: { mode: next.mode, id: next.id }, sourceExplicit: true, instrument: '' });
     const url = new URL(window.location.href);
     if (url.searchParams.has('source')) {
       url.searchParams.set('source', next.id);
       window.history.replaceState(null, '', url);
     }
     source(next.mode, next.id);
-  }, [resetViews, updatePreferences, source]);
+  }, [updatePreferences, source]);
   const instrumentId = frame?.selection.instrument_id;
   useEffect(() => {
     if (sourceId && sourceMode) setPreferences(previous =>
       previous.source?.id === sourceId && previous.instrument === instrumentId ? previous
         : { ...previous, source: { id: sourceId, mode: sourceMode }, instrument: instrumentId ?? '' });
   }, [sourceId, sourceMode, instrumentId, setPreferences]);
+  const attachedMarket = useRef<string | null>(null);
   useEffect(() => {
     // Saved ranges/freezes only survive a same-source initial attachment. Every
     // replacement session, selection or replay generation fences all consumers.
     if (!fence || attachedFence.current === fence) return;
     const replacingEvidence = attachedFence.current !== null;
+    const market = JSON.stringify([sourceId, sourceMode, instrumentId]);
+    const changingMarket = attachedMarket.current !== null && attachedMarket.current !== market;
+    attachedMarket.current = market;
     attachedFence.current = fence;
     if (!replacingEvidence) {
       if (initialSource.current && (initialSource.current.id !== sourceId || initialSource.current.mode !== sourceMode)) resetViews();
+      return;
+    }
+    if (changingMarket) {
+      resetViews();
       return;
     }
     window.dispatchEvent(new Event('terminal-clear-cursor'));
@@ -109,7 +115,7 @@ export function NativeProvider({ children }: { children: ReactNode }) {
       ...previous, paused: false, domFrozen: false, tapeFrozen: false, range: null, followSpanNs: null, follow: true,
       secondary: { ...previous.secondary, paused: false, range: null, followSpanNs: null, follow: true },
     }));
-  }, [fence, sourceId, sourceMode, resetViews, setPreferences]);
+  }, [fence, sourceId, sourceMode, instrumentId, resetViews, setPreferences]);
   const value = useMemo(() => ({ terminal, preferences, updatePreferences, instrument, instruments, financialInstruments, connected,
     selectInstrument, selectSource, workspace, fence, usable, chartReceipts }),
   [terminal, preferences, updatePreferences, instrument, instruments, financialInstruments, connected, selectInstrument, selectSource, workspace, fence, usable]);
