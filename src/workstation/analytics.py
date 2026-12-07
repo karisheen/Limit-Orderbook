@@ -275,10 +275,12 @@ class TradeAnalyticsState:
     tape: tuple[TapePrint, ...]
     overflow_until: int
     source_identity: tuple[str, str, str, int] | None
+    dedup_keys: tuple[str, ...]
 
     def __post_init__(self):
         nonnegative_int(self.overflow_until)
         object.__setattr__(self, "tape", tuple(self.tape))
+        object.__setattr__(self, "dedup_keys", tuple(self.dedup_keys))
         if self.source_identity is not None:
             object.__setattr__(self, "source_identity", tuple(self.source_identity))
 
@@ -291,11 +293,17 @@ class AnalyticsCheckpoint:
     delivery_index: int
     books: tuple[BookAnalyticsState, ...]
     trades: tuple[TradeAnalyticsState, ...]
+    invalidated: tuple[tuple[SubscriptionKey, str], ...] = ()
 
     def __post_init__(self):
         nonnegative_int(self.delivery_index)
         object.__setattr__(self, "books", tuple(self.books))
         object.__setattr__(self, "trades", tuple(self.trades))
+        object.__setattr__(self, "invalidated", tuple(self.invalidated))
+        if len({key for key, _ in self.invalidated}) != len(self.invalidated):
+            raise ValueError("duplicate invalidated analytics key")
+        for _, reason in self.invalidated:
+            text(reason)
         if len({s.key for s in self.books}) != len(self.books) or len(
             {s.stream_id for s in self.trades}
         ) != len(self.trades):
@@ -377,7 +385,9 @@ class _TradeWindow:
         self.evidence: TradeEvidence | None = None
         self.asof: EventEnvelopeRef | None = None
         self.tape: deque[TapePrint] = deque()
-        self.seen: set[str] = set()
+        # Epoch-scoped identity is independent of the rolling health/tape window.
+        self.dedup_keys: deque[str] = deque()
+        self.dedup_seen: set[str] = set()
         self.overflow_until = 0
         self.source_identity: tuple[str, str, str, int] | None = None
 
@@ -418,7 +428,13 @@ def _ofi(previous: Book, current: Book) -> Decimal:
 
 class AnalyticsEngine:
     observer_id = "analytics"
-    version = "1"
+    version = "2"
+
+    _books: dict[SubscriptionKey, _BookWindow]
+    _trades: dict[str, _TradeWindow]
+    _invalidated: dict[SubscriptionKey, str]
+    _admitted_batch: RecordedBatch | None
+    _admitted: deque[TapePrint]
 
     def __init__(
         self,
@@ -428,7 +444,7 @@ class AnalyticsEngine:
         self.streams, self.config = tuple(streams), config
         if len({s.stream_id for s in self.streams}) != len(self.streams):
             raise ValueError("duplicate analytics stream")
-        self._specs = {s.stream_id: s for s in self.streams}
+        self._specs: dict[str, StreamSpec] = {s.stream_id: s for s in self.streams}
         # Fallback descriptors only label unavailable metrics; evidence always uses
         # its own stream's pinned descriptor, never another channel's version.
         self._fallback_instruments: dict[str, Instrument] = {}
@@ -471,18 +487,109 @@ class AnalyticsEngine:
         ).hexdigest()
         self.reset()
 
+    def replace_streams(
+        self, streams: tuple[StreamSpec, ...], *, baseline_books: tuple[Book, ...] = ()
+    ) -> None:
+        """Change live ownership without erasing unchanged native evidence.
+
+        Recompute pinned descriptors and checkpoint identity through the ordinary
+        constructor. A changed stream starts unobserved unless its exact owned
+        baseline is supplied. Baselines restore current book state only, never a
+        receipt, rolling sample, flow anchor or standing-size history. Unchanged
+        windows retain their evidence; old checkpoints cannot cross stream sets.
+        """
+        if streams == self.streams:
+            return
+        replacement = AnalyticsEngine(streams, self.config)
+        old_book_specs: dict[SubscriptionKey, dict[str, StreamSpec]] = {}
+        new_book_specs: dict[SubscriptionKey, dict[str, StreamSpec]] = {}
+        for stream_specs, grouped in (
+            (self.streams, old_book_specs),
+            (replacement.streams, new_book_specs),
+        ):
+            for spec in stream_specs:
+                if spec.key.channel == "book":
+                    grouped.setdefault(spec.key, {})[spec.stream_id] = spec
+        if baseline_books:
+            joined_keys = {
+                key
+                for key, specs in new_book_specs.items()
+                if old_book_specs.get(key) != specs
+            }
+            replacement.initialize_books(
+                tuple(book for book in baseline_books if book.key in joined_keys)
+            )
+        for key, specs in new_book_specs.items():
+            if old_book_specs.get(key) == specs:
+                replacement._books[key] = self._books[key]
+                if key in self._invalidated:
+                    replacement._invalidated[key] = self._invalidated[key]
+        for stream_id in replacement._trades:
+            if self._specs.get(stream_id) == replacement._specs[stream_id]:
+                replacement._trades[stream_id] = self._trades[stream_id]
+                key = replacement._specs[stream_id].key
+                if key in self._invalidated:
+                    replacement._invalidated[key] = self._invalidated[key]
+        self.streams = replacement.streams
+        self.streams_hash = replacement.streams_hash
+        self._specs = replacement._specs
+        self._fallback_instruments = replacement._fallback_instruments
+        self._book_instruments = replacement._book_instruments
+        self._trade_streams = replacement._trade_streams
+        self._books = replacement._books
+        self._trades = replacement._trades
+        self._invalidated = replacement._invalidated
+        self._admitted_batch = None
+        self._admitted.clear()
+        self._admitted_complete = True
+
+    def invalidate_streams(self, keys: Iterable[SubscriptionKey], reason: str) -> None:
+        """Freeze only lost analytical lanes at their accepted evidence frontier.
+
+        A reconnect cannot repair a dropped prefix. Unchanged stream descriptors
+        retain this failure across ownership edits and checkpoints; reset or a
+        genuinely replaced descriptor starts a new observation period.
+        """
+        text(reason)
+        affected = set(keys)
+        for spec in self.streams:
+            if spec.key not in affected or spec.key.channel not in (
+                "book",
+                "trade",
+                "trades",
+            ):
+                continue
+            self._invalidated.setdefault(spec.key, reason)
+            state = self._trades.get(spec.stream_id)
+            if state is not None and state.evidence is not None:
+                state.evidence = replace(
+                    state.evidence,
+                    healthy=False,
+                    established_mono_ns=None,
+                    reason_codes=tuple(
+                        dict.fromkeys(
+                            (
+                                *state.evidence.reason_codes,
+                                "analytics_incomplete",
+                                self._invalidated[spec.key],
+                            )
+                        )
+                    ),
+                )
+
     def reset(self) -> None:
-        self._books: dict[SubscriptionKey, _BookWindow] = {
+        self._books = {
             s.key: _BookWindow(s.key) for s in self.streams if s.key.channel == "book"
         }
-        self._trades: dict[str, _TradeWindow] = {
+        self._trades = {
             s.stream_id: _TradeWindow(s.stream_id)
             for s in self.streams
             if s.key.channel in ("trade", "trades")
         }
+        self._invalidated = {}
         self.delivery_index = 0
-        self._admitted_batch: RecordedBatch | None = None
-        self._admitted: deque[TapePrint] = deque(maxlen=self.config.max_trades)
+        self._admitted_batch = None
+        self._admitted = deque(maxlen=self.config.max_trades)
         self._admitted_complete = True
 
     def admitted_tape(self, batch: RecordedBatch) -> tuple[TapePrint, ...]:
@@ -513,7 +620,11 @@ class AnalyticsEngine:
             or any(state.evidence is not None for state in self._trades.values())
         ):
             raise ValueError("book initialization requires a pristine observer")
-        selected = tuple(book for book in books if book.key in self._books)
+        selected = tuple(
+            book
+            for book in books
+            if book.key in self._books and book.key not in self._invalidated
+        )
         if len({book.key for book in selected}) != len(selected):
             raise ValueError("duplicate initial book key")
         for book in selected:
@@ -530,10 +641,9 @@ class AnalyticsEngine:
         cutoff = now - self.config.retention_ns
         if isinstance(state, _TradeWindow):
             while state.tape and state.tape[0].asof.receive_mono_ns <= cutoff:
-                state.seen.discard(state.tape.popleft().trade.dedup_key)
+                state.tape.popleft()
             while len(state.tape) > self.config.max_trades:
                 removed = state.tape.popleft()
-                state.seen.discard(removed.trade.dedup_key)
                 if not removed.trade.is_subscription_history:
                     state.overflow_until = max(
                         state.overflow_until,
@@ -592,6 +702,8 @@ class AnalyticsEngine:
                     != spec.instrument.metadata_version
                 ):
                     raise ValueError("analytics event identity mismatch")
+                if spec.key in self._invalidated and not isinstance(event.payload, Gap):
+                    continue
                 if isinstance(event.payload, Gap) or (
                     isinstance(event.payload, Control)
                     and event.payload.kind
@@ -608,14 +720,22 @@ class AnalyticsEngine:
                         if (
                             affected_key in self._books
                             and affected_key not in present_book_keys
+                            and affected_key not in self._invalidated
                         ):
                             self._books[affected_key] = _BookWindow(affected_key)
-                if event.stream_id in self._trades:
+                if (
+                    event.stream_id in self._trades
+                    and event.key not in self._invalidated
+                ):
                     self._trade_event(event, spec)
                 if isinstance(event.payload, Gap):
                     for target in event.payload.affected_streams:
                         affected = self._trades.get(target)
-                        if affected is not None and target != event.stream_id:
+                        if (
+                            affected is not None
+                            and target != event.stream_id
+                            and self._specs[target].key not in self._invalidated
+                        ):
                             if affected.evidence is not None:
                                 affected.evidence = replace(
                                     affected.evidence,
@@ -624,10 +744,11 @@ class AnalyticsEngine:
                                     reason_codes=("trade_continuity_reset",),
                                 )
                             affected.tape.clear()
-                            affected.seen.clear()
                             affected.asof = event.ref()
             # Process once per complete feed-message delivery, never once per level.
             for book in books:
+                if book.key in self._invalidated:
+                    continue
                 state = self._books.get(book.key)
                 relevant = tuple(e for e in batch.events if e.key == book.key)
                 if (
@@ -644,6 +765,13 @@ class AnalyticsEngine:
                 *self._trades.values(),
             )
             for window_state in windows:
+                key = (
+                    window_state.key
+                    if isinstance(window_state, _BookWindow)
+                    else self._specs[window_state.stream_id].key
+                )
+                if key in self._invalidated:
+                    continue
                 reading = clock.reading
                 state_clock = (
                     window_state.book.asof.clock_id
@@ -676,6 +804,15 @@ class AnalyticsEngine:
                 event.clock_id,
                 event.connection_epoch,
             )
+        payload = event.payload
+        # Health expiry does not change the native print identity scope.
+        # Reconnect controls alone do not establish a new native identity scope.
+        # A retransmission is not a new observation or an admitted print.
+        if isinstance(payload, Trade) and (
+            payload.dedup_key in state.dedup_seen
+            or payload.dedup_key == previous.last_print_dedup_key
+        ):
+            return
         if previous.last_validated_mono_ns is not None:
             age = event.receive_mono_ns - previous.last_validated_mono_ns
             if age < 0:
@@ -686,7 +823,6 @@ class AnalyticsEngine:
                     reason_codes=("trade_clock_regression",),
                 )
                 state.tape.clear()
-                state.seen.clear()
                 state.asof = event.ref()
                 return
             if age > self.config.policy.max_age_ns:
@@ -697,9 +833,13 @@ class AnalyticsEngine:
                     reason_codes=("trade_continuity_expired",),
                 )
                 state.tape.clear()
-                state.seen.clear()
                 state.overflow_until = 0
-        payload = event.payload
+        if isinstance(payload, Control) and payload.kind in ("reset", "source_change"):
+            # An explicit native scope reset permits IDs from the previous
+            # evidence period to recur even when transport identity is unchanged.
+            state.dedup_keys.clear()
+            state.dedup_seen.clear()
+            previous = replace(previous, last_print_dedup_key=None)
         if (
             isinstance(payload, Gap)
             or isinstance(payload, Control)
@@ -712,7 +852,6 @@ class AnalyticsEngine:
                 reason_codes=("trade_continuity_reset",),
             )
             state.tape.clear()
-            state.seen.clear()
             state.asof = event.ref()
             return
         if isinstance(payload, Trade):
@@ -724,11 +863,13 @@ class AnalyticsEngine:
                     reason_codes=("trade_quantity_unit_mismatch",),
                 )
                 state.tape.clear()
-                state.seen.clear()
                 state.overflow_until = 0
                 state.asof = event.ref()
                 return
-            if not payload.is_subscription_history:
+            if (
+                not payload.is_subscription_history
+                and event.source_mode != "rest_snapshot"
+            ):
                 previous = replace(
                     previous,
                     healthy=True,
@@ -736,21 +877,21 @@ class AnalyticsEngine:
                     if previous.established_mono_ns is not None
                     else event.receive_mono_ns,
                     last_validated_mono_ns=event.receive_mono_ns,
+                    last_print_mono_ns=event.receive_mono_ns,
+                    last_print_dedup_key=payload.dedup_key,
                     reason_codes=(),
                 )
                 state.asof = event.ref()
-            if payload.dedup_key not in state.seen:
-                base, quote = _valuation(
-                    spec.instrument, payload.price, payload.quantity
-                )
-                item = TapePrint(
-                    payload, event.ref(), str(event.stream_id), base, quote
-                )
-                state.tape.append(item)
-                if len(self._admitted) == self.config.max_trades:
-                    self._admitted_complete = False
-                self._admitted.append(item)
-                state.seen.add(payload.dedup_key)
+            base, quote = _valuation(spec.instrument, payload.price, payload.quantity)
+            item = TapePrint(payload, event.ref(), str(event.stream_id), base, quote)
+            state.tape.append(item)
+            if len(self._admitted) == self.config.max_trades:
+                self._admitted_complete = False
+            self._admitted.append(item)
+            if len(state.dedup_keys) == self.config.max_trades:
+                state.dedup_seen.remove(state.dedup_keys.popleft())
+            state.dedup_keys.append(payload.dedup_key)
+            state.dedup_seen.add(payload.dedup_key)
         elif (
             isinstance(payload, Control)
             and payload.kind == "heartbeat"
@@ -891,6 +1032,22 @@ class AnalyticsEngine:
         eligibility = evaluate_trades(
             state.evidence if state else None, instrument, now, self.config.policy
         )
+        if state is not None:
+            reason = self._invalidated.get(self._specs[state.stream_id].key)
+            if reason is not None:
+                eligibility = replace(
+                    eligibility,
+                    eligible=False,
+                    reasons=tuple(
+                        dict.fromkeys(
+                            (
+                                *eligibility.reasons,
+                                "analytics_incomplete",
+                                reason,
+                            )
+                        )
+                    ),
+                )
         if len(candidates) > 1:
             eligibility = replace(
                 eligibility,
@@ -917,6 +1074,13 @@ class AnalyticsEngine:
             raise ValueError("analytics key/instrument mismatch")
         state, eligibility = self._trade_source(instrument_id, now)
         return state.evidence if state else None, eligibility
+
+    def stream_trade_evidence(self, spec: StreamSpec) -> TradeEvidence | None:
+        """Read one exact pinned stream without rolling metrics or tape copies."""
+        if self._specs.get(spec.stream_id) != spec:
+            return None
+        state = self._trades.get(spec.stream_id)
+        return state.evidence if state is not None else None
 
     def snapshot(
         self,
@@ -983,6 +1147,12 @@ class AnalyticsEngine:
             if book is None
             else evaluate(book, instrument, "display", now, self.config.policy).reasons
         )
+        if state is not None and state.key in self._invalidated:
+            book_reasons = (
+                *book_reasons,
+                "analytics_incomplete",
+                self._invalidated[state.key],
+            )
         start = max(0, now.mono_ns - self.config.window_ns)
         window = MetricWindow(start, now.mono_ns, now.clock_id)
         instant = MetricWindow(
@@ -1519,6 +1689,7 @@ class AnalyticsEngine:
                 tuple(s.tape),
                 s.overflow_until,
                 s.source_identity,
+                tuple(s.dedup_keys),
             )
             for s in self._trades.values()
         )
@@ -1530,6 +1701,7 @@ class AnalyticsEngine:
                 self.delivery_index,
                 books,
                 trades,
+                tuple(self._invalidated.items()),
             ),
             decimal_policy=DERIVED_DECIMAL_POLICY,
         )
@@ -1548,6 +1720,9 @@ class AnalyticsEngine:
             s.stream_id for s in checkpoint.trades
         } != set(self._trades):
             raise ValueError("analytics checkpoint stream mismatch")
+        owned_keys = {spec.key for spec in self.streams}
+        if any(key not in owned_keys for key, _ in checkpoint.invalidated):
+            raise ValueError("analytics checkpoint invalidated key mismatch")
         for s in checkpoint.books:
             if (
                 len(s.samples) > self.config.max_book_samples
@@ -1557,8 +1732,15 @@ class AnalyticsEngine:
                 raise ValueError("analytics checkpoint book bounds")
         if any(len(s.tape) > self.config.max_trades for s in checkpoint.trades):
             raise ValueError("analytics checkpoint trade bounds")
+        if any(
+            len(s.dedup_keys) > self.config.max_trades
+            or len(s.dedup_keys) != len(set(s.dedup_keys))
+            for s in checkpoint.trades
+        ):
+            raise ValueError("analytics checkpoint trade identity bounds")
         self.reset()
         self.delivery_index = checkpoint.delivery_index
+        self._invalidated = dict(checkpoint.invalidated)
         for saved in checkpoint.books:
             current = self._books[saved.key]
             current.book, current.anchor = saved.book, saved.anchor
@@ -1588,7 +1770,8 @@ class AnalyticsEngine:
                 saved_trade.asof,
             )
             current_trade.tape = deque(saved_trade.tape)
-            current_trade.seen = {t.trade.dedup_key for t in saved_trade.tape}
+            current_trade.dedup_keys = deque(saved_trade.dedup_keys)
+            current_trade.dedup_seen = set(saved_trade.dedup_keys)
             current_trade.overflow_until, current_trade.source_identity = (
                 saved_trade.overflow_until,
                 saved_trade.source_identity,

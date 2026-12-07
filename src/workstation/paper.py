@@ -825,6 +825,29 @@ class PaperEngine:
         self._flush_archive()
         return True
 
+    def retire_observations(
+        self,
+        keys: frozenset[SubscriptionKey],
+        *,
+        reason: str,
+        at: ClockReading | None,
+    ) -> None:
+        """Retire execution inputs at a loss/departure cut, without advancing time."""
+        if self.observation_gap(reason, affected_keys=keys, at=at):
+            # A frozen run retains its exact historical marks and checkpoint.
+            # It cannot execute again; a new run installs its own explicit scope.
+            return
+        self._active.difference_update(keys)
+        for key in keys:
+            self._books.pop(key, None)
+            self._source_books.pop(key, None)
+        self._delayed = [item for item in self._delayed if item.book.key not in keys]
+        self._delayed_bytes = sum(
+            _book_retained_bytes(item.book) for item in self._delayed
+        )
+        self._archive_dirty = True
+        self._flush_archive()
+
     def _event_gap(self, event: EventEnvelope, delivery: int) -> bool:
         payload = event.payload
         if isinstance(payload, Gap):

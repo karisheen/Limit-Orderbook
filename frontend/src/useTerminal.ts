@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { ApiError, combineCatalog, errorMessage, MUTATION_TIMEOUT_MS, REQUEST_TIMEOUT_MS, request, requestCatalog, selectedCatalogPath, streamUrl } from './api';
 import type { Catalog, Costs, CostInput, Frame, Mode, ReplayAction, VisualGrid, VisualizationInput, VisualizationAck, GroupedLadder, LadderInput, ProposalRisk, ProposalRiskInput } from './api';
 import type { CatalogSnapshot } from './api';
 import { startupSource } from './workspace';
 import type { WorkspacePreferences } from './workspace';
-import { initialLiveInstrument, selectableInstrument } from './instrument-metadata';
+import { initialLiveInstrument, instrumentSelectionRefusal } from './instrument-metadata';
 
 export interface ConnectionOptions { mode: Mode; source_id?: string; instrument_id?: string }
 interface Presentation { frame: Frame; receivedAt: number; acknowledge: boolean }
 interface SessionScope { active: boolean; connected: boolean; sessionId: string | null; sourceId: string | null }
-interface Mutation { scope: SessionScope; controller: AbortController; deferred: Presentation | null }
+interface Mutation { scope: SessionScope; controller: AbortController; deferred: Presentation | null; instrumentId?: string }
 
 export interface TerminalController {
   catalog: Catalog | null;
@@ -17,11 +18,16 @@ export interface TerminalController {
   metadataError: string | null;
   preferenceNotice: string | null;
   frame: Frame | null;
+  frameReceivedAt: number | null;
   connection: string;
   error: string | null;
   busy: boolean;
+  selectionPending: boolean;
+  selectionMode: Mode;
+  requestedInstrumentId: string | null;
   reconnect: () => void;
   select: (instrumentId: string) => Promise<void>;
+  compare: (instrumentId: string, enabled: boolean, scope?: 'market' | 'context') => Promise<boolean>;
   replay: (action: ReplayAction, payload?: Record<string, unknown>) => Promise<void>;
   resumePaper: (runId: string, signal: AbortSignal) => Promise<Frame>;
   workflow: <T extends object>(path: string, input: object, signal: AbortSignal, onReceive?: (receivedAtMs: number) => void, owner?: string | AbortSignal) => Promise<T>;
@@ -41,11 +47,13 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
   const [connection, setConnection] = useState('Connecting');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [selectionPending, setSelectionPending] = useState(true);
+  const [selectionMode, setSelectionMode] = useState<Mode>('demo');
+  const [requestedInstrumentId, setRequestedInstrumentId] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const startup = useRef({ preferences: initialPreferences, search: window.location.search });
   const options = useRef<ConnectionOptions>({ mode: 'demo' });
   const sourceResolved = useRef(false);
-  const restoringSelection = useRef(Boolean(initialPreferences.instrument));
   const [preferenceNotice, setPreferenceNotice] = useState<string | null>(null);
   const queries = useRef(new Map<string | AbortSignal, AbortController>());
   const current = useRef<Frame | null>(null);
@@ -62,6 +70,10 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     let retryTimer: number | undefined;
     let watchdogTimer: number | undefined;
     let catalogTimer: number | undefined;
+    let creationTimer: number | undefined;
+    let awaitingCatalog = false;
+    let startupRetries = 0;
+    let creationStarted = false;
     let reconnecting = false;
     let lastReceivedAt = 0;
     let renderRequest = 0;
@@ -70,6 +82,7 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     current.current = null;
     setPresentation(null);
     setBusy(false);
+    setSelectionPending(true);
     setConnection('Connecting');
     setError(null);
     setCatalogError(null);
@@ -80,9 +93,11 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     const closeSession = (id: string) => {
       void fetch(`/api/v1/sessions/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }).catch(() => undefined);
     };
-    const invalidate = () => {
+    const invalidate = (retainPresentation = false) => {
       scope.connected = false;
       current.current = null;
+      if (!retainPresentation) setPresentation(null);
+      setSelectionPending(false);
       for (const controller of queries.current.values()) controller.abort();
       queries.current.clear();
       pending = null;
@@ -98,7 +113,10 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     const retry = (reason: string) => {
       if (!scope.active || reconnecting) return;
       reconnecting = true;
-      invalidate();
+      // Keep only an unchanged owner's completed display during the retry delay.
+      // It is historical: queries/actions lose current ownership below, connection
+      // gates revoke freshness, and replacement setup clears it before admission.
+      invalidate(scope.connected && actionPending.current?.scope !== scope);
       clearTimeout(watchdogTimer);
       clearTimeout(catalogTimer);
       setConnection('Disconnected · reconnecting');
@@ -118,12 +136,17 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
       if (scope.active && !reconnecting) catalogs.set(path, next);
       return next.data;
     };
+    let catalogRefreshing = false;
     const scheduleCatalogRefresh = () => {
+      clearTimeout(catalogTimer);
       catalogTimer = window.setTimeout(() => { void refreshCatalog(); }, 3000);
     };
-    const refreshCatalog = async () => {
+    const refreshCatalog = async (allowStartup = true) => {
+      if (!scope.active || reconnecting || !scope.sourceId || catalogRefreshing) return;
+      catalogRefreshing = true;
       const path = selectedCatalogPath(scope.sourceId!);
       const [directory, metadata] = await Promise.allSettled([loadCatalog('/sources'), loadCatalog(path)]);
+      catalogRefreshing = false;
       if (!scope.active || reconnecting) return;
       // A failed refresh leaves the last confirmed representation intact.
       // A successful empty metadata body, in contrast, remains authoritative.
@@ -137,9 +160,17 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
       setMetadataError(instrumentError);
       setCatalogError([sourceError, instrumentError].filter(Boolean).join(' ') || null);
       scheduleCatalogRefresh();
+      if (allowStartup && awaitingCatalog && !scope.sessionId && sources && instruments &&
+        directory.status === 'fulfilled' && metadata.status === 'fulfilled' &&
+        sources.sources.find(item => item.id === scope.sourceId)?.directory_state !== 'loading') {
+        awaitingCatalog = false;
+        clearTimeout(catalogTimer);
+        void connect();
+      }
     };
     const accept = (next: Presentation) => {
       if (!scope.active || reconnecting || next.frame.session_id !== scope.sessionId) return;
+      if (options.current.instrument_id && next.frame.selection.instrument_id !== options.current.instrument_id) return;
       const mutation = actionPending.current;
       const prior = mutation?.scope === scope ? mutation.deferred?.frame ?? current.current : current.current;
       if (prior && (BigInt(next.frame.generation) < BigInt(prior.generation) ||
@@ -147,18 +178,24 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
       // The stream can publish a committed generation before its HTTP mutation
       // response arrives. Retain one latest frame without invalidating the
       // caller's still-owned request; publish it when that request settles.
-      if (mutation?.scope === scope && current.current &&
-        BigInt(next.frame.generation) > BigInt(current.current.generation)) {
+      if (mutation?.scope === scope) {
         mutation.deferred = next;
         return;
       }
       current.current = next.frame;
       options.current.instrument_id = next.frame.selection.instrument_id ?? undefined;
+      setRequestedInstrumentId(next.frame.selection.instrument_id);
+      setSelectionPending(false);
       setPresentation(next);
     };
     const connect = async () => {
+      if (!scope.active || creationStarted) return;
+      let readingCatalog = false;
+      setError(null);
       try {
+        readingCatalog = true;
         const nextCatalog = await loadCatalog('/sources');
+        readingCatalog = false;
         if (!scope.active) return;
         setCatalog(nextCatalog);
         if (!sourceResolved.current) {
@@ -166,29 +203,52 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
           options.current = resolved.options;
           setPreferenceNotice(resolved.notice);
           sourceResolved.current = true;
+          setSelectionMode(resolved.options.mode);
+          setRequestedInstrumentId(resolved.options.instrument_id ?? null);
         }
         const preferred = nextCatalog.sources.find(item => item.id === options.current.source_id && item.mode === options.current.mode);
-        if (!preferred || preferred.status !== 'ready') {
-          throw new ApiError(`Requested ${options.current.mode} source ${options.current.source_id} is ${preferred?.status ?? 'unavailable'}${preferred?.reasons.length ? `: ${preferred.reasons.join('; ')}` : ''}. Select another source explicitly; no demo substitution was made.`, 409);
-        }
+        if (!preferred) throw new ApiError(`Requested source ${options.current.source_id} is unavailable. Choose another source explicitly; no substitution was made.`, 409);
         const sourceId = preferred.id;
+        scope.sourceId = sourceId;
+        readingCatalog = true;
         const sourceCatalog = await loadCatalog(selectedCatalogPath(sourceId));
+        readingCatalog = false;
         if (!scope.active) return;
         setCatalog(previous => combineCatalog(nextCatalog, sourceCatalog, previous));
-        if ((restoringSelection.current && options.current.instrument_id) || (options.current.mode === 'live' && !options.current.instrument_id)) {
-          if (options.current.instrument_id && !sourceCatalog.instruments.some(item => item.instrument_id === options.current.instrument_id && (options.current.mode !== 'live' || selectableInstrument(item)))) {
-            setPreferenceNotice(`Saved exact instrument is unavailable in this source; using a source-native initial selection.`);
-            delete options.current.instrument_id;
-          }
-          if (options.current.mode === 'live' && !options.current.instrument_id) {
-            const initial = initialLiveInstrument(sourceCatalog.instruments);
-            if (!initial) throw new ApiError('This live source has no streamable native instrument available for initial selection.', 409);
-            options.current.instrument_id = initial.instrument_id;
-          }
+        const requestedId = options.current.instrument_id;
+        const requested = sourceCatalog.instruments.find(item => item.instrument_id === requestedId);
+        if (preferred.directory_state === 'loading' && (!requestedId || !requested) || preferred.status === 'loading') {
+          awaitingCatalog = true;
+          setConnection('Waiting for catalog');
+          setPreferenceNotice('Market details are loading. No primary was substituted. You may deliberately choose an eligible exact market.');
+          setSelectionPending(false);
+          scheduleCatalogRefresh();
+          return;
         }
-        restoringSelection.current = false;
+        if (preferred.status !== 'ready') {
+          throw new ApiError(`Requested ${preferred.mode} source ${sourceId} is ${preferred.status}${preferred.reasons.length ? `: ${preferred.reasons.join('; ')}` : ''}. Choose a source explicitly; no substitution was made.`, 409);
+        }
+        const refusal = requestedId ? instrumentSelectionRefusal(requestedId, requested, options.current.mode) : null;
+        if (refusal) throw new ApiError(refusal, 409);
+        if (options.current.mode === 'live' && !requestedId) {
+          const initial = initialLiveInstrument(sourceCatalog.instruments);
+          if (!initial) throw new ApiError('Kraken BTC/USD spot is not verified and eligible in this catalog. Choose an exact market explicitly; no other primary was selected.', 409);
+          options.current.instrument_id = initial.instrument_id;
+          setRequestedInstrumentId(initial.instrument_id);
+        }
+        setSelectionPending(true);
+        creationStarted = true;
+        setConnection('Creating exact session');
+        creationTimer = window.setTimeout(() => {
+          if (!scope.active || scope.sessionId) return;
+          setConnection('Session creation not confirmed');
+          setError('Session creation has not been confirmed after 15 seconds. The outcome is unknown; no automatic creation retry was made.');
+        }, MUTATION_TIMEOUT_MS);
         // Keep creation observable: a late response still needs its server session released.
-        const first = await request<Frame>('/sessions', options.current, undefined, undefined, undefined, { timeoutMs: null });
+        let receivedAt = 0;
+        const first = await request<Frame>('/sessions', options.current, undefined, undefined,
+          value => { receivedAt = value; }, { timeoutMs: null });
+        clearTimeout(creationTimer);
         scope.sessionId = first.session_id;
         if (!scope.active || reconnecting) { closeSession(first.session_id); return; }
         scope.sourceId = first.source.id;
@@ -197,9 +257,13 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
         // Startup already loaded this exact source once; do not immediately
         // download/revalidate it again before opening the presentation stream.
         if (first.source.id !== sourceId) throw new ApiError('Created session belongs to an unexpected source.', 409);
+        if (options.current.instrument_id && first.selection.instrument_id !== options.current.instrument_id) {
+          throw new ApiError('Created session did not preserve the requested exact primary. No substitute is displayed.', 409);
+        }
         scheduleCatalogRefresh();
         if (!scope.active || reconnecting) { closeSession(first.session_id); return; }
-        accept({ frame: first, receivedAt: performance.now(), acknowledge: false });
+        accept({ frame: first, receivedAt, acknowledge: false });
+        setSelectionPending(false);
         ws = new WebSocket(streamUrl(first.session_id));
         socket.current = ws;
         armWatchdog();
@@ -235,23 +299,56 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
         ws.onerror = () => retry('Stream transport failed.');
         ws.onclose = () => retry('Stream connection lost.');
       } catch (cause) {
-        if (scope.active) retry(errorMessage(cause));
+        if (scope.active) {
+          clearTimeout(creationTimer);
+          const transientDirectoryError = cause instanceof ApiError
+            ? [408, 429, 500, 502, 503, 504].includes(cause.status)
+            : cause instanceof TypeError || cause instanceof DOMException && cause.name === 'TimeoutError';
+          // Only failed read-only discovery can retry startup. A missing session ID
+          // does not prove a creation POST failed to commit.
+          if (readingCatalog && !creationStarted && transientDirectoryError && startupRetries < 3) {
+            setSelectionPending(true);
+            setConnection('Retrying catalog');
+            setError(errorMessage(cause));
+            retryTimer = window.setTimeout(() => { void connect(); }, 1000 * 2 ** startupRetries++);
+            return;
+          }
+          if (scope.sessionId) {
+            closeSession(scope.sessionId);
+            scope.sessionId = null;
+          }
+          setSelectionPending(false);
+          setConnection('Selection unavailable');
+          setError(errorMessage(cause));
+          // Exhausted discovery, exact refusal and unknown creation outcomes
+          // require deliberate recovery; none may loop automatic creation.
+        }
       }
     };
     void connect();
     const pagehide = () => {
       scope.active = false;
-      invalidate();
+      // A cached document must not restore pixels from its retired owner.
+      flushSync(() => invalidate());
       clearTimeout(retryTimer);
       clearTimeout(watchdogTimer);
       clearTimeout(catalogTimer);
+      clearTimeout(creationTimer);
       ws?.close(1000, 'Document hidden');
       if (scope.sessionId) closeSession(scope.sessionId);
     };
-    const pageshow = (event: PageTransitionEvent) => { if (event.persisted) setRevision(value => value + 1); };
+    const pageshow = (event: PageTransitionEvent) => {
+      if (event.persisted) flushSync(() => {
+        setPresentation(null);
+        setSelectionPending(true);
+        setRevision(value => value + 1);
+      });
+    };
     const visibility = () => {
       if (document.visibilityState === 'visible' && scope.connected && performance.now() - lastReceivedAt >= 5000) retry('Stream evidence expired while this document was hidden.');
     };
+    const directoryUpdated = () => { void refreshCatalog(false); };
+    window.addEventListener('terminal-directory-updated', directoryUpdated);
     window.addEventListener('pagehide', pagehide);
     window.addEventListener('pageshow', pageshow);
     document.addEventListener('visibilitychange', visibility);
@@ -262,6 +359,8 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
       clearTimeout(retryTimer);
       clearTimeout(watchdogTimer);
       clearTimeout(catalogTimer);
+      clearTimeout(creationTimer);
+      window.removeEventListener('terminal-directory-updated', directoryUpdated);
       window.removeEventListener('pagehide', pagehide);
       window.removeEventListener('pageshow', pageshow);
       document.removeEventListener('visibilitychange', visibility);
@@ -292,21 +391,40 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     const active = current.current;
     const scope = lifecycle.current;
     if (!active || !scope?.active || !scope.connected || actionPending.current) return null;
-    const operation: Mutation = { scope, controller: new AbortController(), deferred: null };
+    const operation: Mutation = { scope, controller: new AbortController(), deferred: null,
+      ...(path === '/subscriptions' ? { instrumentId: payload.instrument_id as string } : {}) };
     actionPending.current = operation;
     setBusy(true);
     setError(null);
+    if (operation.instrumentId) {
+      options.current.instrument_id = operation.instrumentId;
+      for (const controller of queries.current.values()) controller.abort();
+      queries.current.clear();
+      // User intent is the cutover, not the HTTP receipt. Commit the empty
+      // presentation before issuing the mutation or allowing another paint.
+      flushSync(() => {
+        setSelectionPending(true);
+        setRequestedInstrumentId(operation.instrumentId!);
+        setPresentation(null);
+      });
+    }
     const deadline = AbortSignal.timeout(MUTATION_TIMEOUT_MS);
     const ownedSignal = AbortSignal.any([operation.controller.signal, deadline, ...(signal ? [signal] : [])]);
     try {
-      const next = await request<Frame>(path, { session_id: active.session_id, generation: active.generation, ...payload }, ownedSignal);
+      let receivedAt = 0;
+      const next = await request<Frame>(path, { session_id: active.session_id, generation: active.generation, ...payload },
+        ownedSignal, undefined, value => { receivedAt = value; });
       if (ownedSignal.aborted || actionPending.current !== operation || !scope.active || current.current?.session_id !== active.session_id) return null;
+      if (next.session_id !== active.session_id || operation.instrumentId && next.selection.instrument_id !== operation.instrumentId) {
+        throw new ApiError('Mutation response did not preserve the requested exact primary. No substitute is displayed.', 409);
+      }
       const prior = current.current;
       if (BigInt(next.generation) < BigInt(prior.generation) ||
         (next.generation === prior.generation && BigInt(next.frame_id) < BigInt(prior.frame_id))) return null;
       current.current = next;
       options.current.instrument_id = next.selection.instrument_id ?? undefined;
-      setPresentation({ frame: next, receivedAt: performance.now(), acknowledge: false });
+      setRequestedInstrumentId(next.selection.instrument_id);
+      setPresentation({ frame: next, receivedAt, acknowledge: false });
       return next;
     } catch (cause) {
       if (actionPending.current === operation && scope.active && !operation.controller.signal.aborted && !signal?.aborted) {
@@ -320,19 +438,60 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
         const deferred = operation.deferred;
         const prior = current.current;
         if (deferred && scope.active && scope.connected && prior?.session_id === active.session_id &&
+          (!options.current.instrument_id || deferred.frame.selection.instrument_id === options.current.instrument_id) &&
           (BigInt(deferred.frame.generation) > BigInt(prior.generation) ||
             (deferred.frame.generation === prior.generation && BigInt(deferred.frame.frame_id) >= BigInt(prior.frame_id)))) {
           current.current = deferred.frame;
           options.current.instrument_id = deferred.frame.selection.instrument_id ?? undefined;
+          setRequestedInstrumentId(deferred.frame.selection.instrument_id);
           setPresentation(deferred);
         }
         actionPending.current = null;
-        setBusy(false);
+        if (operation.instrumentId) {
+          // Publish a confirmed selection and run its existing preference
+          // persistence effects before another document/paint can observe it.
+          flushSync(() => { setBusy(false); setSelectionPending(false); });
+        } else setBusy(false);
       }
     }
   }, []);
 
-  const select = useCallback(async (instrumentId: string) => { await mutate('/subscriptions', { instrument_id: instrumentId }); }, [mutate]);
+  const select = useCallback(async (instrumentId: string) => {
+    if (actionPending.current || selectionPending) return;
+    const candidate = catalog?.instruments.find(item => item.instrument_id === instrumentId);
+    const refusal = instrumentSelectionRefusal(instrumentId, candidate, options.current.mode);
+    if (refusal) {
+      setError(refusal);
+      return;
+    }
+    // Admission already owns the session, even before its first stream frame.
+    // An opening/reconnecting stream must never enter no-owner recovery.
+    if (lifecycle.current?.sessionId) {
+      if (current.current && lifecycle.current.active && lifecycle.current.connected) {
+        await mutate('/subscriptions', { instrument_id: instrumentId });
+      } else {
+        setError('The existing session is awaiting stream evidence. Wait for its stream before changing the exact market; no replacement session was created.');
+      }
+      return;
+    }
+    // A deliberate exact choice can recover a no-session/refused startup.
+    // Unlike automatic reconnection, it never chooses another seed.
+    options.current.instrument_id = instrumentId;
+    retries.current = 0;
+    flushSync(() => {
+      setRequestedInstrumentId(instrumentId);
+      setSelectionPending(true);
+      setPresentation(null);
+      setPreferenceNotice(null);
+      setRevision(value => value + 1);
+    });
+  }, [catalog, mutate, selectionPending]);
+  const compare = useCallback(async (instrumentId: string, enabled: boolean, scope: 'market' | 'context' = 'market') => {
+    const next = await mutate('/comparisons', { instrument_id: instrumentId, enabled, scope });
+    if (!next) return false;
+    const ids = scope === 'market' ? next.selection.comparison_ids : next.selection.context_ids;
+    return ids !== undefined && ids.includes(instrumentId) === enabled;
+  }, [mutate]);
   const replay = useCallback(async (action: ReplayAction, payload: Record<string, unknown> = {}) => { await mutate('/replay', { action, ...payload }); }, [mutate]);
   const resumePaper = useCallback(async (runId: string, signal: AbortSignal): Promise<Frame> => {
     const next = await mutate('/paper/resume', { run_id: runId }, signal);
@@ -340,24 +499,31 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     return next;
   }, [mutate]);
   const source = useCallback((mode: Mode, sourceId: string) => {
-    restoringSelection.current = true;
     sourceResolved.current = true;
     setPreferenceNotice(null);
     // Source changes discard foreign identities. Live startup resolves an exact
     // instrument from that source's own catalog before creating its session.
     options.current = { mode, source_id: sourceId };
     retries.current = 0;
-    setRevision(value => value + 1);
+    flushSync(() => {
+      setSelectionMode(mode);
+      setRequestedInstrumentId(null);
+      setSelectionPending(true);
+      setPresentation(null);
+      setRevision(value => value + 1);
+    });
   }, []);
   const query = useCallback(async <T extends object>(path: string, input: object, signal: AbortSignal, onReceive?: (receivedAtMs: number) => void, owner: string | AbortSignal = path, timeoutMs = 10_000): Promise<T> => {
     const active = current.current;
-    if (!active || !lifecycle.current?.connected || active.status === 'seeking') throw new ApiError('No current presentation is available for this query.', 409);
+    if (!active || !lifecycle.current?.connected || active.status === 'seeking' || actionPending.current?.instrumentId ||
+      options.current.instrument_id && active.selection.instrument_id !== options.current.instrument_id) throw new ApiError('No current presentation is available for this query.', 409);
     queries.current.get(owner)?.abort();
     const controller = new AbortController();
     queries.current.set(owner, controller);
     try {
       const result = await request<T>(path, { session_id: active.session_id, generation: active.generation, ...input }, AbortSignal.any([signal, controller.signal]), undefined, onReceive, { timeoutMs });
-      if (controller.signal.aborted || !lifecycle.current?.connected || current.current?.session_id !== active.session_id || current.current.generation !== active.generation || ('generation' in result && result.generation !== active.generation)) {
+      if (controller.signal.aborted || !lifecycle.current?.connected || current.current?.session_id !== active.session_id || current.current.generation !== active.generation ||
+        options.current.instrument_id && active.selection.instrument_id !== options.current.instrument_id || ('generation' in result && result.generation !== active.generation)) {
         throw new ApiError('Response belongs to obsolete source, selection or replay evidence. Request again.', 409);
       }
       return result;
@@ -375,5 +541,10 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
   const ladder = useCallback((input: LadderInput, signal: AbortSignal) => query<GroupedLadder>('/ladder', input, signal), [query]);
   const proposalRisk = useCallback((input: ProposalRiskInput, signal: AbortSignal) => query<ProposalRisk>('/proposal-risk', input, signal), [query]);
 
-  return { catalog, catalogError, metadataError, preferenceNotice, frame: presentation?.frame ?? null, connection, error, busy, reconnect, select, replay, resumePaper, workflow, source, costs, visualization, acknowledgeVisualization, ladder, proposalRisk };
+  const displayed = !selectionPending && presentation &&
+    (!requestedInstrumentId || presentation.frame.selection.instrument_id === requestedInstrumentId) ? presentation : null;
+  return { catalog, catalogError, metadataError, preferenceNotice, frame: displayed?.frame ?? null,
+    frameReceivedAt: displayed?.receivedAt ?? null,
+    connection, error, busy, selectionPending, selectionMode, requestedInstrumentId, reconnect, select, compare, replay,
+    resumePaper, workflow, source, costs, visualization, acknowledgeVisualization, ladder, proposalRisk };
 }

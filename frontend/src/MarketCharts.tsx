@@ -4,7 +4,7 @@ import type { VisualGrid } from './api';
 import { chartTimeZoneLabel, formatChartDateContext, formatChartTime, projectReceiveTime } from './chart-time';
 import type { ChartTimeZone } from './chart-time';
 import { timestamp } from './format';
-import { CHART_LIMITS, chartRowViewport, columnAt, footprintCenterRow, observedBucketClose, observedPriceUnavailable, plotArea, priceCellIndex, priceRowProjector, profileQuantityScale, rowAt, saturation, shiftedRange, timeAt, zoomedRange } from './market-charts-model';
+import { CHART_LIMITS, chartRowViewport, columnAt, footprintCenterRow, observedBucketClose, observedPriceUnavailable, plotArea, plotTradeInWindow, priceCellIndex, priceRowProjector, profileQuantityScale, rowAt, saturation, shiftedRange, timeAt, tradeRadius, zoomedRange } from './market-charts-model';
 import type { ChartCursor, ChartMode, ChartRange, ChartRowViewport, ProfileQuantityScale } from './market-charts-model';
 export type { ChartCursor } from './market-charts-model';
 import { MarketRenderer } from './market-charts-renderer';
@@ -12,12 +12,16 @@ import type { RenderReport } from './market-charts-renderer';
 import { ResizeHandle } from './integration/NativeWidgets';
 import { ChartInspector } from './ChartInspector';
 import { liquidityInspectionMatches, liquidityPriceBin } from './LiquidityLandscape';
+import { traderReason } from './terminal-incident';
 import './market-charts.css';
 
 export interface MarketChartsProps {
   view: VisualGrid | null;
   loading: boolean;
+  /** Human-facing fatal admission reason; raw causes belong in diagnostics. */
   error: string | null;
+  /** Human-facing refresh failure; the same admitted view remains diagnostic evidence. */
+  staleReason?: string | null;
   mode: ChartMode;
   contrast: number;
   showTrades: boolean;
@@ -55,7 +59,7 @@ const MODE_LABEL: Record<ChartMode, string> = {
 };
 const EMPTY_ROW_VIEWPORT: ChartRowViewport = { first: 0, count: 1 };
 
-type DrawnChart = { view: VisualGrid; mode: ChartMode; rowViewport: ChartRowViewport; timeZone: ChartTimeZone; identity: string; quoteUnit?: string; observedPriceOverlay: boolean; observedPriceAdmissionReason: string | null; profileScale: ProfileQuantityScale | null };
+type DrawnChart = { view: VisualGrid; mode: ChartMode; rowViewport: ChartRowViewport; timeZone: ChartTimeZone; identity: string; quoteUnit?: string; observedPriceOverlay: boolean; observedPriceAdmissionReason: string | null; profileScale: ProfileQuantityScale | null; tradeContrast: number };
 
 /** Keep native disclosure state while unmounting its expensive closed body. */
 function InspectorDisclosure({ active, className, summary, children }: {
@@ -102,7 +106,10 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
   const detailWidth = Math.max(inspectorMinimum, Math.min(inspectorWidth ?? initialInspectorWidth, inspectorMaximum));
   const [metricOpen, setMetricOpen] = useState(false);
   const [sampleOpen, setSampleOpen] = useState(false);
+  const [tradeScale, setTradeScale] = useState<{ identity: string; value: number } | null>(null);
+  const [printSelection, setPrintSelection] = useState<{ view: VisualGrid; id: string } | null>(null);
   const identity = requestedView ? JSON.stringify([props.interactionScope, requestedView.instrument_id, requestedView.generation, requestedView.clock_id, requestedView.time_axis.source_identity, requestedView.time_axis.scope_id]) : '';
+  const tradeContrast = tradeScale?.identity === identity ? tradeScale.value : 1;
   const [heldProfileScale, setHeldProfileScale] = useState<ProfileQuantityScale | null>(null);
   const profileScale = requestedMode === 'profile' && requestedView && !error
     ? profileQuantityScale(heldProfileScale, requestedView, props.interactionScope ?? '') : null;
@@ -231,9 +238,9 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
         performance.clearMarks(`lob:chart-start:${id}`);
         performance.clearMarks(`lob:chart-end:${id}`);
         performance.mark(`lob:chart-start:${id}`);
-        const drawn = instance.render(requestedView, { mode: requestedMode, contrast, profileQuantityCeiling: profileScale?.kind === 'awaiting' ? undefined : profileScale?.ceiling, showTrades, showQuotes, timeZone: requestedTimeZone, rowViewport: requestedRowViewport, quoteUnit: props.quoteUnit, observedPriceOverlay: props.observedPriceOverlay, observedPriceAdmissionReason: props.observedPriceAdmissionReason });
+        const drawn = instance.render(requestedView, { mode: requestedMode, contrast, tradeContrast, profileQuantityCeiling: profileScale?.kind === 'awaiting' ? undefined : profileScale?.ceiling, showTrades, showQuotes, timeZone: requestedTimeZone, rowViewport: requestedRowViewport, quoteUnit: props.quoteUnit, observedPriceOverlay: props.observedPriceOverlay, observedPriceAdmissionReason: props.observedPriceAdmissionReason });
         instance.drawCursor(requestedView, scopedCursor.current.identity === identity && liquidityInspectionMatches(requestedView, scopedCursor.current.expected) && (!scopedCursor.current.expected || requestedMode === 'heatmap') ? scopedCursor.current.value : null, requestedMode, requestedRowViewport);
-        const tuple = { view: requestedView, mode: requestedMode, rowViewport: requestedRowViewport, timeZone: requestedTimeZone, identity, quoteUnit: props.quoteUnit, observedPriceOverlay: props.observedPriceOverlay ?? false, observedPriceAdmissionReason: props.observedPriceAdmissionReason === undefined ? 'Exact session-pinned instrument metadata unavailable' : props.observedPriceAdmissionReason, profileScale };
+        const tuple = { view: requestedView, mode: requestedMode, rowViewport: requestedRowViewport, timeZone: requestedTimeZone, identity, quoteUnit: props.quoteUnit, observedPriceOverlay: props.observedPriceOverlay ?? false, observedPriceAdmissionReason: props.observedPriceAdmissionReason === undefined ? 'Exact session-pinned instrument metadata unavailable' : props.observedPriceAdmissionReason, profileScale, tradeContrast };
         drawnRef.current = tuple;
         setDrawnChart(tuple);
         performance.mark(`lob:chart-end:${id}`);
@@ -246,7 +253,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
             if (cancelled || drawnRef.current !== tuple || document.visibilityState !== 'visible' || !visible.current) return;
             setPaintedViewId(requestedView.view_id);
             latest.current.onPresented?.(requestedView, receivedAtMs, requestedRowViewport, requestedMode);
-            if (receivedAtMs == null || acknowledged.current === requestedView.view_id) return;
+            if (latest.current.staleReason || receivedAtMs == null || acknowledged.current === requestedView.view_id) return;
             const elapsed = performance.now() - receivedAtMs;
             if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > 60_000) return;
             acknowledged.current = requestedView.view_id;
@@ -260,7 +267,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
       }
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); cancelAnimationFrame(paintFrame); cancelAnimationFrame(acknowledgeFrame); };
-  }, [requestedView, requestedMode, contrast, profileScale, showTrades, showQuotes, requestedTimeZone, requestedRowViewport, props.quoteUnit, props.observedPriceOverlay, props.observedPriceAdmissionReason, size, visibilityRevision, themeRevision, receivedAtMs, id, identity, error, clearPresentation]);
+  }, [requestedView, requestedMode, contrast, tradeContrast, profileScale, showTrades, showQuotes, requestedTimeZone, requestedRowViewport, props.quoteUnit, props.observedPriceOverlay, props.observedPriceAdmissionReason, size, visibilityRevision, themeRevision, receivedAtMs, id, identity, error, clearPresentation]);
 
   useEffect(() => {
     if (document.visibilityState !== 'visible' || !visible.current || !presented) return;
@@ -414,7 +421,10 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
   const metric = mode === 'cvd' || mode === 'ofi' ? column?.[mode] : null;
   const exactActive = !!props.inspectorOpen && exactOpen && landscapeMatches;
   const needsSelection = exactActive || crosshair !== null;
-  const selectedTrades = useMemo(() => needsSelection && view && column ? view.trades.slice(-CHART_LIMITS.trades).filter(trade => BigInt(trade.time_ns) >= BigInt(column.time_ns) && BigInt(trade.time_ns) < BigInt(column.end_ns)) : [], [view, column, needsSelection]);
+  const selectedTrades = useMemo(() => needsSelection && view && column ? view.trades.slice(-CHART_LIMITS.trades).filter(trade => plotTradeInWindow(view, trade) && BigInt(trade.time_ns) >= BigInt(column.time_ns) && BigInt(trade.time_ns) < BigInt(column.end_ns)) : [], [view, column, needsSelection]);
+  const inspectedPrint = printSelection?.view === view && landscapeMatches
+    ? view?.trades.find(trade => trade.id === printSelection?.id) : undefined;
+  const firstRestingSample = mode === 'heatmap' ? visibleColumns.find(item => item.eligible && item.asof) : undefined;
   const footprintIndex = useMemo(() => new Map(mode === 'footprint' ? view?.footprints.slice(-CHART_LIMITS.footprints).map(item => [`${item.time_ns}:${item.price}`, item]) : []), [view, mode]);
   const profileIndex = useMemo(() => new Map(mode === 'profile' ? view?.profile.slice(0, CHART_LIMITS.rows).map(item => [item.price, item]) : []), [view, mode]);
   const priceOptions = useMemo(() => exactActive ? view?.prices.slice(rowViewport.first, rowViewport.first + rowViewport.count).map(value => <option key={value} value={value}>{value}</option>) : null, [exactActive, view, rowViewport.first, rowViewport.count]);
@@ -463,9 +473,11 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     data-row-first={rowViewport.first} data-row-count={rowViewport.count}
     data-draw-ms={report?.duration.toFixed(3)} data-receive-to-paint-ms={paintMs?.toFixed(3)} data-tile-count={report?.tiles}
     data-tile-allocations={report?.allocated} data-dirty-columns={report?.dirty} data-overlay-points={report?.trades}
+    data-presented-instrument={view?.instrument_id} data-presented-generation={view?.generation}
+    data-presented-source-identity={view?.time_axis.source_identity}
     data-footprint-protected-labels={report?.footprintProtectedLabels ?? 0}
     data-pixel-width={report?.pixelWidth} data-pixel-height={report?.pixelHeight}>
-    {error || renderError ? <p className="m4-chart-error" role="alert">{error ?? renderError}{error && renderError ? ` · ${renderError}` : ''}</p> : null}
+    {error || props.staleReason || renderError ? <p className="m4-chart-error" role="alert">{error ?? props.staleReason}{(error || props.staleReason) && renderError ? ' ' : ''}{renderError ? traderReason('chart_draw_failed') : null}</p> : null}
     {requestedMode === 'profile' && profileScale ? <div className="m4-chart-navigation" aria-label="Profile quantity scale">
       <button aria-label="Fit quantity" disabled={!view || mode !== 'profile'} title="Refit only the displayed profile quantity ceiling to its largest returned buy, sell or unknown lane. Hold until explicitly changed; price aggregation, resting contrast and freeze are unchanged." onClick={() => view && setHeldProfileScale(profileQuantityScale(null, view, props.interactionScope ?? '', 'fit'))}>Fit quantity</button>
       <label>Profile quantity ceiling <input aria-label="Profile quantity ceiling" type="number" min="0" step="any" style={{ width: '9ch' }} value={profileScale.kind === 'awaiting' ? '' : profileScale.ceiling} onChange={event => {
@@ -473,6 +485,13 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
         if (requestedView && Number.isFinite(value) && value > 0) setHeldProfileScale(profileQuantityScale(profileScale, requestedView, props.interactionScope ?? '', value));
       }} /></label>
       <span data-testid="profile-quantity-scale" title="Display magnitude only, not price aggregation. Initial Fit quantity waits for positive returned quantities, then holds their maximum once per source / instrument / generation / clock scope and unit. Manual sets the exact operator ceiling, even before data arrives; Fit quantity explicitly replaces it. Native values, queries, saved contrast, paired panes and freezes are unchanged.">{profileScale.kind === 'awaiting' ? 'Awaiting eligible quantities' : `${profileScale.kind === 'fit' ? 'Fit quantity' : 'Manual'} · held · cap ${profileScale.ceiling} ${requestedView?.quantity_unit} · ≥ cap saturates`}</span>
+    </div> : null}
+    {requestedMode === 'heatmap' ? <div className="m4-chart-observation-strip" role="region" tabIndex={0} aria-label="Native resting and execution horizons">
+      <span title="Resting observations are samples only; no persistence between samples.">Resting samples only · {firstRestingSample && view ? `since ${formatChartTime(view, firstRestingSample.time_ns, timeZone, true)}` : 'unavailable in this window'}</span>
+      {showTrades && <label title="Print size is independent of resting-depth contrast.">Print cap <input aria-label="Print-size scale ceiling" type="number" min="0.000000000001" max="1000000000000" step="any" value={tradeContrast} onChange={event => {
+        const value = event.currentTarget.valueAsNumber;
+        if (Number.isFinite(value) && value > 0) setTradeScale({ identity, value: saturation(value) });
+      }} /> {view?.quantity_unit ?? 'base'} · independent scale</label>}
     </div> : null}
     <div className="m4-chart-body">
     <div className="m4-chart-plot" ref={host} tabIndex={0} role="group" aria-label={`${MODE_LABEL[mode]} interactive plot`} aria-describedby={`${id}-help`}>
@@ -501,6 +520,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
       </>}
       <span className="m4-missing-key">Hatch: missing / ineligible</span>
       {mode === 'profile' && presented?.profileScale?.kind === 'awaiting' ? <span>Awaiting eligible quantities</span> : mode === 'heatmap' || mode === 'profile' || mode === 'footprint' ? <span title="Fixed saturation cap; weak heatmap liquidity is subdued quadratically. Incoming data never rescales historical colors.">0 → {mode === 'profile' ? presented?.profileScale?.ceiling : saturation(contrast)} {view?.quantity_unit ?? 'unit unavailable'} (saturated)</span> : null}
+      {showTrades && mode !== 'profile' && mode !== 'cvd' && mode !== 'ofi' ? <span>Print size: base 0 → {saturation(presented?.tradeContrast ?? tradeContrast)} · radius {tradeRadius('0', presented?.tradeContrast ?? tradeContrast)} → {tradeRadius(String(saturation(presented?.tradeContrast ?? tradeContrast)), presented?.tradeContrast ?? tradeContrast)} px, square-root size, capped. Unknown size is hollow; unknown side is a diamond; subscription history is dashed and excluded from observed flow. Overlapping dots are not one execution.</span> : null}
       {showQuotes && (mode === 'heatmap' || mode === 'candles' || mode === 'footprint') ? <span>Dashed bid / ask colors: sampled best quotes{mode === 'heatmap' ? ' · B / A: latest eligible sample · T: last observed print in window (not a live-price claim)' : ''}</span> : null}
     </div>
     <div className="m4-chart-navigation" aria-label="Chart viewport controls">
@@ -514,7 +534,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
       {loading ? <span role="status">Updating…</span> : null}
     </div>
     </>}</InspectorDisclosure>
-      <InspectorDisclosure active={!!props.inspectorOpen} className="m4-quality-reasons" summary={<span className="m4-chart-warning">{reasons.length} quality {reasons.length === 1 ? 'reason' : 'reasons'}</span>}>{() => <ul>{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>}</InspectorDisclosure>
+      <InspectorDisclosure active={!!props.inspectorOpen} className="m4-quality-reasons" summary={<span className="m4-chart-warning">{reasons.length} quality {reasons.length === 1 ? 'reason' : 'reasons'}</span>}>{() => <ul>{reasons.map(reason => <li key={reason}>{traderReason(reason)}</li>)}</ul>}</InspectorDisclosure>
       {displayCapped ? <InspectorDisclosure active={!!props.inspectorOpen} className="m4-quality-reasons" summary={<span className="m4-chart-warning">Display capped</span>}>{() => <p>Newest {CHART_LIMITS.columns} columns / {CHART_LIMITS.trades} trades / {CHART_LIMITS.footprints} footprint cells. Native collection unchanged.</p>}</InspectorDisclosure> : null}
     <details className="m4-chart-readout" open={exactOpen} onToggle={event => setExactOpen(event.currentTarget.open)}><summary>Exact data / quality · {column?.time_ns ?? 'no sampled time'} ns · price {price ?? 'unavailable'}</summary>
       {view && exactActive ? <>
@@ -523,6 +543,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
       <dl style={detailWidth < 300 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}><dt>Drawn view / mode</dt><dd>{view.view_id} / {mode}</dd><dt>Native source / generation</dt><dd>{view.time_axis.source_identity} / {view.generation}</dd><dt>Clock scope</dt><dd>{view.time_axis.scope_id ?? 'Unavailable'}</dd><dt>Historical sample reference</dt><dd>{column?.asof ? `${column.asof.session_id} / ordinal ${column.asof.ingest_ordinal} / event ${column.asof.event_index}` : 'Unavailable'} · never the current session delivery</dd></dl>
       <dl style={detailWidth < 300 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}><dt>Clock / instrument</dt><dd>{view.clock_id} / {view.instrument_id}</dd><dt>Window (source monotonic ns)</dt><dd>{view.start_ns} → {view.end_ns}</dd><dt>Retention starts</dt><dd>{view.retained_start_ns ?? 'Unavailable'}</dd><dt>Grid / exact price step</dt><dd>{view.grid_id} / {view.price_step}</dd>{priceBin ? <><dt>Native price bin</dt><dd>{priceBin} · inclusive lower edge / exclusive upper edge; cursor selects {price}</dd></> : null}<dt>Selected sample boundary</dt><dd>{column ? `${column.time_ns} ns · segment ${column.segment_id}` : 'No sample at cursor'}</dd><dt>Sampling bucket extent</dt><dd>{column ? `[${column.time_ns}, ${column.end_ns}) ns · metadata only, not resting-depth persistence` : 'Unavailable'}</dd><dt>Best bid / ask</dt><dd>{column?.best_bid ?? 'Unknown'} / {column?.best_ask ?? 'Unknown'}</dd></dl>
       <dl style={detailWidth < 300 ? { gridTemplateColumns: 'minmax(0, 1fr)' } : undefined}>
+        <dt>Current chart receive frontier</dt><dd>{formatChartTime(view, view.now_ns, timeZone, true)} · {view.now_ns} source monotonic ns · not the inspected sample or current book</dd>
         <dt>Projected receive clock</dt><dd>{formatChartTime(view, crosshair?.time_ns ?? column?.time_ns ?? view.start_ns, timeZone, true)}</dd>
         <dt>Cursor / sample source monotonic ns</dt><dd>{crosshair?.time_ns ?? column?.time_ns ?? 'Unavailable'}</dd>
         <dt>Projected receive wall ns</dt><dd>{projectReceiveTime(view, crosshair?.time_ns ?? column?.time_ns ?? view.start_ns) ?? 'Unavailable'}</dd>
@@ -537,12 +558,13 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
         const amounts = mode === 'profile' ? profileIndex.get(value) : footprintIndex.get(`${column?.time_ns}:${value}`);
         return <tr key={value}><th scope="row">{value}</th>{mode === 'heatmap' ? <><td>{column?.eligible ? column.cells[rowStart + index]?.[0] ?? 'Unknown' : 'Ineligible'}</td><td>{column?.eligible ? column.cells[rowStart + index]?.[1] ?? 'Unknown' : 'Ineligible'}</td></> : <><td>{amounts?.sell_base ?? 'No observation'}</td><td>{amounts?.buy_base ?? 'No observation'}</td><td>{amounts?.unknown_base ?? 'No observation'}</td></>}</tr>;
       })}</tbody></table></div>}
-      <div role="region" aria-label="Executed prints, scroll horizontally for full values" tabIndex={0} style={{ overflowX: 'auto', maxWidth: '100%' }}><table style={{ minWidth: 600 }}><caption>Executed prints at selected time bucket · newest {Math.min(20, selectedTrades.length)} of {selectedTrades.length} displayed candidates · hollow/dashed = subscription history or unknown size</caption><thead><tr><th>Projected receive clock</th><th>Source monotonic ns</th><th>Original receive (UTC / ns)</th><th>Original receive monotonic ns</th><th>Original exchange event (UTC / ns)</th><th>Price</th><th>Base quantity</th><th>Taker side</th><th>Provenance</th></tr></thead><tbody>{selectedTrades.slice(-20).map(trade => <tr key={trade.id}><td>{formatChartTime(view, trade.time_ns, timeZone, true)}</td><td>{trade.time_ns}</td><td>{timestamp(trade.asof.receive_wall_ns)} · {trade.asof.receive_wall_ns} ns</td><td>{trade.asof.receive_mono_ns}</td><td>{timestamp(trade.asof.exchange_event_wall_ns)} · {trade.asof.exchange_event_wall_ns ?? 'Unavailable'} ns</td><td>{trade.price}</td><td>{trade.base_quantity ?? 'Unknown'}</td><td>{trade.taker_side}</td><td>{trade.segment_id} · {trade.is_subscription_history ? 'Subscription history (excluded from observed flow)' : 'Observed execution'} · ordinal {trade.asof.ingest_ordinal}</td></tr>)}</tbody></table></div>
+      {inspectedPrint && <dl aria-label="Selected retained execution"><dt>Exact price / base size / taker side</dt><dd>{inspectedPrint.price} / {inspectedPrint.base_quantity ?? 'Unknown'} / {inspectedPrint.taker_side === 'buy' || inspectedPrint.taker_side === 'sell' ? inspectedPrint.taker_side : 'Unknown'}</dd><dt>Receive / exchange ns</dt><dd>{inspectedPrint.asof.receive_wall_ns} / {inspectedPrint.asof.exchange_event_wall_ns ?? 'Unknown'}</dd><dt>Clock / source ordinal / segment</dt><dd>{inspectedPrint.asof.clock_id} / {inspectedPrint.asof.ingest_ordinal} / {inspectedPrint.segment_id}</dd><dt>Execution provenance</dt><dd>{inspectedPrint.is_subscription_history ? 'Subscription history; excluded from observed flow' : 'Observed execution'} · {inspectedPrint.id}</dd></dl>}
+      <div role="region" aria-label="Executed prints, scroll horizontally for full values" tabIndex={0} style={{ overflowX: 'auto', maxWidth: '100%' }}><table style={{ minWidth: 600 }}><caption>Executed prints at selected time bucket · newest {Math.min(20, selectedTrades.length)} of {selectedTrades.length} displayed candidates · select a time for one retained print; no replay seek · hollow/dashed = subscription history or unknown size</caption><thead><tr><th>Projected receive clock</th><th>Source monotonic ns</th><th>Original receive (UTC / ns)</th><th>Original receive monotonic ns</th><th>Original exchange event (UTC / ns)</th><th>Price</th><th>Base quantity</th><th>Taker side</th><th>Provenance</th></tr></thead><tbody>{selectedTrades.slice(-20).map(trade => <tr key={trade.id}><td><button type="button" aria-label={`Inspect retained execution ${trade.id}`} onClick={() => { setPrintSelection({ view, id: trade.id }); selectCursor({ time_ns: trade.time_ns, price: trade.price }); }}>{formatChartTime(view, trade.time_ns, timeZone, true)}</button></td><td>{trade.time_ns}</td><td>{timestamp(trade.asof.receive_wall_ns)} · {trade.asof.receive_wall_ns} ns</td><td>{trade.asof.receive_mono_ns}</td><td>{timestamp(trade.asof.exchange_event_wall_ns)} · {trade.asof.exchange_event_wall_ns ?? 'Unavailable'} ns</td><td>{trade.price}</td><td>{trade.base_quantity ?? 'Unknown'}</td><td>{trade.taker_side}</td><td>{trade.segment_id} · {trade.is_subscription_history ? 'Subscription history (excluded from observed flow)' : 'Observed execution'} · ordinal {trade.asof.ingest_ordinal}</td></tr>)}</tbody></table></div>
       {column?.asof ? <details open={sampleOpen} onToggle={event => setSampleOpen(event.currentTarget.open)}><summary>Sample reference</summary>{sampleOpen ? <ExactJson value={column.asof} /> : null}</details> : null}
       </> : null}
     </details>
     <InspectorDisclosure active={!!props.inspectorOpen} className="m4-clock-mapping" summary="Receive-clock mapping & steps">{() => view ? <><p>An asterisk on a clock label marks a receive-clock offset change. Exact native pairs and retained coverage follow.</p><ExactJson value={view.time_axis} /></> : null}</InspectorDisclosure>
-    <InspectorDisclosure active={!!props.inspectorOpen} className="m4-chart-performance" summary="Renderer diagnostics">{() => <>{report ? `Draw CPU ${report.duration.toFixed(2)} ms · dirty ${report.dirty} · tiles ${report.tiles}/${CHART_LIMITS.tiles} · trades ${report.trades} · receive→paint ${paintMs == null ? 'unmeasured' : `${paintMs.toFixed(1)} ms`}` : 'Render timing unavailable'} · paint opportunities, not GPU completion.</>}</InspectorDisclosure>
+    <InspectorDisclosure active={!!props.inspectorOpen} className="m4-chart-performance" summary="Renderer diagnostics">{() => <>{report ? `Draw CPU ${report.duration.toFixed(2)} ms · dirty ${report.dirty} · tiles ${report.tiles}/${CHART_LIMITS.tiles} · trades ${report.trades} · receive→paint ${paintMs == null ? 'unmeasured' : `${paintMs.toFixed(1)} ms`}` : 'Render timing unavailable'} · paint opportunities, not GPU completion.{renderError && <p>Exact renderer diagnostics: {renderError}</p>}</>}</InspectorDisclosure>
       {landscapeMatches ? props.diagnostics : null}
     </ChartInspector>
     </div>

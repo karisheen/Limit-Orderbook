@@ -1327,3 +1327,177 @@ test('native drain cannot lend an obsolete observation to a reused owner scope a
   await drainNativeMarketData(bridge, async () => page([]), new AbortController().signal);
   assert.equal(store.getState().nativeAdmission?.sourceId, 'replay');
 });
+
+test('live display starts at the exact primary and ignores unowned catalog products even in aggregate mode', () => {
+  const { store, bridge } = setup();
+  const alternate: Instrument = { ...primary, instrument_id: 'native:two:BTC-USDT', venue: 'two',
+    quote: { asset_id: 'USDT', ticker: 'USDT', native_token_id: null } };
+  const unowned: Instrument = { ...primary, instrument_id: 'native:two:BTC-USD', venue: 'two' };
+  store.getState().setVenue('all-spot');
+  store.getState().setSelectedVenues([]);
+  const scope = { sessionId: 's', generation: '1', sourceId: 'live', sourceMode: 'live' as const, primary };
+  bridge.reset(scope);
+  assert.equal(store.getState().venue, primary.venue);
+  assert.deepEqual(store.getState().selectedVenues, [primary.venue]);
+  bridge.accept(page([trade(0), trade(1, { instrument_id: alternate.instrument_id, stream_id: 'peer' }),
+    trade(2, { instrument_id: unowned.instrument_id, stream_id: 'unowned' })], {
+    instruments: [primary, alternate, unowned], books: [book(primary), book(alternate, '4'), book(unowned, '20')],
+  }));
+  store.getState().setVenue('all-spot');
+  store.getState().setSelectedVenues([]);
+  bridge.configure();
+  assert.deepEqual(store.getState().displayStatus.instrumentIds, [primary.instrument_id]);
+  assert.equal(store.getState().aggregatedBook?.bids[0]?.size, 2);
+  assert.equal(store.getState().session?.trades, 1);
+  const cursor = bridge.cursor;
+  bridge.reset({ ...scope, comparisonIds: [alternate.instrument_id] });
+  assert.equal(bridge.cursor, cursor);
+  assert.equal(store.getState().session?.trades, 1, 'admission cannot borrow a previously unowned print');
+  bridge.accept(page([trade(3, { instrument_id: alternate.instrument_id, stream_id: 'peer' })], {
+    instruments: [primary, alternate, unowned], books: [book(primary), book(alternate, '4'), book(unowned, '20')],
+  }));
+  assert.deepEqual(store.getState().displayStatus.instrumentIds, [primary.instrument_id, alternate.instrument_id]);
+  assert.equal(store.getState().aggregatedBook?.bids[0]?.size, 6, 'unowned same-venue exact-quote product cannot replace the admitted peer');
+  assert.equal(store.getState().session?.trades, 2);
+  assert.equal(store.getState().orderBook?.native?.instrument_id, primary.instrument_id);
+});
+
+test('removing a live comparison retires its pixels and in-flight page without resetting primary history', async () => {
+  const { store, bridge } = setup();
+  const peer: Instrument = { ...primary, instrument_id: 'native:two:BTC-USD', venue: 'two' };
+  const scope = { sessionId: 's', generation: '1', sourceId: 'live', sourceMode: 'live' as const, primary };
+  bridge.reset({ ...scope, comparisonIds: [peer.instrument_id] });
+  store.getState().setVenue('all-spot');
+  store.getState().setSelectedVenues([]);
+  bridge.configure();
+  bridge.accept(page([trade(0), trade(1, { instrument_id: peer.instrument_id, stream_id: 'peer' })], {
+    instruments: [primary, peer], books: [book(primary), book(peer, '4')],
+  }));
+  const cursor = bridge.cursor;
+  await drainNativeMarketData(bridge, async () => {
+    bridge.reset({ ...scope, comparisonIds: [] });
+    return page([trade(2, { instrument_id: peer.instrument_id, stream_id: 'peer' })], {
+      instruments: [primary, peer], books: [book(primary), book(peer, '40')],
+    });
+  }, new AbortController().signal);
+  assert.equal(bridge.cursor, cursor);
+  assert.deepEqual(store.getState().displayStatus.instrumentIds, [primary.instrument_id]);
+  assert.equal(store.getState().session?.trades, 1);
+  assert.equal(store.getState().aggregatedBook?.bids[0]?.size, 2);
+  assert.ok(store.getState().recentTrades.every(value => value.native?.instrument_id === primary.instrument_id));
+  assert.equal(store.getState().nativeAdmission?.generation, '1');
+  bridge.reset({ ...scope, comparisonIds: [peer.instrument_id] });
+  assert.equal(store.getState().session?.trades, 1);
+  assert.equal(store.getState().aggregatedBook?.bids[0]?.size, 2, 're-admission cannot revive a retired peer book');
+});
+
+test('owner-fenced peer analytical loss is projected only to selected cohorts without a native Gap', () => {
+  const { store, bridge } = setup();
+  const peer = quotedInstrument('two', 'USDT');
+  const scope = { sessionId: 's', generation: '1', sourceId: 'live', sourceMode: 'live' as const, primary };
+  bridge.reset({ ...scope, comparisonIds: [peer.instrument_id] });
+  const instruments = [primary, peer], books = [book(primary), book(peer)];
+  bridge.accept(page([trade(0), trade(1, { instrument_id: peer.instrument_id, stream_id: 'peer' })], { instruments, books }));
+  const primarySession = store.getState().session;
+  const peerLoss = { instrument_id: peer.instrument_id, stream_id: 'peer', reason: 'analytical_overflow', through: trade(1).cursor };
+  bridge.accept(page([trade(2)], { instruments, books, loss_frontiers: [peerLoss] }));
+  assert.equal(store.getState().displayStatus.gap, false, 'primary-only study must not inherit a peer loss');
+  assert.equal(store.getState().session?.trades, 2);
+  assert.equal(store.getState().session?.trades, (primarySession?.trades ?? 0) + 1);
+  store.getState().setVenue('all-spot'); store.getState().setSelectedVenues([]); bridge.configure();
+  assert.deepEqual(store.getState().displayStatus.instrumentIds, [primary.instrument_id, peer.instrument_id]);
+  assert.deepEqual(store.getState().displayStatus.retainedTradeInstrumentIds, [primary.instrument_id]);
+  assert.equal(store.getState().session?.trades, 2, 'lost peer cannot enter complete footprint history');
+  assert.equal(store.getState().displayStatus.gap, true);
+  assert.ok(store.getState().displayStatus.reasons.some(reason => reason.includes('analytical_overflow') && reason.includes(peer.instrument_id)));
+  bridge.reset({ ...scope, comparisonIds: [] });
+  assert.equal(store.getState().displayStatus.gap, false);
+  assert.equal(store.getState().session?.trades, 2);
+  bridge.reset({ ...scope, comparisonIds: [peer.instrument_id] });
+  assert.equal(store.getState().session?.trades, 2, 're-admission cannot resurrect the lost prefix');
+});
+
+test('peer continuity boundaries survive hidden scope and leave healthy primary unchanged on removal', () => {
+  const { store, bridge } = setup();
+  const peer = quotedInstrument('two', 'USD');
+  const scope = { sessionId: 's', generation: '1', sourceId: 'live', sourceMode: 'live' as const, primary };
+  bridge.reset({ ...scope, comparisonIds: [peer.instrument_id] });
+  const instruments = [primary, peer], books = [book(primary), book(peer)];
+  bridge.accept(page([trade(0), trade(1, { instrument_id: peer.instrument_id, stream_id: 'peer' })], { instruments, books }));
+  bridge.accept(page([trade(3)], {
+    instruments, books, boundaries: [boundary(2, { instrument_id: peer.instrument_id, stream_id: 'peer' })],
+  }));
+  assert.equal(store.getState().displayStatus.gap, false);
+  store.getState().setVenue('all-spot'); store.getState().setSelectedVenues([]); bridge.configure();
+  assert.equal(store.getState().displayStatus.gap, true);
+  assert.equal(store.getState().session?.trades, 2);
+  bridge.reset({ ...scope, comparisonIds: [] });
+  assert.equal(store.getState().displayStatus.gap, false);
+  assert.equal(store.getState().session?.trades, 2);
+});
+
+test('same-product trade stream replacement retires old continuity without erasing primary', () => {
+  const { store, bridge } = setup();
+  const peer = quotedInstrument('two', 'USD');
+  const scope = { sessionId: 's', generation: '1', sourceId: 'live', sourceMode: 'live' as const, primary };
+  bridge.reset({ ...scope, comparisonIds: [peer.instrument_id] });
+  store.getState().setVenue('all-spot'); store.getState().setSelectedVenues([]); bridge.configure();
+  const instruments = [primary, peer];
+  const owned = [
+    { instrument_id: primary.instrument_id, stream_id: 'stream' },
+    { instrument_id: peer.instrument_id, stream_id: 'old-peer' },
+  ];
+  bridge.accept(page([trade(0), trade(1, { instrument_id: peer.instrument_id, stream_id: 'old-peer' })], {
+    instruments, owned_trade_streams: owned,
+  }));
+  bridge.accept(page([], { instruments, cursor: trade(2).cursor,
+    boundaries: [boundary(2, { instrument_id: peer.instrument_id, stream_id: 'old-peer' })],
+    owned_trade_streams: owned,
+  }));
+  assert.equal(store.getState().displayStatus.gap, true);
+  bridge.accept(page([], { instruments, cursor: trade(3).cursor, owned_trade_streams: [
+    owned[0]!, { instrument_id: peer.instrument_id, stream_id: 'new-peer' },
+  ] }));
+  assert.equal(store.getState().displayStatus.gap, false);
+  assert.equal(store.getState().session?.trades, 1);
+});
+
+test('two admitted same-venue products retain exact IDs but withhold ambiguous aggregate rather than substitute', () => {
+  const { store, bridge } = setup();
+  const first = quotedInstrument('two', 'USDT'), second = quotedInstrument('two', 'USD');
+  const scope = { sessionId: 's', generation: '1', sourceId: 'live', sourceMode: 'live' as const, primary };
+  bridge.reset({ ...scope, comparisonIds: [first.instrument_id] });
+  store.getState().setVenue('all-spot'); store.getState().setSelectedVenues([]); bridge.configure();
+  bridge.accept(page([trade(0), trade(1, { instrument_id: first.instrument_id, stream_id: 'first' })], {
+    instruments: [primary, first], books: [book(primary), book(first)],
+  }));
+  assert.equal(store.getState().session?.trades, 2);
+  bridge.reset({ ...scope, comparisonIds: [first.instrument_id, second.instrument_id] });
+  bridge.accept(page([trade(2, { instrument_id: second.instrument_id, stream_id: 'second' })], {
+    instruments: [primary, first, second], books: [book(primary), book(first), book(second)],
+  }));
+  assert.deepEqual(store.getState().displayStatus.instrumentIds, [primary.instrument_id, first.instrument_id, second.instrument_id]);
+  assert.equal(store.getState().aggregatedBook, null);
+  assert.equal(store.getState().session, null);
+  assert.ok(store.getState().displayStatus.reasons.some(reason => reason.includes('Aggregate withheld')));
+  bridge.reset({ ...scope, comparisonIds: [first.instrument_id] });
+  assert.equal(store.getState().session?.trades, 2);
+  assert.equal(store.getState().aggregatedBook?.bids[0]?.size, 4);
+});
+
+test('pending-selection null fence clears every departed price and study before refusing late pages', () => {
+  const { store, bridge } = setup();
+  const observed = page([trade(0)], { books: [book(primary)] });
+  bridge.accept(observed);
+  bridge.reset(null);
+  const state = store.getState();
+  assert.equal(state.ticker, null);
+  assert.equal(state.orderBook, null);
+  assert.equal(state.aggregatedBook, null);
+  assert.equal(state.currentCandle, null);
+  assert.equal(state.session, null);
+  assert.deepEqual(state.recentTrades, []);
+  assert.deepEqual(state.displayStatus.instrumentIds, []);
+  assert.equal(state.nativeAdmission, null);
+  assert.equal(bridge.accept(observed), false);
+});

@@ -55,6 +55,9 @@ function RegistryEvidence({ status, selectedInstrument }: { status: Subscription
     ['lifecycle', 'Lifecycle', status.lifecycle],
     ['connection_epoch', 'Current connection epoch', status.connection_epoch],
     ['reason', 'Native reason', status.reason === '' ? '(empty native reason)' : status.reason],
+    ['provider_http_status', 'Last provider HTTP response status', status.provider_http_status ?? 'Unavailable'],
+    ['retry_after_mono_ns', 'Retry deadline (backend monotonic ns)', status.retry_after_mono_ns ?? 'No active deadline'],
+    ['retry_remaining_ns', 'Remaining at sampled frame (ns)', status.retry_remaining_ns ?? 'No active deadline'],
     ['reference_count', 'Registry lease reference count', status.reference_count],
     ['queue_depth', 'Queued raw frames (count)', status.queue_depth],
     ['queue_bytes', 'Queued raw payload (bytes)', status.queue_bytes],
@@ -76,6 +79,7 @@ function RegistryEvidence({ status, selectedInstrument }: { status: Subscription
       </dl>
       <p className="sys-note">{status.key.instrument_id === selectedInstrument ? 'Matches the selected instrument, not proof of a session lease.' : 'Outside the selected primary instrument.'} Shared references may include other documents or capture owners.</p>
       <p className="sys-note">Raw queue excludes in-flight processing. Counts/high waters belong to this supervisor, not this document or a presumed epoch. Processed frames can carry recovery conditions. capture_complete is not proof of a managed recording or complete history.</p>
+      <p className="sys-note">Provider response is a bounded status code only; no response body or arbitrary headers are displayed. Retry deadline uses the backend monotonic clock, not UTC; remaining time is sampled on this frame. Epoch belongs to this supervisor and changes with native rebootstrap.</p>
     </section>
   </div>;
 }

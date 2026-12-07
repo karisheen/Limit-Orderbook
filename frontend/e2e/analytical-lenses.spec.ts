@@ -24,10 +24,10 @@ type GridEvidence = {
   response: Response;
   outcome?: { view: VisualGrid } | { error: string };
 };
-const ledgers = new WeakMap<Page, { created: Promise<Frame>[]; writes: string[]; requests: Request[]; grids: GridEvidence[] }>();
+const ledgers = new WeakMap<Page, { created: Promise<Frame>[]; connectedOwnerCount: number; owner: Frame | null; writes: string[]; requests: Request[]; grids: GridEvidence[] }>();
 
 test.beforeEach(async ({ page }) => {
-  const ledger = { created: [] as Promise<Frame>[], writes: [] as string[], requests: [] as Request[], grids: [] as GridEvidence[] };
+  const ledger = { created: [] as Promise<Frame>[], connectedOwnerCount: 0, owner: null as Frame | null, writes: [] as string[], requests: [] as Request[], grids: [] as GridEvidence[] };
   ledgers.set(page, ledger);
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
@@ -70,14 +70,20 @@ async function openDemo(page: Page) {
   const catalog = await response.json() as Catalog;
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('Analytical lens evidence requires the actual ready offline native demo');
-  const created = next(page, 'sessions');
   await page.goto(`/?source=${encodeURIComponent(source.id)}`);
-  const frame = await body<Frame>(created);
+  await expect(page.locator('.status')).toHaveText('Transport: Connected');
+  // A failed cold socket can retire the first POST owner before connection.
+  // Pin the connected owner once, before any selection or replay scenario.
+  const ledger = ledgers.get(page)!;
+  const frame = await ledger.created.at(-1)!;
+  await expect(page.locator('.statusbar-native-session')).toContainText(`Session: ${frame.session_id} · generation: ${frame.generation}`);
+  ledger.owner = frame;
+  ledger.connectedOwnerCount = ledger.created.length;
   expect(frame.source.id).toBe(source.id);
   expect(frame.source.synthetic).toBe(true);
   expect(frame.status).toBe('paused');
   await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeEnabled();
-  await expect(page.locator('.status')).toContainText(/Connected/i);
+  await expect(page.locator('.status')).toHaveText('Transport: Connected');
   return frame;
 }
 
@@ -101,7 +107,7 @@ async function sameOwner(page: Page, before: Frame, writes: readonly string[]) {
   expect(after.source).toEqual(before.source);
   expect(after.replay?.cursor).toEqual(before.replay?.cursor);
   expect(after.status).toBe('paused');
-  expect(ledgers.get(page)!.created).toHaveLength(1);
+  expect(ledgers.get(page)!.created).toHaveLength(ledgers.get(page)!.connectedOwnerCount);
   expect(ledgers.get(page)!.writes).toEqual(writes);
 }
 async function seek(page: Page, delivery: string) {
@@ -109,6 +115,8 @@ async function seek(page: Page, delivery: string) {
   await page.getByRole('textbox', { name: 'Seek delivery', exact: true }).fill(delivery);
   await page.getByRole('button', { name: 'Seek', exact: true }).click();
   const frame = await body<Frame>(committed);
+  expect(frame.session_id).toBe(ledgers.get(page)!.owner!.session_id);
+  expect(ledgers.get(page)!.created).toHaveLength(ledgers.get(page)!.connectedOwnerCount);
   expect(frame.replay?.cursor.delivery_index).toBe(delivery);
   expect(frame.status).toBe('paused');
   await expect(page.locator('.cursor')).toHaveText(`${delivery} / ${frame.replay!.total_deliveries} · ${frame.replay!.speed}×`);
@@ -126,7 +134,8 @@ async function pinnedDemo(page: Page) {
   }
   // Native side recommendations require confirmed singleton-primary display scope.
   // Fresh selection already resolves Coinbase; do not manufacture a side override.
-  await expect(page.getByRole('button', { name: /^Venue:/ })).toHaveAttribute('aria-label', 'Venue: Coinbase');
+  await expect(page.getByRole('button', { name: /^Venue:/ })).toHaveAttribute('aria-label', 'Venue: BTC/USD · Coinbase · BTC-USD');
+  await expect(page.getByRole('button', { name: 'Venue: BTC/USD · Coinbase · BTC-USD', exact: true }).locator('.picker-label')).toHaveText('Coinbase');
   expect(frame.selection.instrument_id).toBe(coinbase);
   expect(frame.replay?.total_deliveries).toBe('6970');
   return await seek(page, '3485');
@@ -641,7 +650,7 @@ test('native footprint and directly reachable measurement inspect successful pai
   const resumed = await paintedGrid(page, 'heatmap', frame);
   expect(resumed.generation).toBe(frame.generation);
   expect(resumed.instrument_id).toBe(frame.selection.instrument_id);
-  expect(ledgers.get(page)!.created).toHaveLength(1);
+  expect(ledgers.get(page)!.created).toHaveLength(ledgers.get(page)!.connectedOwnerCount);
   expect(ledgers.get(page)!.writes).toEqual([...writes, 'POST /api/v1/replay', 'POST /api/v1/replay']);
 });
 

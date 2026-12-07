@@ -25,6 +25,7 @@ from typing import (
     Hashable,
     Iterable,
     ParamSpec,
+    NotRequired,
     TypeAlias,
     TypeVar,
     TypedDict,
@@ -37,7 +38,7 @@ from .analytics import AnalyticsEngine, AnalyticsSnapshot
 from .book import Book
 from .candles import CandleService, session_candles
 from .context import ContextEngine
-from .capture_service import CaptureService
+from .capture_service import CaptureService, is_synthetic_recording
 from .demo import demo_source
 from .demo_memory import MemoryReplaySource
 from .events import ClientId, EventEnvelope, Gap, StreamId, SubscriptionKey
@@ -48,6 +49,7 @@ from .market_presentation import (
     live_market_snapshot,
     market_data,
 )
+from .market_readiness import MarketReadiness, market_readiness
 from .ownership import join_owned
 from .paper import PaperEngine, PaperError, PaperStore
 from .positioning import PositioningHistory, positioning_series
@@ -55,7 +57,7 @@ from .precision import DERIVED_DECIMAL_POLICY, canonical_decimal, decimal
 from .quality import ClockReading, EligibilityPolicy, evaluate
 from .recording import RecordedBatch, RecordingReader, SessionManifest, StreamSpec
 from .replay import ReplayClock, ReplayPacer, ReplaySession, ReplaySource
-from .subscriptions import SubscriptionLease, SubscriptionRegistry
+from .subscriptions import SubscriptionLease, SubscriptionRegistry, SubscriptionStatus
 from .visuals import VisualHistory, grouped_ladder, proposal_risk
 from .wire import dumps
 
@@ -68,6 +70,8 @@ FRAME_BOOK_LEVELS = 100
 FRAME_PROFILE_LEVELS = 200
 FRAME_DISPLAY_EVIDENCE = 100
 LIVE_QUEUE_BYTES = 128 * 1024 * 1024
+PEER_QUEUE_COUNT = 32
+PEER_QUEUE_BYTES = 16 * 1024 * 1024
 CATALOG_CACHE_BYTES = 64 * 1024 * 1024
 CATALOG_CACHE_SCOPES = 8
 
@@ -171,6 +175,7 @@ class _LiveBookBudget:
 class ClientTelemetry(TypedDict):
     queue_depth: int
     queue_highwater: int
+    queue_highwater_bytes: int
     coalesced: int
     overflows: int
     ack_expired: int
@@ -195,6 +200,7 @@ class SourceStatus(TypedDict):
     duration_ns: str | None
     streams: int
     reasons: list[str]
+    directory_state: NotRequired[str]
 
 
 @lru_cache(maxsize=128)
@@ -406,52 +412,6 @@ def _paper_presentation(snapshot, request):
     return result
 
 
-def _live_cohort(
-    instrument: Instrument, instruments: tuple[Instrument, ...]
-) -> tuple[Instrument, ...]:
-    """Select one native product per venue/market for indicative display only.
-
-    Exact quote identities and the canonical USD/USDT/USDC display family are
-    eligible; this does not assert financial equivalence or perform conversion.
-    The exact primary leads, even when absent from the catalog. Selected-market
-    groups take priority at the bound, never extra quotes from the same group.
-    """
-    quote_rank = {"USDT": 0, "USDC": 1, "USD": 2}
-    primary_quote = instrument.quote.asset_id
-    primary_group = (instrument.venue, instrument.market_type)
-    peers: dict[tuple[str, str], tuple[tuple[bool, int, str], Instrument]] = {}
-    for item in instruments:
-        group = (item.venue, item.market_type)
-        quote = item.quote.asset_id
-        if (
-            group == primary_group
-            or item.instrument_id == instrument.instrument_id
-            or item.base.asset_id != instrument.base.asset_id
-            or not item.streamable
-            or not (
-                quote == primary_quote
-                or (primary_quote in quote_rank and quote in quote_rank)
-            )
-        ):
-            continue
-        rank = (
-            quote != primary_quote,
-            quote_rank.get(quote, len(quote_rank)),
-            item.instrument_id,
-        )
-        if group not in peers or rank < peers[group][0]:
-            peers[group] = (rank, item)
-    groups = sorted(
-        peers,
-        key=lambda group: (
-            group[1] != instrument.market_type,
-            group[0],
-            group[1],
-        ),
-    )
-    return (instrument, *(peers[group][1] for group in groups[:15]))
-
-
 class RuntimeFailure(Exception):
     def __init__(self, status: int, detail: str):
         self.status, self.detail = status, detail
@@ -523,6 +483,24 @@ class ClientSession:
         self.live_keys: frozenset[SubscriptionKey] = frozenset()
         self.live_stream_ids: frozenset[StreamId] = frozenset()
         self.live_stream_keys: dict[StreamId, SubscriptionKey] = {}
+        self.primary_keys: frozenset[SubscriptionKey] = frozenset()
+        self.paper_keys: frozenset[SubscriptionKey] = frozenset()
+        self.peers: dict[tuple[str, str], tuple[ClientId, tuple[StreamSpec, ...]]] = {}
+        self.peer_failures: dict[SubscriptionKey, str] = {}
+        self.peer_settled: set[SubscriptionKey] = set()
+        self.peer_loss_frontiers: dict[SubscriptionKey, tuple[int, ClockReading]] = {}
+        self.peer_departure: tuple[int, frozenset[SubscriptionKey]] | None = None
+        self.live_admitted = 0
+        self.live_processed = 0
+        self.removing_stream_ids: frozenset[StreamId] = frozenset()
+        self.peer_count = 0
+        self.peer_bytes = 0
+        self.peer_book_budget = _LiveBookBudget()
+        self.readiness: list[MarketReadiness] = []
+        self.live_counts: Counter[SubscriptionKey] = Counter()
+        self.last_offered: dict[StreamId, int] = {}
+        self.retired_frontiers: dict[StreamId, int] = {}
+        self.readiness_statuses: dict[SubscriptionKey, SubscriptionStatus] = {}
         self.unsubscribe: Callable[[], None] | None = None
         self.socket_attached = False
         self.closed = False
@@ -545,6 +523,7 @@ class ClientSession:
         self.telemetry: ClientTelemetry = {
             "queue_depth": 0,
             "queue_highwater": 0,
+            "queue_highwater_bytes": 0,
             "coalesced": 0,
             "overflows": 0,
             "ack_expired": 0,
@@ -745,6 +724,13 @@ class ClientSession:
         self.status = "paused"
 
     def _retain_live_observation(self, keys: frozenset[SubscriptionKey]) -> None:
+        # The old consumer is joined and its backlog retired. Settle its loss
+        # fences before advancing Paper, then retire the generation's filters
+        # before the new primary's queued bootstrap can start consuming.
+        self._settle_peer_boundaries()
+        self.peer_failures.clear()
+        self.peer_settled.clear()
+        self.peer_loss_frontiers.clear()
         departed = frozenset(spec.key for spec in self.streams if spec.key not in keys)
         if departed and self.paper is not None:
             self.paper.observation_gap(
@@ -776,6 +762,13 @@ class ClientSession:
     ) -> None:
         self.streams = streams
         self.choose(instrument_id)
+        self.primary_keys = frozenset(
+            spec.key
+            for spec in streams
+            if str(spec.instrument.instrument_id) == instrument_id
+            and spec.key.channel in ("book", "trades")
+        )
+        self.paper_keys = self.primary_keys
         self.engine = AnalyticsEngine(streams)
         self.trade_history = AdmittedTradeHistory(streams, self.engine)
         self.positioning = PositioningHistory(streams, self.trade_history)
@@ -836,7 +829,126 @@ class ClientSession:
             self.replay.seek_delivery(cursor)
         self.pending_views.clear()
 
+    def _replace_live_streams(
+        self, streams: tuple[StreamSpec, ...], baseline: tuple[Book, ...] = ()
+    ) -> None:
+        """Change optional scope without resetting the primary observation period."""
+        assert self.engine is not None and self.context is not None
+        assert self.alerts is not None
+        self._settle_peer_boundaries()
+        self.streams = streams
+        departed = self.paper_keys - {spec.key for spec in streams}
+        if departed and self.paper is not None:
+            self.paper.retire_observations(
+                frozenset(departed),
+                reason="observation_departure",
+                at=self.live_clock.reading,
+            )
+            self.paper_keys -= departed
+        self.engine.replace_streams(streams, baseline_books=baseline)
+        self.trade_history.replace_streams(streams)
+        self.positioning.replace_streams(streams)
+        self.context.replace_streams(streams)
+        self.alerts.replace_streams(streams, self.engine)
+        keys = {spec.key for spec in streams if spec.key not in self.peer_failures}
+        self.live_books = tuple(book for book in self.live_books if book.key in keys)
+        if baseline:
+            self._initialize_peer_books(baseline)
+
+    def _settle_peer_boundaries(self) -> None:
+        failed = {
+            key
+            for key in set(self.peer_failures) - self.peer_settled
+            if self.peer_loss_frontiers[key][0] <= self.live_processed
+        }
+        if failed:
+            for key in failed:
+                reason = self.peer_failures[key]
+                for observer in (
+                    self.engine,
+                    self.trade_history,
+                    self.positioning,
+                    self.context,
+                ):
+                    if observer is not None:
+                        observer.invalidate_streams((key,), reason)
+            self.live_books = tuple(
+                book for book in self.live_books if book.key not in failed
+            )
+            if self.paper is not None:
+                for key in failed:
+                    self.paper.retire_observations(
+                        frozenset((key,)),
+                        reason="analytical_peer_loss",
+                        at=self.peer_loss_frontiers[key][1],
+                    )
+                self.paper_keys -= failed
+            self.peer_settled.update(failed)
+        departure = self.peer_departure
+        if departure is not None and departure[0] <= self.live_processed:
+            if self.paper is not None:
+                self.paper.retire_observations(
+                    departure[1],
+                    reason="observation_departure",
+                    at=self.live_clock.reading,
+                )
+            self.paper_keys -= departure[1]
+            self.peer_departure = None
+
+    def _prepare_paper_command(self) -> None:
+        if self.mode != "live":
+            return
+        self._settle_peer_boundaries()
+        if (
+            set(self.peer_failures) - self.peer_settled
+            or self.peer_departure is not None
+            or (self.live_loss is not None and self.live_processed < self.live_admitted)
+        ):
+            raise RuntimeFailure(409, "paper observation prefix is pending")
+        if self.live_loss is not None:
+            self._freeze_live_loss(self.live_loss)
+
+    def _readiness(
+        self, books: tuple[Book, ...], now: ClockReading | None
+    ) -> list[MarketReadiness]:
+        rows = market_readiness(
+            self.instrument_id,
+            self.streams,
+            books,
+            self.engine,
+            now,
+            status_by_key=self.readiness_statuses if self.mode == "live" else None,
+        )
+        for row in rows:
+            for channel, channel_row in (
+                ("book", row["book"]),
+                ("trades", row["trades"]),
+            ):
+                failures = [
+                    reason
+                    for key, reason in self.peer_failures.items()
+                    if str(key.instrument_id) == row["instrument_id"]
+                    and key.channel == channel
+                ]
+                if failures:
+                    channel_row["state"] = "incomplete"
+                    channel_row["eligible"] = False
+                    channel_row["reasons"] = sorted(
+                        set(channel_row["reasons"] + failures)
+                    )
+        return rows
+
+    def _initialize_peer_books(self, books: tuple[Book, ...]) -> None:
+        # A joined owned book is a current baseline, not reconstructed history.
+        current = {book.key: book for book in self.live_books}
+        current.update(
+            (book.key, book) for book in books if book.key not in self.peer_failures
+        )
+        self.live_books = tuple(current.values())
+
     def _view(self):
+        if self.mode == "live":
+            self._settle_peer_boundaries()
         books = self.replay.books() if self.replay is not None else self.live_books
         now = (
             self.replay.clock.reading
@@ -845,6 +957,7 @@ class ClientSession:
         )
         if self.mode == "live" and now is not None:
             now = ClockReading(now.clock_id, time.monotonic_ns(), time.time_ns())
+        self.readiness = self._readiness(books, now)
         selected = next((book for book in books if book.key == self.key), None)
         analytics = (
             self.engine.snapshot(self.instrument_id, now, key=self.key)
@@ -870,11 +983,12 @@ class ClientSession:
                 "status": self.status,
                 "total_deliveries": str(total),
             }
+        health: SessionHealth = {"ready": ready, "reasons": reasons}
         return (
             _book_presentation(selected),
             _analytics_presentation(analytics),
             replay,
-            {"ready": ready, "reasons": reasons},
+            health,
         )
 
     async def frame(self):
@@ -887,6 +1001,8 @@ class ClientSession:
             self.completed_view = None
         self.last_access = time.monotonic()
         presentation_status = None
+        health: SessionHealth
+        readiness = None
         # Loading/seeking frames must not leak a partially recomputed observer.
         if self.status in ("loading", "seeking", "unavailable", "error"):
             book, analytics, replay, health = (
@@ -949,7 +1065,15 @@ class ClientSession:
                             self.source_id,
                             self.source_identity,
                         )
+                        if self.mode == "live" and self.runtime.registry is not None:
+                            self.readiness_statuses = {
+                                status.key: status
+                                for status in self.runtime.registry.snapshot()
+                                if self.live_stream_keys.get(status.stream_id)
+                                == status.key
+                            }
                         book, analytics, replay, health = await self.work(self._view)
+                        readiness = self.readiness
                         if self.closed:
                             raise RuntimeFailure(404, "session closed")
                         if (
@@ -966,6 +1090,7 @@ class ClientSession:
                             and self.replay.failed
                         ):
                             self.completed_view = None
+                            readiness = None
                             book, analytics, replay, health = (
                                 None,
                                 None,
@@ -1012,6 +1137,15 @@ class ClientSession:
             ),
             None,
         )
+        if readiness is None:
+            readiness = market_readiness(
+                self.instrument_id, self.streams, (), None, None
+            )
+            for row in readiness:
+                for channel_row in (row["book"], row["trades"]):
+                    channel_row["state"] = "unavailable"
+                    channel_row["eligible"] = False
+                    channel_row["reasons"] = list(health["reasons"])
         return {
             "version": "1",
             "type": "frame",
@@ -1023,16 +1157,23 @@ class ClientSession:
                 "instrument_id": self.instrument_id,
                 "metadata_status": selected.metadata_status if selected else None,
                 "metadata_version": selected.metadata_version if selected else None,
+                "comparison_ids": sorted(
+                    identity for scope, identity in self.peers if scope == "market"
+                ),
+                "context_ids": sorted(
+                    identity for scope, identity in self.peers if scope == "context"
+                ),
             },
             "source": self.runtime.source(self.source_id),
             "book": book,
             "analytics": analytics,
             "replay": replay,
             "health": health,
+            "market_readiness": readiness,
             "telemetry": {
                 **self.telemetry,
                 "published_mono_ns": str(stamp),
-                "ingestion": dto(self.runtime.registry.snapshot())
+                "ingestion": dto(tuple(self.readiness_statuses.values()))
                 if self.mode == "live" and self.runtime.registry is not None
                 else [],
             },
@@ -1177,7 +1318,11 @@ class ClientSession:
         if self.closed or self.status in ("unavailable", "error") or not events:
             return
         selected = tuple(
-            event for event in events if event.stream_id in self.live_stream_ids
+            event
+            for event in events
+            if event.stream_id in self.live_stream_ids
+            and event.key not in self.peer_failures
+            and event.stream_id not in self.removing_stream_ids
         )
         if not selected:
             return
@@ -1193,6 +1338,29 @@ class ClientSession:
         # consumer can observe them. Shared native depth is retained, not copied
         # or discounted according to a guessed delta size.
         event_bytes = len(repr(selected))
+        self.last_offered[selected[0].stream_id] = selected[0].ingest_ordinal
+        peer = selected[0].key not in self.primary_keys
+        peer_book_bytes = self.peer_book_budget.retain(changed_books) if peer else 0
+        if peer and (
+            self.peer_count >= PEER_QUEUE_COUNT
+            or self.peer_bytes + event_bytes + peer_book_bytes > PEER_QUEUE_BYTES
+            or self.live_queue.qsize() + self.live_inflight >= PEER_QUEUE_COUNT
+            or self.live_bytes + event_bytes + peer_book_bytes > PEER_QUEUE_BYTES
+        ):
+            self.peer_bytes += peer_book_bytes - self.peer_book_budget.release(
+                changed_books, compact=True
+            )
+            self.peer_loss_frontiers[selected[0].key] = (
+                self.live_admitted,
+                ClockReading(
+                    selected[0].clock_id,
+                    selected[0].receive_mono_ns,
+                    selected[0].receive_wall_ns,
+                ),
+            )
+            self.peer_failures[selected[0].key] = "analytical_queue_overflow"
+            self.telemetry["overflows"] += 1
+            return
         book_bytes = self.live_book_budget.retain(changed_books)
         size = event_bytes + book_bytes
         if (
@@ -1201,6 +1369,21 @@ class ClientSession:
         ):
             removed = self.live_book_budget.release(changed_books, compact=True)
             self.live_bytes += book_bytes - removed
+            if peer:
+                self.peer_bytes += peer_book_bytes - self.peer_book_budget.release(
+                    changed_books, compact=True
+                )
+                self.peer_loss_frontiers[selected[0].key] = (
+                    self.live_admitted,
+                    ClockReading(
+                        selected[0].clock_id,
+                        selected[0].receive_mono_ns,
+                        selected[0].receive_wall_ns,
+                    ),
+                )
+                self.peer_failures[selected[0].key] = "analytical_queue_overflow"
+                self.telemetry["overflows"] += 1
+                return
             self.telemetry["overflows"] += 1
             self.status, self.error = (
                 "unavailable",
@@ -1221,6 +1404,14 @@ class ClientSession:
                 )
             return
         self.live_bytes += size
+        self.live_admitted += 1
+        self.live_counts[selected[0].key] += 1
+        if peer:
+            self.peer_count += 1
+            self.peer_bytes += event_bytes + peer_book_bytes
+        self.telemetry["queue_highwater_bytes"] = max(
+            self.telemetry["queue_highwater_bytes"], self.live_bytes
+        )
         self.live_queue.put_nowait(
             (selected, changed_books, time.monotonic_ns(), event_bytes)
         )
@@ -1250,12 +1441,37 @@ class ClientSession:
                     current.pop(key, None)
             current.update((book.key, book) for book in books)
             self.live_books = tuple(current.values())
-        for observer in self._observers():
+        observers: tuple[
+            VisualHistory
+            | AdmittedTradeHistory
+            | PositioningHistory
+            | ContextEngine
+            | AlertEngine
+            | PaperEngine,
+            ...,
+        ] = self._observers()
+        if events[0].key not in self.primary_keys:
+            # Paper consumes the complete native transaction even if an optional
+            # analytical observer fails afterwards; loss fences its next input.
+            observers = (observers[-1], *observers[:-1])
+        for observer in observers:
             if isinstance(observer, PaperEngine):
                 if observer.frozen_reason is not None:
                     continue
                 try:
-                    observer.on_batch(batch, self.live_books, self.live_clock)
+                    observer.on_batch(
+                        batch
+                        if events[0].key in self.paper_keys
+                        else RecordedBatch(batch.delivery_index, ()),
+                        self.live_books
+                        if self.paper_keys == self.live_keys
+                        else tuple(
+                            book
+                            for book in self.live_books
+                            if book.key in self.paper_keys
+                        ),
+                        self.live_clock,
+                    )
                 except PaperError as error:
                     if str(error) != "funding_catchup_limit":
                         raise
@@ -1298,6 +1514,14 @@ class ClientSession:
         return batch
 
     def _release_live_batch(self, batch: list[LiveDelivery]) -> None:
+        for events, books, _queued, event_bytes in batch:
+            self.live_counts[events[0].key] -= 1
+            if not self.live_counts[events[0].key]:
+                del self.live_counts[events[0].key]
+                self.retired_frontiers.pop(events[0].stream_id, None)
+            if events[0].key not in self.primary_keys:
+                self.peer_count -= 1
+                self.peer_bytes -= event_bytes + self.peer_book_budget.release(books)
         if self.live_queue.empty():
             # This joined batch owns every outstanding reservation. Discard the
             # identity tables together instead of walking full native depth for
@@ -1322,23 +1546,59 @@ class ClientSession:
         self.live_queue = asyncio.Queue(maxsize=256)
         self.live_book_budget = _LiveBookBudget()
         self.live_bytes = 0
+        self.peer_count = 0
+        self.peer_bytes = 0
+        self.peer_book_budget = _LiveBookBudget()
+        self.live_counts.clear()
+        self.last_offered.clear()
+        self.retired_frontiers.clear()
+        self.live_processed = self.live_admitted
         self.telemetry["queue_depth"] = 0
 
     def _apply_live_batch(
         self, batch: list[LiveDelivery], bootstrap: bool = False
     ) -> None:
         for events, books, _queued, event_bytes in batch:
-            if bootstrap:
-                original_count = len(events)
-                events = tuple(
-                    event for event in events if event.stream_id in self.live_stream_ids
-                )
-                if len(events) != original_count:
-                    event_bytes = len(repr(events))
-                affected = self.affected_keys(events)
-                books = tuple(book for book in books if book.key in affected)
-            if events:
-                self._apply_live(events, books, event_bytes)
+            self._settle_peer_boundaries()
+            try:
+                if bootstrap or any(
+                    event.stream_id not in self.live_stream_ids
+                    or event.ingest_ordinal
+                    <= self.retired_frontiers.get(event.stream_id, -1)
+                    for event in events
+                ):
+                    original_count = len(events)
+                    events = tuple(
+                        event
+                        for event in events
+                        if event.stream_id in self.live_stream_ids
+                        and event.ingest_ordinal
+                        > self.retired_frontiers.get(event.stream_id, -1)
+                    )
+                    if len(events) != original_count:
+                        event_bytes = len(repr(events))
+                    affected = self.affected_keys(events)
+                    books = tuple(book for book in books if book.key in affected)
+                if events and events[0].key not in self.peer_settled:
+                    try:
+                        self._apply_live(events, books, event_bytes)
+                    except Exception:
+                        if events[0].key in self.primary_keys:
+                            raise
+                        self.peer_failures[events[0].key] = (
+                            "analytical_observer_failure"
+                        )
+                        self.peer_loss_frontiers[events[0].key] = (
+                            self.live_processed,
+                            ClockReading(
+                                events[0].clock_id,
+                                events[0].receive_mono_ns,
+                                events[0].receive_wall_ns,
+                            ),
+                        )
+            finally:
+                self.live_processed += 1
+            self._settle_peer_boundaries()
 
     async def _settle_empty_live_loss(self) -> None:
         async with self.lock:
@@ -1380,6 +1640,12 @@ class ClientSession:
                     await self._finish_live_loss()
         finally:
             self._release_live_batch(batch)
+        if (
+            set(self.peer_failures) - self.peer_settled
+            or self.peer_departure is not None
+        ):
+            async with nullcontext() if bootstrap else self.lock:
+                await self.work(self._settle_peer_boundaries)
 
     async def consume_live(self, *, bootstrap: bool = False) -> None:
         # Keep one drain task for the consumer lifetime. A task per batch adds a
@@ -1507,14 +1773,23 @@ class ClientSession:
             )
         pinned = {}
         for spec in self.streams:
+            if self.mode == "live" and spec.key.channel not in ("book", "trades"):
+                continue
             item = spec.instrument
             if spec.key.channel == "book" or str(item.instrument_id) not in pinned:
                 pinned[str(item.instrument_id)] = item
         allowed = {
             str(item.instrument_id)
-            for item in _live_cohort(instrument, tuple(pinned.values()))
+            for item in pinned.values()
             if item.base.asset_id == instrument.base.asset_id
             and item.market_type == instrument.market_type
+            and (
+                item.quote.asset_id == instrument.quote.asset_id
+                or (
+                    item.quote.asset_id in ("USD", "USDT", "USDC")
+                    and instrument.quote.asset_id in ("USD", "USDT", "USDC")
+                )
+            )
         }
         if not set(requested) <= allowed:
             raise RuntimeFailure(
@@ -1898,6 +2173,11 @@ class ClientSession:
             books=self.replay.books() if self.replay else self.live_books,
             now=self._now(),
             fx_rates=_input_fx(request.fx_rates),
+            context_ids=tuple(
+                str(spec.instrument.instrument_id)
+                for spec in self.streams
+                if self.mode == "live" and spec.key.channel == "context"
+            ),
         )
         return self._consumer_result(snapshot=dto(snapshot))
 
@@ -1964,6 +2244,7 @@ class ClientSession:
 
     def _paper_query(self, request):
         assert self.paper is not None
+        self._prepare_paper_command()
         now = self._now()
         if self.mode == "live" and now is not None and self.paper.frozen_reason is None:
             try:
@@ -1983,6 +2264,7 @@ class ClientSession:
         from .perpetual import PaperFundingEvent, PaperFundingModel, PaperRiskModel
 
         assert self.paper is not None
+        self._prepare_paper_command()
         config = PaperConfig(
             balances=tuple(
                 InventoryBalance(
@@ -2037,15 +2319,30 @@ class ClientSession:
             now=self._command_now(),
             delivery_index=self._delivery_index(),
             books=self.replay.books() if self.replay else self.live_books,
-            streams=self.streams,
+            streams=tuple(
+                spec for spec in self.streams if spec.key not in self.peer_failures
+            )
+            if self.mode == "live"
+            else self.streams,
         )
+        if self.mode == "live":
+            self.paper_keys = frozenset(
+                spec.key for spec in self.streams if spec.key not in self.peer_failures
+            )
         return self._paper_query(request)
 
     def _paper_order(self, request):
         from .paper import PaperOrderRequest
 
         assert self.paper is not None
+        self._prepare_paper_command()
         spec = self._book_spec(request.instrument_id)
+        if self.mode == "live" and (
+            spec.key not in self.paper_keys or spec.key in self.peer_failures
+        ):
+            raise RuntimeFailure(
+                422, "paper book is not in the configured observed scope"
+            )
         self.paper.submit(
             PaperOrderRequest(
                 spec.instrument.instrument_id,
@@ -2064,6 +2361,7 @@ class ClientSession:
 
     def _paper_cancel(self, request):
         assert self.paper is not None
+        self._prepare_paper_command()
         self.paper.cancel(
             request.order_id,
             now=self._command_now(),
@@ -2271,6 +2569,7 @@ class ClientSession:
             await join_owned(self.live_loss_task)
         if self.mode == "live" and self.runtime.registry is not None:
             await self.runtime.registry.release_client(ClientId(self.id))
+            await self.runtime._release_peers(self)
         async with self.lock:
             if not self.live_queue.empty() and self.live_loss is None:
                 self.live_loss = ("analytical_owner_closed", self.live_clock.reading)
@@ -2534,6 +2833,16 @@ class TerminalRuntime:
                 ],
             }
         )
+        if not self.owns_registry:
+            self.sources["live"]["directory_state"] = (
+                "ready"
+                if any(
+                    str(item.instrument_id) == "kraken:spot-v2:spot:BTC/USD"
+                    and item.metadata_status == "verified"
+                    for item in instruments
+                )
+                else "unavailable"
+            )
 
     def _start_live_source(self) -> None:
         self.sources["live"] = {
@@ -2546,6 +2855,7 @@ class TerminalRuntime:
             "duration_ns": None,
             "streams": 0,
             "reasons": [],
+            "directory_state": "loading" if self.owns_registry else "ready",
         }
         try:
             if self.registry is None:
@@ -2556,14 +2866,18 @@ class TerminalRuntime:
                 self.metadata_task = asyncio.create_task(self._enrich_live_metadata())
         except Exception as exc:
             self.sources["live"].update(
-                {"status": "unavailable", "reasons": [str(exc)]}
+                {
+                    "status": "unavailable",
+                    "directory_state": "unavailable",
+                    "reasons": [str(exc)],
+                }
             )
 
     async def _enrich_live_metadata(self) -> None:
         assert self.registry is not None
         error = None
         try:
-            await self.registry.catalog.discover()
+            await self.registry.catalog.discover_reference()
         except Exception as exc:
             error = f"Metadata enrichment failed: {exc}"
         finally:
@@ -2571,12 +2885,27 @@ class TerminalRuntime:
                 # Discovery enriches catalogue versions, never the descriptors
                 # pinned by an existing stream, session or durable recording.
                 self._publish_live_catalog()
+                self.sources["live"]["directory_state"] = (
+                    "ready"
+                    if any(
+                        str(item.instrument_id) == "kraken:spot-v2:spot:BTC/USD"
+                        and item.metadata_status == "verified"
+                        for item in self.source_instruments.get("live", ())
+                    )
+                    else "unavailable"
+                )
                 if error is not None:
                     self.sources["live"]["reasons"].append(error)
 
     async def _load_sources(self) -> None:
         try:
-            self.demo = await self._catalog_work(MemoryReplaySource.demo)
+            # Synthetic preparation owns no catalog cache, database or reader.
+            # Keep it off the control-plane worker, but join its bounded thread
+            # work before cancellation/close can retire this source loader.
+            preparation = asyncio.create_task(
+                asyncio.to_thread(MemoryReplaySource.demo)
+            )
+            self.demo = await join_owned(preparation)
             self.sources[self.demo_id]["status"] = "ready"
         except Exception as exc:
             self.sources[self.demo_id].update(
@@ -2608,10 +2937,7 @@ class TerminalRuntime:
                     {
                         "status": "ready",
                         "streams": len(manifest.streams),
-                        "synthetic": (
-                            dict(manifest.config).get("fixture_version") in ("2", "3")
-                            and "fixture_sha256" in dict(manifest.config)
-                        ),
+                        "synthetic": is_synthetic_recording(manifest),
                     }
                 )
                 instruments = {}
@@ -2709,39 +3035,174 @@ class TerminalRuntime:
         session.last_access = time.monotonic()
         return session
 
+    def _live_keys(self, instrument_id: str, scope: str = "market"):
+        if self.registry is None:
+            raise RuntimeFailure(503, "live registry is unavailable")
+        catalog = self.registry.catalog
+        instrument = catalog.instruments.get(instrument_id)
+        if instrument.data_access in ("blocked", "unsupported"):
+            raise ValueError("data_" + instrument.data_access)
+        if not instrument.streamable:
+            raise ValueError("product_" + instrument.status)
+        adapter = catalog.adapter(instrument.venue)
+        keys = frozenset(
+            catalog.canonical_key(
+                SubscriptionKey.for_instrument(instrument, channel=channel), instrument
+            )
+            for channel in (
+                ("book", "trades") if scope == "market" else ("reference", "context")
+            )
+        )
+        for key in keys:
+            adapter.capabilities(instrument, key)
+        return keys
+
+    async def _release_peers(self, session):
+        async def release():
+            for identity, (client, _streams) in tuple(session.peers.items()):
+                if self.registry is not None:
+                    await self.registry.release_client(client)
+                del session.peers[identity]
+
+        await join_owned(asyncio.create_task(release()))
+
+    async def compare(
+        self, session, generation, instrument_id, enabled, scope="market"
+    ):
+        session.check(generation)
+        if session.mode != "live" or self.registry is None:
+            raise RuntimeFailure(422, "comparisons require a live session")
+        if scope not in ("market", "context"):
+            raise RuntimeFailure(422, "invalid comparison scope")
+        if scope == "market" and instrument_id == session.instrument_id:
+            raise RuntimeFailure(422, "primary is not an optional comparison")
+        identity = (scope, instrument_id)
+        if enabled == (identity in session.peers):
+            return await session.frame()
+        keys = self._live_keys(instrument_id, scope) if enabled else frozenset()
+        if enabled and sum(item[0] == scope for item in session.peers) >= (
+            15 if scope == "market" else 8
+        ):
+            raise RuntimeFailure(429, "comparison capacity reached")
+        if enabled and (
+            session.live_queue.qsize() + session.live_inflight >= PEER_QUEUE_COUNT
+            or session.live_bytes >= PEER_QUEUE_BYTES
+        ):
+            raise RuntimeFailure(429, "comparison analytical headroom unavailable")
+        registry = self.registry
+        if not enabled:
+
+            async def remove():
+                client, departed = session.peers[identity]
+                # Publish the exact admitted cut before filtering or yielding to
+                # the in-flight owner. Later primary traffic must not advance
+                # Paper against a departing peer's cached execution inputs.
+                frontier = session.live_admitted
+                removed = frozenset(spec.key for spec in departed)
+                session.peer_departure = (frontier, removed)
+                session.removing_stream_ids = frozenset(
+                    spec.stream_id for spec in departed
+                )
+                if session.live_task is not None:
+                    session.live_task.cancel()
+                    await join_owned(
+                        asyncio.gather(session.live_task, return_exceptions=True)
+                    )
+                try:
+                    async with session.lock:
+                        session.check(generation)
+                        # Join only the prefix accepted before admission closed;
+                        # later primary deliveries belong after the Paper cut.
+                        while session.live_processed < frontier:
+                            batch = session._take_live_batch(
+                                session.live_queue.get_nowait(),
+                                min(32, frontier - session.live_processed),
+                            )
+                            await session._consume_live_batch(batch, True)
+                        streams = tuple(
+                            spec for spec in session.streams if spec.key not in removed
+                        )
+                        await session.work(session._replace_live_streams, streams)
+                        session.live_keys = frozenset(spec.key for spec in streams)
+                        session.live_stream_ids = frozenset(
+                            spec.stream_id for spec in streams
+                        )
+                        session.live_stream_keys = {
+                            spec.stream_id: spec.key for spec in streams
+                        }
+                        for spec in departed:
+                            session.last_offered.pop(spec.stream_id, None)
+                            session.peer_failures.pop(spec.key, None)
+                            session.peer_settled.discard(spec.key)
+                            session.peer_loss_frontiers.pop(spec.key, None)
+                        del session.peers[identity]
+                finally:
+                    session.removing_stream_ids = frozenset()
+                    if session.status == "live" and not session.closed:
+                        session.live_task = asyncio.create_task(session.consume_live())
+                await registry.release_client(client)
+
+            await join_owned(asyncio.create_task(remove()))
+            return await session.frame()
+        client = ClientId(session.id + "-" + uuid4().hex)
+
+        async def initialize(leases):
+            async with session.lock:
+                session.check(generation)
+                added = tuple(registry.describe(lease) for lease in leases)
+                streams = session.streams + added
+                baseline = tuple(book for book in registry.books() if book.key in keys)
+                # A shared hot worker is not gated by start_after_commit. Sample
+                # its baseline and open the exact bounded admission fence in one
+                # loop turn, before registration yields to the analytical worker.
+                session.live_keys = frozenset(spec.key for spec in streams)
+                session.live_stream_ids = frozenset(spec.stream_id for spec in streams)
+                session.live_stream_keys = {
+                    spec.stream_id: spec.key for spec in streams
+                }
+                await session.work(session._replace_live_streams, streams, baseline)
+                session.peers[identity] = (client, added)
+
+        try:
+            # New workers cannot emit before analytical registration. Joining an
+            # existing worker starts at its confirmed current baseline, never its
+            # other owner's historical tape. No physical wait holds the owner lock.
+            await join_owned(
+                asyncio.create_task(
+                    registry.replace(
+                        client, keys, 1, on_commit=initialize, start_after_commit=True
+                    )
+                )
+            )
+        except BaseException:
+
+            async def cleanup():
+                async with session.lock:
+                    streams = tuple(
+                        spec for spec in session.streams if spec.key not in keys
+                    )
+                    await session.work(session._replace_live_streams, streams)
+                    session.live_keys = frozenset(spec.key for spec in streams)
+                    session.live_stream_ids = frozenset(
+                        spec.stream_id for spec in streams
+                    )
+                    session.live_stream_keys = {
+                        spec.stream_id: spec.key for spec in streams
+                    }
+                    session.peers.pop(identity, None)
+                await registry.release_client(client)
+
+            await join_owned(asyncio.create_task(cleanup()))
+            raise
+        return await session.frame()
+
     async def _select_live(self, session: ClientSession, instrument_id: str) -> None:
         if self.registry is None:
             raise RuntimeFailure(503, "live registry is unavailable")
         registry = self.registry
-        instrument = self.registry.catalog.instruments.get(instrument_id)
-        # Subscribe the selected base cohort, not all products. Same base is not
-        # claimed comparable: the cost engine still excludes quote/market mismatch.
-        cohort = _live_cohort(instrument, self.registry.catalog.instruments.list())
-        references = [
-            item
-            for item in self.registry.catalog.instruments.list()
-            if item.venue == "hyperliquid"
-            and item.market_type == "perpetual"
-            and item.dex_namespace == "default"
-            and item.status == "active"
-            and (
-                item.base.ticker in ("BTC", "ETH", "SOL", "HYPE")
-                or item.base.asset_id == instrument.base.asset_id
-            )
-        ][:8]
-        keys = frozenset(
-            self.registry.catalog.canonical_key(
-                SubscriptionKey.for_instrument(item, channel=channel), item
-            )
-            for item in cohort
-            for channel in ("book", "trades")
-        ) | frozenset(
-            self.registry.catalog.canonical_key(
-                SubscriptionKey.for_instrument(item, channel=channel), item
-            )
-            for item in references
-            for channel in ("reference", "context")
-        )
+        keys = self._live_keys(instrument_id)
+        session.primary_keys = keys
+        session.paper_keys = keys
         session.live_keys = keys
         session.live_stream_keys = {}
         session.error = None
@@ -2800,6 +3261,9 @@ class TerminalRuntime:
             unsubscribe_bootstrap()
             session.unsubscribe = registry.subscribe_processed(session.offer)
             bootstrap_task = asyncio.create_task(session.consume_live(bootstrap=True))
+            # Bootstrap delivery is already attached and draining while the last
+            # peer collector closes, including a reselection of the same primary.
+            await self._release_peers(session)
 
         try:
             await session._finish_live_loss()
@@ -2902,6 +3366,8 @@ class TerminalRuntime:
     async def candles(self, request):
         session = self.get(request.session_id)
         session.check_candles(request.generation, request.source)
+        if request.source == "venue_ohlcv" and session.mode != "live":
+            raise RuntimeFailure(422, "venue history requires an exact live selection")
         if request.before_ns is not None and request.source != "venue_ohlcv":
             raise RuntimeFailure(422, "older history requires venue_ohlcv")
         async with session.activity():
@@ -2969,7 +3435,7 @@ class TerminalRuntime:
         if session.mode == "live":
             if self.registry is None:
                 raise RuntimeFailure(503, "live registry is unavailable")
-            self.registry.catalog.instruments.get(instrument_id)
+            self._live_keys(instrument_id)
         elif (
             sum(
                 spec.key.channel == "book"

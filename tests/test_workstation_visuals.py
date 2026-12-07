@@ -1088,6 +1088,7 @@ def test_flow_quality_checkpoint_reset_and_reconstruction_preserve_closed_eviden
     checkpoint = feed.history.checkpoint()
     boundary = len(feed.deliveries)
     feed.trade(3 * SECOND, "first", quantity="7")
+    feed.trade(3 * SECOND, "first", quantity="7")
     feed.quote(3 * SECOND)
     feed.heartbeat(4 * SECOND + 1)
     final_request = view_request(end_ns=str(4 * SECOND))

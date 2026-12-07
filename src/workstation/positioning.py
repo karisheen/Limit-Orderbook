@@ -15,9 +15,14 @@ from typing import TypeAlias
 
 from .book import Book
 from .candles import LOCAL_INTERVALS, MAX_LIMIT, SECOND, session_bucket
-from .events import AssetContext, Control, Gap
+from .events import AssetContext, Control, Gap, SubscriptionKey
 from .instruments import Instrument
-from .market_presentation import AdmittedTradeHistory, ClockScope
+from .market_presentation import (
+    AdmittedTradeHistory,
+    ClockScope,
+    LegacyStreamLossState,
+    _history_reasons,
+)
 from .precision import DECIMAL_CONTEXT, DERIVED_DECIMAL_POLICY, canonical_decimal
 from .recording import RecordedBatch, StreamSpec
 from .replay import ReplayClock
@@ -175,6 +180,9 @@ PositioningState: TypeAlias = tuple[
     tuple[str, ...],
     bool,
 ]
+PositioningCheckpoint: TypeAlias = (
+    PositioningState | tuple[PositioningState, LegacyStreamLossState]
+)
 
 
 class PositioningHistory:
@@ -193,15 +201,9 @@ class PositioningHistory:
         self, streams: tuple[StreamSpec, ...], clock: AdmittedTradeHistory
     ) -> None:
         self.clock = clock
-        self.specs = {
-            str(spec.stream_id): spec
-            for spec in streams
-            if spec.key.channel == "context"
-            and spec.instrument.market_type == "perpetual"
-        }
-        if len(self.specs) > MAX_STREAMS:
-            raise ValueError("positioning stream bound exceeded")
+        self.specs: dict[str, StreamSpec] = {}
         self.reset()
+        self.replace_streams(streams)
 
     def reset(self) -> None:
         self.delivery = 0
@@ -212,6 +214,45 @@ class PositioningHistory:
         self.units: dict[str, str] = {}
         self.reasons: set[str] = set()
         self.truncated = False
+        self.stream_losses: dict[str, tuple[str, str]] = {}
+
+    def replace_streams(self, streams: tuple[StreamSpec, ...]) -> None:
+        """Change bounded context ownership without rebuilding retained bars."""
+        specs = {
+            str(spec.stream_id): spec
+            for spec in streams
+            if spec.key.channel == "context"
+            and spec.instrument.market_type == "perpetual"
+        }
+        if len(specs) > MAX_STREAMS:
+            raise ValueError("positioning stream bound exceeded")
+        if len({spec.stream_id for spec in streams}) != len(streams):
+            raise ValueError("duplicate positioning stream identity")
+        bars: dict[str, OrderedDict[int, PositioningBar]] = {}
+        for key, spec in specs.items():
+            if self.specs.get(key) == spec:
+                bars[key] = self.bars[key]
+            else:
+                bars[key] = OrderedDict()
+                self.units.pop(key, None)
+                self.stream_losses.pop(key, None)
+        for key in self.specs.keys() - specs.keys():
+            self.units.pop(key, None)
+            self.stream_losses.pop(key, None)
+        self.specs, self.bars = specs, bars
+
+    def invalidate_streams(
+        self, keys: tuple[SubscriptionKey, ...], reason: str
+    ) -> None:
+        """Disclose owner-fenced context loss, retaining only observed bars."""
+        for stream_id, spec in self.specs.items():
+            if spec.key in keys:
+                self.stream_losses[stream_id] = (str(spec.key.instrument_id), reason)
+
+    def reasons_for(self, instrument_ids) -> set[str]:
+        return _history_reasons(
+            self.reasons, self.stream_losses, instrument_ids, "context_discontinuities"
+        )
 
     def on_batch(
         self, batch: RecordedBatch, books: tuple[Book, ...], clock: ReplayClock
@@ -224,17 +265,25 @@ class PositioningHistory:
         for event in batch.events:
             payload = event.payload
             key = str(event.stream_id)
-            if event.stream_id in self.clock.specs:
-                scope = (event.session_id, event.clock_id)
-                if scope != self.scope:
-                    if self.scope is not None:
-                        # All admitted streams share this axis, even when a
-                        # clock transition contains no positioning sample.
-                        self.reasons.add("source_clock_changed")
-                        for bars in self.bars.values():
-                            bars.clear()
-                        self.units.clear()
-                    self.scope = scope
+            clock_spec = self.clock.specs.get(key)
+            if clock_spec is None:
+                continue
+            if (
+                event.key != clock_spec.key
+                or event.instrument_metadata_version
+                != clock_spec.instrument.metadata_version
+            ):
+                raise ValueError("positioning event identity mismatch")
+            scope = (event.session_id, event.clock_id)
+            if scope != self.scope:
+                if self.scope is not None:
+                    # All admitted streams share this axis, even when a
+                    # clock transition contains no positioning sample.
+                    self.reasons.add("source_clock_changed")
+                    for bars in self.bars.values():
+                        bars.clear()
+                    self.units.clear()
+                self.scope = scope
             if isinstance(payload, Gap) and any(
                 self.bars.get(str(target)) for target in payload.affected_streams
             ):
@@ -309,12 +358,27 @@ class PositioningHistory:
             self.truncated,
         )
         # Preserve the observed Decimal spelling of venue-reported values.
-        return dumps(state, canonical=False, decimal_policy=DERIVED_DECIMAL_POLICY)
+        checkpoint = (
+            (state, tuple(sorted(self.stream_losses.items())))
+            if self.stream_losses
+            else state
+        )
+        return dumps(checkpoint, canonical=False, decimal_policy=DERIVED_DECIMAL_POLICY)
 
     def restore(self, state: bytes) -> None:
-        checkpoint: PositioningState = loads(
-            state, PositioningState, decimal_policy=DERIVED_DECIMAL_POLICY
+        checkpoint: PositioningCheckpoint = loads(
+            state, PositioningCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY
         )
+        losses: LegacyStreamLossState = ()
+        if len(checkpoint) == 2:
+            checkpoint, losses = checkpoint
+        stream_losses: dict[str, tuple[str, str]] = dict(losses)
+        if len(stream_losses) != len(losses) or any(
+            stream not in self.specs
+            or identity != str(self.specs[stream].key.instrument_id)
+            for stream, (identity, _) in losses
+        ):
+            raise ValueError("invalid positioning checkpoint losses")
         version, streams, delivery, scope, rows, reasons, truncated = checkpoint
         if (
             version != self.version
@@ -346,6 +410,7 @@ class PositioningHistory:
         self.delivery, self.scope = delivery, scope
         self.bars, self.units = restored, units
         self.reasons, self.truncated = set(reasons), truncated
+        self.stream_losses = stream_losses
 
 
 def positioning_series(
@@ -360,13 +425,18 @@ def positioning_series(
         raise ValueError("invalid positioning limit")
     clock = history.clock
     now = clock.now_ns
+    identities = {
+        str(spec.instrument.instrument_id)
+        for spec in history.specs.values()
+        if spec.instrument.base.asset_id == selected.base.asset_id
+    }
     reasons = {
         "observed_session_context_only",
         "session_history_partial",
         "receive_time_buckets",
         "venue_reported_not_executable",
         "closed_is_time_boundary_not_completeness",
-        *history.reasons,
+        *history.reasons_for(identities),
         *(_CLOCK_REASONS & clock.reasons),
     }
     if history.truncated:

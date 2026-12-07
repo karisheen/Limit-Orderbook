@@ -49,12 +49,14 @@ async function choose(group: Locator, name: string) {
 test('reference study modes and native charts share one session without exchange sockets', async ({ page }) => {
   const sessions: string[] = [];
   const sockets: string[] = [];
+  const mutations: string[] = [];
   const consumers: { path: string; session_id: string; generation: string }[] = [];
   page.on('websocket', socket => sockets.push(socket.url()));
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
     if (request.method() !== 'POST') return;
     if (path === '/api/v1/sessions') sessions.push(request.url());
+    if (['/api/v1/sessions', '/api/v1/subscriptions', '/api/v1/comparisons', '/api/v1/replay'].includes(path)) mutations.push(path);
     if (['/api/v1/market-data', '/api/v1/candles', '/api/v1/visualization', '/api/v1/costs'].includes(path)) {
       const input = request.postDataJSON() as { session_id: string; generation: string };
       consumers.push({ path, session_id: input.session_id, generation: input.generation });
@@ -149,9 +151,12 @@ test('reference study modes and native charts share one session without exchange
   expect(active.ok()).toBe(true);
   const unchanged = await active.json() as Frame;
   expect(unchanged.generation).toBe(frame.generation);
-  expect(unchanged.selection.instrument_id).toBe(frame.selection.instrument_id);
+  expect(unchanged.selection).toEqual(frame.selection);
+  expect(unchanged.source).toEqual(frame.source);
+  expect(unchanged.book?.asof).toEqual(frame.book?.asof);
   expect(unchanged.replay?.cursor).toEqual(frame.replay?.cursor);
   expect(sessions).toHaveLength(1);
+  expect(mutations).toEqual(['/api/v1/sessions']);
   expect(consumers.some(item => item.path === '/api/v1/market-data')).toBe(true);
   expect(consumers.some(item => item.path === '/api/v1/candles')).toBe(true);
   expect(consumers.some(item => item.path === '/api/v1/visualization')).toBe(true);
@@ -168,8 +173,10 @@ for (const width of [1440, 390]) {
   test(`reference picker remains keyboard usable at ${width}px without a second session`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     let creations = 0;
+    const mutations: string[] = [];
     page.on('request', request => {
       if (request.url().endsWith('/api/v1/sessions') && request.method() === 'POST') creations++;
+      if (request.method() === 'POST' && /\/api\/v1\/(sessions|subscriptions|comparisons|replay)$/.test(request.url())) mutations.push(request.url());
     });
     const { frame, catalog } = await openDemo(page);
     const current = catalog.instruments.find(item => item.instrument_id === frame.selection.instrument_id);
@@ -188,14 +195,19 @@ for (const width of [1440, 390]) {
     ]) {
       await search.fill(query);
       await expect(page.getByRole('listbox', { name: 'Instrument', exact: true }).getByRole('option')
-        .filter({ hasText: `${target.base.ticker}/${target.quote.ticker}` })).toHaveCount(1);
+        .filter({ hasText: target.instrument_id })).toHaveCount(1);
     }
-    const selected = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions') && response.ok());
+    // The exact native ID disambiguates same-base products across venues/quotes.
+    await search.fill(target.instrument_id);
+    await expect(page.getByRole('listbox', { name: 'Instrument', exact: true }).getByRole('option')).toHaveCount(1);
+    const selected = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions') && response.ok()
+      && response.request().postDataJSON().instrument_id === target.instrument_id);
     await page.keyboard.press('Enter');
     const next = await (await selected).json() as Frame;
     expect(next.session_id).toBe(frame.session_id);
-    const identity = catalog.instruments.find(item => item.instrument_id === next.selection.instrument_id);
-    expect(identity?.base.asset_id).toBe(target.base.asset_id);
+    expect(next.selection.instrument_id).toBe(target.instrument_id);
+    expect(next.source).toEqual(frame.source);
+    const mutationsBefore = mutations.length;
     await expect(picker).toContainText(target.base.ticker);
     await expect(page.getByRole('dialog', { name: 'Instrument', exact: true })).toHaveCount(0);
     await expect(picker).toBeFocused();
@@ -206,12 +218,18 @@ for (const width of [1440, 390]) {
     const venue = page.getByRole('button', { name: /^Venue:/ });
     await venue.click();
     const aggregate = page.getByRole('listbox', { name: 'Venue', exact: true }).getByRole('option', { name: /^All (spot|perps)/ });
-    await expect(aggregate).toContainText('Indicative aggregate');
+    await expect(aggregate).toContainText('Display only');
     await aggregate.click();
     await expect(venue).toContainText(/All (spot|perps)/);
     const native = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
     expect(native.ok()).toBe(true);
-    expect((await native.json() as Frame).selection.instrument_id).toBe(next.selection.instrument_id);
+    const unchanged = await native.json() as Frame;
+    expect(unchanged.selection).toEqual(next.selection);
+    expect(unchanged.source).toEqual(next.source);
+    expect(unchanged.generation).toBe(next.generation);
+    expect(unchanged.book?.asof).toEqual(next.book?.asof);
+    expect(unchanged.replay?.cursor).toEqual(next.replay?.cursor);
+    expect(mutations).toHaveLength(mutationsBefore);
     expect(creations).toBe(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     if (width === 1440) {

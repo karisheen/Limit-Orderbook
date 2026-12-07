@@ -21,18 +21,157 @@ def capture_runtime(tmp_path):
 
 
 async def start_capture(runtime, registry, instrument, owner="browser"):
+    lease = await registry.acquire(owner, SubscriptionKey.for_instrument(instrument))
+    key = lease.key
+    feed = registry._entries[key].supervisor
+    await asyncio.wait_for(feed.started.get(), 5)
     session = SimpleNamespace(
         id=owner,
         mode="live",
         instrument_id=str(instrument.instrument_id),
-        live_keys=frozenset((SubscriptionKey.for_instrument(instrument),)),
+        live_keys=frozenset((key,)),
+        streams=(registry.describe(lease),),
+        peers={},
     )
+    assert registry.owned_keys((owner,)) == session.live_keys
     result = await runtime.captures.start(session)
     capture_id = result["recording_id"]
     active = runtime.captures.active[capture_id]
-    feed = registry._entries[active.binding.leases[0].key].supervisor
     await asyncio.wait_for(feed.started.get(), 5)
+    # Attachment restarts the confirmed source at a durable boundary. Discard
+    # that completed stop barrier; each test holds the capture's final drain.
+    feed.stopping.clear()
+    # Admission uses real session ownership, then the recorder alone owns the
+    # source so stop/close tests isolate its drain, writer and publication.
+    await registry.release_client(owner)
+    assert registry._entries[key].leases == {
+        capture_lease.lease_id for capture_lease in active.binding.leases
+    }
     return session, capture_id, active, feed
+
+
+@pytest.mark.parametrize("cancellation", ("asyncio", "anyio"))
+@pytest.mark.parametrize("attach_fails", (False, True))
+def test_cancelled_capture_start_keeps_private_writer_owned(
+    tmp_path, monkeypatch, cancellation, attach_fails
+):
+    from src.workstation.subscriptions import RecorderBinding
+
+    async def scenario():
+        runtime, registry, instruments = capture_runtime(tmp_path)
+        entered, cleanup_entered = asyncio.Event(), asyncio.Event()
+        release, cleanup_release = threading.Event(), threading.Event()
+        loop = asyncio.get_running_loop()
+        create = runtime.captures._create
+        writers = []
+        request = None
+        cancelled = asyncio.Event()
+        scopes = []
+
+        def held_create(*args):
+            recorder = create(*args)
+            writers.append(recorder)
+            if attach_fails:
+                finish = recorder._finish
+
+                def held_finish():
+                    loop.call_soon_threadsafe(cleanup_entered.set)
+                    if not cleanup_release.wait(10):
+                        raise TimeoutError("failed capture cleanup was not released")
+                    return finish()
+
+                monkeypatch.setattr(recorder, "_finish", held_finish)
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(10):
+                raise TimeoutError("private capture writer was not released")
+            return recorder
+
+        async def fail_attach(*args):
+            raise RuntimeError("synthetic attachment failure")
+
+        async def invoke(session):
+            if cancellation == "asyncio":
+                await runtime.captures.start(session)
+            else:
+                with anyio.CancelScope() as scope:
+                    scopes.append(scope)
+                    try:
+                        await runtime.captures.start(session)
+                    except asyncio.CancelledError:
+                        cancelled.set()
+                        raise
+
+        async def cancel_while_owned():
+            for _ in range(2):
+                if cancellation == "asyncio":
+                    request.cancel()
+                else:
+                    scopes[0].cancel()
+                await asyncio.sleep(0)
+                assert not request.done()
+                assert runtime.captures.lock.locked()
+                assert writers[0]._thread.is_alive()
+
+        try:
+            instrument = instruments["BTC"]
+            lease = await registry.acquire(
+                "browser", SubscriptionKey.for_instrument(instrument)
+            )
+            feed = registry._entries[lease.key].supervisor
+            await asyncio.wait_for(feed.started.get(), 5)
+            session = SimpleNamespace(
+                id="browser",
+                mode="live",
+                instrument_id=str(instrument.instrument_id),
+                live_keys=frozenset((lease.key,)),
+                streams=(registry.describe(lease),),
+                peers={},
+            )
+            monkeypatch.setattr(runtime.captures, "_create", held_create)
+            if attach_fails:
+                monkeypatch.setattr(RecorderBinding, "start", fail_attach)
+            request = asyncio.create_task(invoke(session))
+            await asyncio.wait_for(entered.wait(), 5)
+            await cancel_while_owned()
+            release.set()
+            if attach_fails:
+                await asyncio.wait_for(cleanup_entered.wait(), 5)
+                await cancel_while_owned()
+                cleanup_release.set()
+            if cancellation == "asyncio":
+                with pytest.raises(asyncio.CancelledError) as error:
+                    await asyncio.wait_for(request, 5)
+                if attach_fails:
+                    assert isinstance(error.value.__cause__, RuntimeError)
+            else:
+                await asyncio.wait_for(request, 5)
+                assert cancelled.is_set()
+            assert not runtime.captures.lock.locked()
+            (row,) = runtime.captures.listing()["recordings"]
+            if attach_fails:
+                assert not runtime.captures.active
+                assert row["status"] == "error"
+                assert row["reasons"] == ["capture_start_failed"]
+                assert not writers[0]._thread.is_alive()
+                with RecordingReader(writers[0].path, allow_incomplete=True) as reader:
+                    assert not reader.manifest.complete
+                    assert "capture_start_failed" in reader.manifest.incomplete_reasons
+            else:
+                active = runtime.captures.active[row["id"]]
+                assert active.recorder is writers[0]
+                assert active.owner == session.id
+                assert active.binding.leases
+                await runtime.captures.stop(session, row["id"])
+                assert not writers[0]._thread.is_alive()
+        finally:
+            release.set()
+            cleanup_release.set()
+            if request is not None:
+                await asyncio.gather(request, return_exceptions=True)
+            await runtime.close()
+            await registry.close()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("stage", ("drain", "finalize", "catalog"))

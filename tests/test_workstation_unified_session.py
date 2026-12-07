@@ -19,9 +19,9 @@ from src.workstation.api import (
 )
 from src.workstation.events import (
     AssetContext,
+    ClientId,
     Gap,
     ReferencePrice,
-    SubscriptionKey,
     Trade,
 )
 from src.workstation.ingestion import FeedSupervisor
@@ -188,10 +188,20 @@ def test_market_replay_never_crosses_current_cursor_and_reset_fences_old_generat
 class SourceSupervisor(FeedSupervisor):
     """Production decoder/reducer with explicit source-schema input, no sockets."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fixture_gate = asyncio.Event()
+        self.fixture_processed = asyncio.Queue()
+        self.fixture_emissions = 0
+
     async def run(self):
         self._running = True
         self._start_epoch(False)
         try:
+            # Initial selection and recorder attachment each start a native epoch.
+            # Actual source evidence arrives only when this test opens its gate.
+            await self.fixture_gate.wait()
+            self.fixture_gate.clear()
             if self.key.channel == "book":
                 payload = {
                     "channel": "l2Book",
@@ -232,8 +242,8 @@ class SourceSupervisor(FeedSupervisor):
                             "px": "60001",
                             "sz": "0.1",
                             "time": 1700000000000,
-                            "hash": "capture-test",
-                            "tid": 1,
+                            "hash": f"capture-test-{self.fixture_emissions + 1}",
+                            "tid": self.fixture_emissions + 1,
                         }
                     ],
                 }
@@ -247,12 +257,14 @@ class SourceSupervisor(FeedSupervisor):
             frame = self.queue.get_nowait()
             self.queued_bytes -= len(frame.payload)
             await self._process(frame)
+            self.fixture_emissions += 1
+            self.fixture_processed.put_nowait(self.fixture_emissions)
             await asyncio.Event().wait()
         finally:
             await self._shutdown()
 
 
-def capture_runtime(tmp_path):
+async def capture_runtime(tmp_path):
     adapter = HyperliquidAdapter()
     metadata = adapter.parse_metadata(
         {
@@ -278,25 +290,45 @@ def capture_runtime(tmp_path):
         catalog, supervisor_factory=SourceSupervisor, lock_path=tmp_path / "collector"
     )
     runtime = TerminalRuntime(registry=registry, state_dir=tmp_path / "state")
-    session = ClientSession(runtime, "live", "live")
-    runtime.sessions[session.id] = session
-    session.status = "live"
-    session.instrument_id = str(metadata.instruments[0].instrument_id)
-    session.live_keys = frozenset(
-        registry.catalog.canonical_key(
-            SubscriptionKey.for_instrument(instrument, channel=channel)
+    runtime.sources["live"] = {
+        "id": "live",
+        "mode": "live",
+        "label": "Authored native capture fixture",
+        "status": "ready",
+        "synthetic": False,
+        "recording": False,
+        "duration_ns": None,
+        "streams": 8,
+        "reasons": [],
+    }
+    primary, peer = (str(item.instrument_id) for item in metadata.instruments)
+    session = await runtime.create("live", "live", primary)
+    await runtime.compare(session, str(session.generation), peer, True)
+    for instrument_id in (primary, peer):
+        await runtime.compare(
+            session, str(session.generation), instrument_id, True, "context"
         )
-        for instrument in metadata.instruments
-        for channel in ("book", "trades", "reference", "context")
-    )
+    # Recording attaches late to real, already-observed streams. It must capture
+    # fresh native evidence after its attachment restart, not this old prefix.
+    await emit_sources(registry, session.live_keys)
     return runtime, registry, session
+
+
+async def emit_sources(registry, keys):
+    supervisors = tuple(registry._entries[key].supervisor for key in keys)
+    for supervisor in supervisors:
+        supervisor.fixture_gate.set()
+    async with asyncio.timeout(5):
+        await asyncio.gather(
+            *(supervisor.fixture_processed.get() for supervisor in supervisors)
+        )
 
 
 async def wait_capture(runtime, capture_id):
     active = runtime.captures.active[capture_id]
-    async with asyncio.timeout(5):
-        while active.recorder.last_delivery_index < 2 * len(active.binding.leases):
-            await asyncio.sleep(0)
+    before = active.recorder.last_delivery_index
+    await emit_sources(runtime.registry, (lease.key for lease in active.binding.leases))
+    assert active.recorder.last_delivery_index >= before + len(active.binding.leases)
 
 
 def assert_capture_replay_parity(reader):
@@ -310,8 +342,9 @@ def assert_capture_replay_parity(reader):
         spec.key.channel == "trades" for spec in reader.manifest.streams
     )
     last_trade = max(trade_deliveries)
-    # Capture owns the last feed leases: stopping records their shutdown gaps.
-    # Those boundaries retire the native tape, not the durable trade evidence.
+    # Recorder detach joins every attached physical run, including shared runs
+    # that restart for retained logical owners. Their native tape is retired;
+    # the recorded trades remain durable evidence in both replay modes.
     assert {
         event.stream_id
         for batch in batches
@@ -342,9 +375,12 @@ def assert_capture_replay_parity(reader):
 
 @pytest.mark.parametrize("scope", ["instrument", "cohort"])
 @pytest.mark.parametrize("incomplete", [False, True])
-def test_recording_lifecycle_scope_restart_and_real_replay(tmp_path, incomplete, scope):
+@pytest.mark.parametrize("last_owner", [False, True])
+def test_recording_lifecycle_scope_restart_and_real_replay(
+    tmp_path, incomplete, scope, last_owner
+):
     async def scenario():
-        runtime, registry, session = capture_runtime(tmp_path)
+        runtime, registry, session = await capture_runtime(tmp_path)
         try:
             action = RecordingStart(session_id=session.id, generation="1", scope=scope)
             expected_keys = frozenset(
@@ -377,30 +413,58 @@ def test_recording_lifecycle_scope_restart_and_real_replay(tmp_path, incomplete,
                 for key in expected_keys
             }
             # Selection changes update the session, not the independent capture leases.
-            session.instrument_id = next(
-                str(key.instrument_id)
-                for key in session.live_keys
-                if str(key.instrument_id) != session.instrument_id
+            peer_id = next(
+                instrument_id
+                for peer_scope, instrument_id in session.peers
+                if peer_scope == "market"
             )
-            session.live_keys = frozenset(
-                key
-                for key in session.live_keys
-                if str(key.instrument_id) == session.instrument_id
-            )
+            await runtime.select(session, str(session.generation), peer_id)
+            assert session.instrument_id == peer_id
+            assert not session.peers
             assert {lease.key for lease in active.binding.leases} == expected_keys
             frozen = runtime.captures.listing()["recordings"][0]
             for field in ("scope", "instruments", "channels"):
                 assert frozen[field] == started_row[field]
             assert active.recorder.path.is_relative_to(runtime.state_dir / "recordings")
+            if last_owner:
+                await registry.release_client(ClientId(session.id))
+            retained_keys = registry.owned_keys((ClientId(session.id),))
+            assert retained_keys == (
+                frozenset() if last_owner else session.primary_keys
+            )
+            retained_tasks = {key: registry._entries[key].task for key in retained_keys}
+            restarted_keys = retained_keys & expected_keys
             if incomplete:
                 active.recorder.mark_incomplete("synthetic_missing_raw")
             stopped = await runtime.recording_action(
-                RecordingStop(session_id=session.id, generation="1", id=capture_id),
+                RecordingStop(
+                    session_id=session.id,
+                    generation=str(session.generation),
+                    id=capture_id,
+                ),
                 stop=True,
             )
             row = stopped["recordings"][0]
             assert row["status"] == ("incomplete" if incomplete else "complete")
             assert row["session_id"] is None
+            assert registry.owned_keys((ClientId(session.id),)) == retained_keys
+            for key, task in retained_tasks.items():
+                current = registry._entries[key].task
+                assert (current is not task) == (key in restarted_keys)
+                assert task.done() == (key in restarted_keys)
+                assert not current.done()
+            assert set(registry._entries) == set(retained_keys)
+            assert not registry._raw_sinks and not registry._event_sinks
+            if restarted_keys:
+                # Only retained runs attached to this capture reboot on detach.
+                # Unrelated primary runs already emitted and remain untouched.
+                await emit_sources(registry, restarted_keys)
+            if retained_keys:
+                assert {
+                    book.key
+                    for book in registry.books()
+                    if book.quality.integrity == "valid"
+                } == {key for key in retained_keys if key.channel == "book"}
             if incomplete:
                 assert row["source_id"] is None
                 assert "synthetic_missing_raw" in row["reasons"]
@@ -472,7 +536,7 @@ def test_cohort_missing_context_raw_evidence_is_not_registered(tmp_path, monkeyp
     monkeypatch.setattr(RecorderBinding, "_raw", lose_context_raw)
 
     async def scenario():
-        runtime, registry, session = capture_runtime(tmp_path)
+        runtime, registry, session = await capture_runtime(tmp_path)
         try:
             started = await runtime.recording_action(
                 RecordingStart(session_id=session.id, generation="1", scope="cohort")
@@ -506,17 +570,25 @@ def test_cohort_missing_context_raw_evidence_is_not_registered(tmp_path, monkeyp
     asyncio.run(scenario())
 
 
-def test_recording_scope_bounds_are_enforced_before_attachment(tmp_path):
-    from src.workstation.capture_service import MAX_CAPTURE_CHANNELS
+@pytest.mark.parametrize(
+    ("bound", "limit"),
+    [("MAX_CAPTURE_CHANNELS", 7), ("MAX_CAPTURE_INSTRUMENTS", 1)],
+)
+def test_recording_scope_bounds_are_enforced_before_attachment(
+    tmp_path, monkeypatch, bound, limit
+):
+    from src.workstation import capture_service
 
     async def scenario():
-        runtime, registry, session = capture_runtime(tmp_path)
-        key = next(iter(session.live_keys))
-        session.instrument_id = str(key.instrument_id)
-        session.live_keys = frozenset(
-            replace(key, channel=f"extra-{index}")
-            for index in range(MAX_CAPTURE_CHANNELS + 1)
+        runtime, registry, session = await capture_runtime(tmp_path)
+        # Lower the admission budget around eight real confirmed native specs;
+        # arbitrary channel strings are not admissible market subscriptions.
+        monkeypatch.setattr(capture_service, bound, limit)
+        confirmed = registry.owned_keys(
+            (ClientId(session.id), *(client for client, _ in session.peers.values()))
         )
+        assert confirmed == session.live_keys
+        assert {spec.key for spec in session.streams} == confirmed
         try:
             with pytest.raises(RuntimeFailure, match="native bounds"):
                 await runtime.recording_action(
@@ -537,16 +609,14 @@ def test_recording_scope_bounds_are_enforced_before_attachment(tmp_path):
 
 def test_session_close_finalizes_recording_and_foreign_owner_cannot_stop(tmp_path):
     async def scenario():
-        runtime, registry, session = capture_runtime(tmp_path)
+        runtime, registry, session = await capture_runtime(tmp_path)
         try:
             started = await runtime.recording_action(
                 RecordingStart(session_id=session.id, generation="1")
             )
             capture_id = started["recording_id"]
             await wait_capture(runtime, capture_id)
-            other = ClientSession(runtime, "live", "live")
-            other.status = "live"
-            runtime.sessions[other.id] = other
+            other = await runtime.create("live", "live", session.instrument_id)
             with pytest.raises(RuntimeFailure, match="not found"):
                 await runtime.recording_action(
                     RecordingStop(session_id=other.id, generation="1", id=capture_id),
@@ -555,6 +625,7 @@ def test_session_close_finalizes_recording_and_foreign_owner_cannot_stop(tmp_pat
             await runtime.remove(session.id)
             assert runtime.captures.listing()["recordings"][0]["status"] == "complete"
             assert not runtime.captures.active
+            assert registry.owned_keys((ClientId(other.id),)) == other.primary_keys
         finally:
             await runtime.close()
             await registry.close()
@@ -717,7 +788,7 @@ def test_cancelled_capture_start_joins_attachment_before_session_shutdown(
     from src.workstation.subscriptions import RecorderBinding
 
     async def scenario():
-        runtime, registry, session = capture_runtime(tmp_path)
+        runtime, registry, session = await capture_runtime(tmp_path)
         attached, release = asyncio.Event(), asyncio.Event()
         original = RecorderBinding.start
 

@@ -1,8 +1,51 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { Catalog, Frame, NativeMarketData } from '../src/api';
-import type { RecordingMutationResponse } from '../src/workflow-api';
+import type { ManagedRecording, RecordingMutationResponse } from '../src/workflow-api';
 import { selectableInstrument } from '../src/instrument-metadata';
+import { recordingCatalog, settledRecordingStart } from '../src/integration/recordingCatalog';
+
+test('ambiguous recording starts never match foreign, historical, or unknown initiating owners', () => {
+  const row: ManagedRecording = {
+    id: 'foreign', label: 'Same capture label', session_id: null, initiating_session_id: 'another-owner',
+    status: 'complete', source_id: null, reasons: [], scope: 'instrument', instruments: ['kraken:spot-v2:spot:BTC/USD'], channels: [],
+  };
+  const prior = { ...row, id: 'prior', initiating_session_id: 'original-owner' };
+  const legacy = { ...row, id: 'legacy', initiating_session_id: undefined };
+  expect(settledRecordingStart([row, prior, legacy], 'original-owner', ['prior'])).toBeUndefined();
+  // Current ownership or a reused label cannot substitute for initiating identity.
+  expect(settledRecordingStart([{ ...row, session_id: 'original-owner' }], 'original-owner', [])).toBeUndefined();
+  const first = { ...prior, id: 'first-new' };
+  const second = { ...prior, id: 'second-new' };
+  expect(settledRecordingStart([first, second], 'original-owner', ['prior'])).toBeUndefined();
+});
+
+test('a finalized initiating owner resolves the lost start without granting the replacement ownership', () => {
+  const finished: ManagedRecording = {
+    id: 'committed-start', label: 'Capture', session_id: null, initiating_session_id: 'original-owner',
+    status: 'incomplete', source_id: null, reasons: ['capture_interrupted'], scope: 'instrument',
+    instruments: ['kraken:spot-v2:spot:BTC/USD'], channels: [],
+  };
+  const foreign = { ...finished, id: 'unrelated', initiating_session_id: 'replacement-owner' };
+  const settled = settledRecordingStart([foreign, finished], 'original-owner', []);
+  expect(settled?.action).toBe('start');
+  expect(settled?.recording).toBe(finished);
+  expect(settled?.recording.status).toBe('incomplete');
+  const entry = recordingCatalog([finished], [], 'replacement-owner').entries[0];
+  expect(entry.owned).toBe(false);
+  expect(entry.eligible).toBe(false);
+  const complete = { ...finished, status: 'complete' as const, source_id: 'capture-committed-start', reasons: [] };
+  const replay = { id: complete.source_id, label: 'Controlled capture', mode: 'replay' as const, status: 'ready',
+    synthetic: true, recording: true, duration_ns: null, streams: 2, reasons: [] };
+  expect(settledRecordingStart([complete], 'original-owner', [])).toEqual({ action: 'start', recording: complete });
+  const loadable = recordingCatalog([complete], [replay], 'replacement-owner').entries[0];
+  expect(loadable.owned).toBe(false);
+  expect(loadable.eligible).toBe(true);
+  // Active starts resolve too; an old capture from the same owner does not.
+  const active = { ...finished, session_id: 'original-owner', status: 'recording' as const };
+  expect(settledRecordingStart([active], 'original-owner', [])).toEqual({ action: 'start', recording: active });
+  expect(settledRecordingStart([active], 'original-owner', [active.id])).toBeUndefined();
+});
 
 async function openSource(page: Page, sourceId: string, instrumentId?: string) {
   const created = page.waitForResponse(response => response.url().endsWith('/api/v1/sessions') && response.request().method() === 'POST');
@@ -135,6 +178,10 @@ test('live recording ownership survives a generation-fenced response and replays
   const instrumentId = process.env.PLAYWRIGHT_RECORDING_INSTRUMENT_ID;
   if (instrumentId) expect(catalog.instruments.filter(selectableInstrument).map(item => item.instrument_id)).toContain(instrumentId);
   const second = await context.newPage();
+  let startRequests = 0;
+  page.on('request', request => {
+    if (request.url().endsWith('/api/v1/recordings/start') && request.method() === 'POST') startRequests++;
+  });
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const { promise: started, resolve: captured } = Promise.withResolvers<RecordingMutationResponse>();
   let delay = true;
@@ -163,7 +210,7 @@ test('live recording ownership survives a generation-fenced response and replays
     await page.getByRole('button', { name: 'Record selected instrument', exact: true }).click();
     const recording = await started;
     const original = recording.recordings.find(item => item.id === recording.recording_id);
-    expect(original).toMatchObject({ session_id: first.session_id, status: 'recording' });
+    expect(original).toMatchObject({ session_id: first.session_id, initiating_session_id: first.session_id, status: 'recording' });
     await expect(second.getByRole('button', { name: 'Stop recording', exact: true })).toBeDisabled();
     await observedLiveBook(page, first, firstCaptureBoundary);
 
@@ -182,6 +229,7 @@ test('live recording ownership survives a generation-fenced response and replays
     await expect(page.getByRole('button', { name: 'Stop recording', exact: true })).toBeEnabled();
     release();
     await expect(page.getByRole('button', { name: 'Record selected instrument', exact: true })).toBeDisabled();
+    expect(startRequests).toBe(1);
 
     const secondCaptureBoundary = BigInt(Date.now()) * 1_000_000n;
     const secondCapture = await capture(second, 'start');
@@ -192,11 +240,12 @@ test('live recording ownership survives a generation-fenced response and replays
     const finished = await capture(page, 'stop');
     expect(finished.input).toMatchObject({ id: recording.recording_id, session_id: first.session_id, generation: selected.generation });
     const complete = finished.body.recordings.find(item => item.id === recording.recording_id);
-    expect(complete).toMatchObject({ status: 'complete', session_id: null });
+    expect(complete).toMatchObject({ status: 'complete', session_id: null, initiating_session_id: first.session_id });
     expect(complete?.source_id).toBeTruthy();
     await expect(second.getByRole('button', { name: 'Stop recording', exact: true })).toBeEnabled();
     const secondFinished = await capture(second, 'stop');
     expect(secondFinished.input).toMatchObject({ id: secondCapture.body.recording_id, session_id: other.session_id });
+    expect(startRequests).toBe(1);
 
     const row = page.locator('.native-recording-row').filter({ has: page.locator('strong').filter({ hasText: complete!.label }) });
     const replay = row.getByRole('button', { name: 'Load recording', exact: true });

@@ -4,9 +4,9 @@ import type { Catalog, Frame, NativeMarketData } from '../src/api';
 import type { CandleHistory } from '../src/candle-model';
 import type { PositioningHistory } from '../src/positioning-model';
 
-// Responses come from the native demo; transport failures/delays are explicit.
-// The readout stress test only adds trailing decimal zeroes to native values.
-// No replacement candles, positioning observations, trades or depth are generated.
+// Native demo evidence is unchanged except for the explicitly authored ticker
+// race fixture below, which is independent of replay flow. Transport faults are
+// explicit; readout stress only adds trailing decimal zeroes to native values.
 const sessions = new WeakMap<Page, Promise<Frame>[]>();
 test.beforeEach(async ({ page }) => {
   const created: Promise<Frame>[] = [];
@@ -30,10 +30,17 @@ async function openDemo(page: Page) {
   const catalog = await response.json() as Catalog;
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('Chart redesign regressions require the real native synthetic demo');
-  const created = page.waitForResponse(reply => reply.url().endsWith('/api/v1/sessions') && reply.request().method() === 'POST' && reply.ok());
   await page.goto(`/?source=${encodeURIComponent(source.id)}`);
-  const frame = await (await created).json() as Frame;
-  await expect(page.locator('.status')).toContainText('Connected');
+  await expect(page.locator('.status')).toHaveText('Transport: Connected');
+  // Cold socket recovery may replace the first POST owner before connection.
+  // Establish this baseline before Seek; never adopt a replacement mid-scenario.
+  const frame = await sessions.get(page)!.at(-1)!;
+  const sessionCount = sessions.get(page)!.length;
+  await expect(page.locator('.statusbar-native-session')).toContainText(`Session: ${frame.session_id} · generation: ${frame.generation}`);
+  expect(frame.source.id).toBe(source.id);
+  expect(frame.source.synthetic).toBe(true);
+  expect(frame.status).toBe('paused');
+  await expect(page.locator('.status')).toHaveText('Transport: Connected');
   await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Price action', exact: true }).click();
   await expect(page.getByTestId('price-chart')).toBeVisible();
   await page.getByLabel('Seek delivery', { exact: true }).fill('5000');
@@ -41,20 +48,29 @@ async function openDemo(page: Page) {
   await page.getByRole('button', { name: 'Seek', exact: true }).click();
   const advanced = await (await sought).json() as Frame;
   expect(advanced.session_id).toBe(frame.session_id);
+  expect(advanced.source).toEqual(frame.source);
+  expect(advanced.selection).toEqual(frame.selection);
+  expect(advanced.replay?.cursor.delivery_index).toBe('5000');
+  expect(advanced.status).toBe('paused');
+  expect(sessions.get(page)).toHaveLength(sessionCount);
   // Source controls can leave the stacked mobile plot entirely offscreen.
   await page.getByTestId('price-chart').getByRole('group', { name: 'Price action chart', exact: true }).scrollIntoViewIfNeeded();
   await expect(page.getByTestId('price-chart')).toHaveAttribute('data-presented-generation', advanced.generation);
-  return { frame: advanced, catalog, source };
+  return { frame: advanced, catalog, source, sessionCount };
 }
 
 async function selectInstrument(page: Page, instrumentId: string, ticker: string) {
-  const watchlist = page.locator('.native-controls summary').filter({ hasText: /^Watchlist$/ });
-  if (await watchlist.locator('..').getAttribute('open') === null) await watchlist.click();
-  await page.getByLabel('Search instruments', { exact: true }).fill(ticker);
+  await page.getByRole('radiogroup', { name: 'Market', exact: true })
+    .getByRole('radio', { name: instrumentId.split(':')[2] === 'spot' ? 'Spot' : 'Perp', exact: true }).click();
+  await page.getByRole('button', { name: /^Instrument:/ }).click();
+  await page.getByRole('combobox', { name: 'Search instrument', exact: true }).fill(ticker);
   const subscribed = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions') && response.ok()
     && response.request().postDataJSON().instrument_id === instrumentId);
-  await page.getByTitle(instrumentId, { exact: true }).click();
-  return await (await subscribed).json() as Frame;
+  await page.getByRole('listbox', { name: 'Instrument', exact: true }).getByRole('option')
+    .filter({ hasText: instrumentId }).click();
+  const frame = await (await subscribed).json() as Frame;
+  expect(frame.selection.instrument_id).toBe(instrumentId);
+  return frame;
 }
 
 async function observePricePaints(page: Page) {
@@ -77,15 +93,16 @@ const settlePriceLayout = (page: Page) => page.evaluate(() => {
 });
 
 test('explicit venue history is primary-only in an aggregate replay and never shows old observed candles', async ({ page }) => {
-  const { frame } = await openDemo(page);
+  const mutations: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/api\/v1\/(sessions|subscriptions|comparisons|replay)$/.test(request.url())) mutations.push(request.url());
+  });
+  const { frame: selected } = await openDemo(page);
+  const mutationsBefore = mutations.length;
   const price = page.getByTestId('price-chart');
   const venue = page.getByRole('button', { name: /^Venue:/ });
   await venue.click();
-  const selectedReply = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions') && response.ok());
   await page.getByRole('listbox', { name: 'Venue', exact: true }).getByRole('option', { name: /^All (spot|perps)/ }).click();
-  const selected = await (await selectedReply).json() as Frame;
-  expect(selected.session_id).toBe(frame.session_id);
-  expect(selected.generation).not.toBe(frame.generation);
   const observedReply = page.waitForResponse(response => response.url().endsWith('/api/v1/candles') && response.ok()
     && response.request().postDataJSON().interval === '1m' && response.request().postDataJSON().source === 'session_trades'
     && response.request().postDataJSON().session_id === selected.session_id
@@ -103,19 +120,17 @@ test('explicit venue history is primary-only in an aggregate replay and never sh
   await expect(price).toHaveAttribute('data-presented-generation', selected.generation);
   await expect(price.locator('.price-chart__legend dd').nth(3)).toHaveText(observed.candles.at(-1)!.close);
 
-  // Fail before the server could contact an external venue: this test must remain offline.
-  const { promise: venueRequest, resolve: intercepted } = Promise.withResolvers<Record<string, unknown>>();
-  await page.route('**/api/v1/candles', async route => {
-    const input = route.request().postDataJSON() as Record<string, unknown>;
-    if (input.source !== 'venue_ohlcv') { await route.continue(); return; }
-    intercepted(input);
-    await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ detail: 'Injected venue transport unavailable' }) });
-  });
+  // Replay refuses current external history before provider I/O.
+  const venueReply = page.waitForResponse(response => response.url().endsWith('/api/v1/candles')
+    && response.request().postDataJSON().source === 'venue_ohlcv');
   await price.getByRole('button', { name: 'Venue history', exact: true }).click();
-  const input = await venueRequest;
+  const refused = await venueReply;
+  const input = refused.request().postDataJSON();
   expect(input.instrument_ids).toEqual([selected.selection.instrument_id]);
   expect(input.session_id).toBe(selected.session_id);
   expect(input.generation).toBe(selected.generation);
+  expect(refused.status()).toBe(422);
+  expect(await refused.json()).toEqual({ detail: 'venue history requires an exact live selection' });
   await expect(price).toHaveAttribute('data-source', 'venue_ohlcv');
   await expect(price).toHaveAttribute('data-presented-source', '');
   await expect(price.locator('.price-chart__legend dd')).toHaveCount(0);
@@ -128,10 +143,13 @@ test('explicit venue history is primary-only in an aggregate replay and never sh
   await expect(price).toHaveAttribute('data-presented-scope', 'aggregate');
   await expect(price).toHaveAttribute('data-presented-generation', selected.generation);
   await expect(price.locator('.price-chart__legend dd').nth(3)).toHaveText(observed.candles.at(-1)!.close);
-  const active = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`)).json() as Frame;
+  const active = await (await page.request.get(`/api/v1/sessions/${selected.session_id}`)).json() as Frame;
   expect(active.generation).toBe(selected.generation);
+  expect(active.source).toEqual(selected.source);
   expect(active.selection).toEqual(selected.selection);
+  expect(active.book?.asof).toEqual(selected.book?.asof);
   expect(active.replay?.cursor).toEqual(selected.replay?.cursor);
+  expect(mutations).toHaveLength(mutationsBefore);
 });
 
 test('a delayed old ticker response cannot leak into the newly selected native instrument', async ({ page }) => {
@@ -144,14 +162,38 @@ test('a delayed old ticker response cannot leak into the newly selected native i
   const { promise: delivered, resolve: completed } = Promise.withResolvers<void>();
   await page.route('**/api/v1/candles', async route => {
     const input = route.request().postDataJSON();
-    if (input.interval !== '3m' || input.instrument_ids[0] !== initial.instrument_id) { await route.continue(); return; }
-    const response = await route.fetch();
-    intercepted();
-    await gate;
-    await route.fulfill({ response }).catch(() => { /* Superseded native fetch may be canceled. */ });
-    completed();
+    if (input.source !== 'venue_ohlcv' || input.interval !== '3m') { await route.continue(); return; }
+    // Authored external ticker bars, never provider traffic or replay evidence.
+    // Only borrow the native response's session/source fence; prices and UTC
+    // coverage are intentionally distinct from the observed replay history.
+    const response = await route.fetch({ postData: JSON.stringify({ ...input, source: 'session_trades' }) });
+    expect(response.ok()).toBe(true);
+    const native = await response.json() as CandleHistory;
+    const product = catalog.instruments.find(item => item.instrument_id === input.instrument_ids[0])!;
+    const old = product.instrument_id === initial.instrument_id;
+    const value = old ? '101' : '202';
+    const fixture: CandleHistory = {
+      version: '1', session_id: input.session_id, generation: input.generation,
+      source_identity: native.source_identity, instrument_id: product.instrument_id,
+      instrument_ids: [product.instrument_id], scope: 'primary',
+      venue_label: product.venue, quote_asset_ids: [product.quote.asset_id],
+      interval: '3m', status: 'ready', source: 'venue_ohlcv', venue: product.venue,
+      partial: false, time_basis: 'exchange_utc', fetched_at_ns: '1800000180000000000',
+      supported_intervals: ['3m'], reasons: ['test_authored_external_ticker'],
+      candles: [{ start_ns: '1800000000000000000', end_ns: '1800000180000000000',
+        open: value, high: value, low: value, close: value, volume: '1', closed: true }],
+      volume_unit: product.base.ticker, coverage_start_ns: '1800000000000000000',
+      coverage_end_ns: '1800000180000000000', series_key: `test-ticker:${product.instrument_id}`,
+      history: { requested_before_ns: null, next_before_ns: null, state: 'exhausted',
+        pagination: 'time', max_bars: 300, update_mode: 'poll', poll_interval_ms: 5000 },
+    };
+    if (old) { intercepted(); await gate; }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fixture) })
+      .catch(() => { /* Superseded ticker request may be canceled. */ });
+    if (old) completed();
   });
   try {
+    await page.getByTestId('price-chart').getByRole('button', { name: 'Venue history', exact: true }).click();
     await page.getByRole('combobox', { name: 'All candle intervals', exact: true }).selectOption('3m');
     await held;
     const candles = page.waitForResponse(response => response.url().endsWith('/api/v1/candles') && response.ok()
@@ -161,12 +203,19 @@ test('a delayed old ticker response cannot leak into the newly selected native i
     expect(current.instrument_id).toBe(target.instrument_id);
     expect(current.session_id).toBe(frame.session_id);
     expect(current.generation).toBe(selected.generation);
-    expect(current.candles.length).toBeGreaterThan(0);
+    expect(current.source).toBe('venue_ohlcv');
+    expect(current.time_basis).toBe('exchange_utc');
+    expect(current.candles.at(-1)!.close).toBe('202');
     release();
     await delivered;
     const price = page.getByTestId('price-chart');
     await expect(price).toHaveAttribute('data-presented-generation', selected.generation);
     await expect(price.locator('.price-chart__legend dd').nth(3)).toHaveText(current.candles.at(-1)!.close);
+    await expect(price).toHaveAttribute('data-presented-source', 'venue_ohlcv');
+    await expect(price.getByText(/Current external venue history is not replay evidence\./)).toBeVisible();
+    const active = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`)).json() as Frame;
+    expect(active.source).toEqual(frame.source);
+    expect(active.replay?.cursor).toEqual(frame.replay?.cursor);
     await price.getByText('Chart help & provenance', { exact: true }).click();
     const provenance = price.locator('details').filter({ has: page.getByText('Chart help & provenance', { exact: true }) });
     await expect(provenance).toContainText(target.instrument_id);
@@ -260,7 +309,7 @@ test('positioning is opt-in and missing native observations never create empty c
 
 async function editNamedGrid(page: Page, width: number, theme: 'Graphite' | 'Paper') {
   await page.setViewportSize({ width, height: 900 });
-  const { frame, catalog } = await openDemo(page);
+  const { frame, catalog, sessionCount } = await openDemo(page);
   const themePicker = page.getByRole('combobox', { name: 'Theme', exact: true });
   if (theme === 'Paper') await themePicker.selectOption({ label: theme });
   await expect(themePicker.locator('option:checked')).toHaveText(theme);
@@ -391,7 +440,7 @@ async function editNamedGrid(page: Page, width: number, theme: 'Graphite' | 'Pap
   expect(active.selection).toEqual(selected.selection);
   expect(active.generation).toBe(selected.generation);
   expect(active.replay?.cursor).toEqual(selected.replay?.cursor);
-  expect(sessions.get(page)).toHaveLength(1);
+  expect(sessions.get(page)).toHaveLength(sessionCount);
   await expect(page.getByRole('button', { name: /^Instrument:/ })).toContainText(target.base.ticker);
   await expect(page.getByTestId('price-chart')).toHaveAttribute('data-source', 'session_trades');
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('limit-orderbook.workspace.v1')!).grid)).toEqual(saved.grid);
@@ -758,15 +807,22 @@ test('long exact OHLC and OI readouts scroll without changing narrow plot geomet
   await expect(price).toHaveAttribute('data-positioning', 'ready');
   const legend = price.locator('.price-chart__legend');
   const interest = price.getByLabel('Open interest and funding at the inspected time', { exact: true });
+  const range = price.getByRole('group', { name: 'Price range and retained context', exact: true });
+  const horizons = price.getByRole('group', { name: 'Native observation horizons', exact: true });
   await expect(legend.locator('dd').nth(3)).toHaveText(/0{24}/);
   await expect(interest).toContainText(/0{24}/);
   await plot.scrollIntoViewIfNeeded();
   await page.mouse.move(0, 0);
   await plot.focus();
   await settlePriceLayout(page);
-  const geometry = () => price.evaluate(node => ['.price-chart__legend', '.price-chart__positioning', '.price-chart__plot'].map(selector => {
-    const bounds = node.querySelector(selector)!.getBoundingClientRect();
-    return { height: bounds.height, top: bounds.top };
+  const geometry = () => price.evaluate(node => [
+    ...node.querySelectorAll('.price-chart__horizon'),
+    node.querySelector('.price-chart__legend')!,
+    node.querySelector('.price-chart__positioning')!,
+    node.querySelector('.price-chart__plot')!,
+  ].map(readout => {
+    const bounds = readout.getBoundingClientRect();
+    return { height: bounds.height, top: bounds.top, width: bounds.width };
   }));
   const before = await geometry();
   const readings = new Set<string>();
@@ -777,7 +833,7 @@ test('long exact OHLC and OI readouts scroll without changing narrow plot geomet
     expect(await geometry()).toEqual(before);
   }
   expect(readings.size).toBe(2);
-  for (const readout of [legend, interest]) {
+  for (const readout of [range, horizons, legend, interest]) {
     expect(await readout.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
     await readout.evaluate(node => { node.scrollLeft = node.scrollWidth; });
     expect(await readout.evaluate(node => node.scrollLeft)).toBeGreaterThan(0);

@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import tempfile
 from typing import TYPE_CHECKING, Callable, TypeVar
+import time
 from uuid import uuid4
 
 from .adapter_catalog import AdapterCatalog
@@ -66,6 +67,9 @@ class SubscriptionStatus:
     processed_frames: int = 0
     queue_highwater_count: int = 0
     queue_highwater_bytes: int = 0
+    provider_http_status: int | None = None
+    retry_after_mono_ns: int | None = None
+    retry_remaining_ns: int | None = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +177,7 @@ class SubscriptionRegistry:
         self.config = config or SupervisorConfig()
         self.boundary = ReceiveBoundary()
         self._trade_dedup: OrderedDict[tuple[str, str, str, str], None] = OrderedDict()
+        self._retry_deadlines: dict[tuple[SubscriptionKey, str, str], float] = {}
         self._factory = supervisor_factory
         self._lock_path = (
             Path(lock_path)
@@ -420,6 +425,12 @@ class SubscriptionRegistry:
         finally:
             self._retire_client(client_id)
 
+    @staticmethod
+    async def _run_supervisor(supervisor, start_gate):
+        if start_gate is not None:
+            await start_gate.wait()
+        await supervisor.run()
+
     async def _acquire(
         self,
         client_id: ClientId,
@@ -427,6 +438,7 @@ class SubscriptionRegistry:
         generation: int,
         *,
         before_start: Callable[[FeedSupervisor], None] | None = None,
+        start_gate: asyncio.Event | None = None,
     ) -> SubscriptionLease:
         while True:
             async with self._lock:
@@ -445,6 +457,11 @@ class SubscriptionRegistry:
                         # Fail unsupported keys before installing any lease/worker.
                         adapter.capabilities(instrument, key)
                         self._claim_collector()
+                        # Only future exact key/transport/origin deadlines persist
+                        # across an explicit release and later fresh admission.
+                        for scope, until in tuple(self._retry_deadlines.items()):
+                            if until <= time.monotonic():
+                                del self._retry_deadlines[scope]
                         supervisor = self._factory(
                             adapter,
                             instrument,
@@ -458,13 +475,15 @@ class SubscriptionRegistry:
                             ),
                             config=self.config,
                             trade_dedup=self._trade_dedup,
+                            retry_deadlines=self._retry_deadlines,
                         )
                         if before_start is not None:
                             before_start(supervisor)
                         entry = _Entry(
                             supervisor,
                             asyncio.create_task(
-                                supervisor.run(), name=f"feed:{supervisor.stream_id}"
+                                self._run_supervisor(supervisor, start_gate),
+                                name=f"feed:{supervisor.stream_id}",
                             ),
                         )
                         self._entries[key] = entry
@@ -554,6 +573,7 @@ class SubscriptionRegistry:
         *,
         on_commit: Callable[[tuple[SubscriptionLease, ...]], Awaitable[None]]
         | None = None,
+        start_after_commit: bool = False,
     ) -> tuple[SubscriptionLease, ...]:
         client_id = ClientId(client_id)
         if type(generation) is not int or generation < 0:
@@ -579,9 +599,14 @@ class SubscriptionRegistry:
                     await on_commit(previous)
                 return previous
             acquired = []
+            start_gate = asyncio.Event() if start_after_commit else None
             try:
                 for key in keys:
-                    acquired.append(await self._acquire(client_id, key, generation))
+                    acquired.append(
+                        await self._acquire(
+                            client_id, key, generation, start_gate=start_gate
+                        )
+                    )
             except BaseException:
                 old_ids = {lease.lease_id for lease in previous}
                 cleanup = asyncio.create_task(
@@ -617,6 +642,8 @@ class SubscriptionRegistry:
                     await on_commit(tuple(result))
             finally:
                 # New owners may already deliver while departed transports close.
+                if start_gate is not None:
+                    start_gate.set()
                 # Consumers can initialize at commit, but replacement still joins
                 # every old owner before returning, including on cancellation.
                 await _join_cleanup(cleanup)
@@ -645,10 +672,19 @@ class SubscriptionRegistry:
                 if queue is not None:
                     queue.close()
 
+    def owned_keys(self, clients: Iterable[ClientId]) -> frozenset[SubscriptionKey]:
+        """Confirmed physical leases, never keys inferred from global telemetry."""
+        self._check_loop()
+        owners = frozenset(clients)
+        return frozenset(
+            lease.key for lease in self._leases.values() if lease.client_id in owners
+        )
+
     def books(self) -> tuple[Book, ...]:
         return tuple(self._books.values())
 
     def snapshot(self) -> tuple[SubscriptionStatus, ...]:
+        now = time.monotonic()
         return tuple(
             SubscriptionStatus(
                 key,
@@ -664,6 +700,8 @@ class SubscriptionRegistry:
                 entry.supervisor.processed_frames,
                 entry.supervisor.queue_highwater_count,
                 entry.supervisor.queue_highwater_bytes,
+                entry.supervisor.provider_http_status,
+                *entry.supervisor.retry_status(now),
             )
             for key, entry in self._entries.items()
         )

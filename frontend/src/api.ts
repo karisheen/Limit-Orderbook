@@ -11,10 +11,12 @@ export interface Instrument {
   contract_multiplier?: DecimalText | null;
   contract_value_currency?: string | null;
   inverse?: boolean;
+  dex_namespace?: string | null;
 }
 export interface Source {
   id: string; mode: Mode; label: string; status: string; synthetic: boolean;
   recording: boolean; duration_ns: string | null; streams: number; reasons: string[];
+  directory_state?: 'loading' | 'ready' | 'unavailable';
 }
 export interface Eligibility { eligible: boolean; reasons: string[] }
 export interface Reference {
@@ -61,6 +63,10 @@ export interface NativeMarketBoundary {
   kind: 'gap' | 'reset' | 'disconnect' | 'source_change' | 'rejection';
   reason: string;
 }
+/** Immutable owner-fenced analytical loss; through is the last retained admitted print cursor, not a recovery marker. */
+export interface NativeMarketLossFrontier {
+  instrument_id: string; stream_id: string; reason: string; through: MarketDataCursor;
+}
 export interface NativeMarketLevel extends Level {
   base_quantity: string | null; quote_notional: string | null;
 }
@@ -74,6 +80,10 @@ export interface NativeMarketData {
   retention: NativeMarketRetention;
   books: NativeMarketBook[]; instruments: Instrument[]; trades: NativeMarketTrade[];
   boundaries: NativeMarketBoundary[];
+  /** Exact current trade leases; boundaries for departed streams must not outlive ownership. */
+  owned_trade_streams?: { instrument_id: string; stream_id: string }[];
+  /** Current exact owned trade streams with unrecovered analytical loss; absent on legacy fixtures. */
+  loss_frontiers?: NativeMarketLossFrontier[];
   now: { clock_id: string; mono_ns: string; wall_ns: string | null } | null;
   /** Admitted source receive-clock projection, independent of page position. */
   display_frontier_ns: string | null;
@@ -96,15 +106,30 @@ export interface SubscriptionStatus {
   queue_depth: string; queue_bytes: string; reason: string; capture_complete: boolean;
   last_processing: ProcessingObservation | null; processed_frames: string;
   queue_highwater_count: string; queue_highwater_bytes: string;
+  provider_http_status?: string | null;
+  retry_after_mono_ns?: string | null;
+  retry_remaining_ns?: string | null;
+}
+export type ChannelReadinessState = 'current' | 'waiting' | 'stale' | 'rebuilding' | 'degraded' | 'unavailable' | 'unsupported' | 'blocked' | 'incomplete';
+export interface ChannelReadiness {
+  state: ChannelReadinessState; eligible: boolean;
+  age_ns: string | null; last_observed_mono_ns: string | null; clock_id: string | null;
+  reasons: string[];
+}
+export interface MarketReadiness {
+  instrument_id: string; role: 'primary' | 'comparison';
+  book: ChannelReadiness; trades: ChannelReadiness;
 }
 export interface Frame {
   version: '1'; type: 'frame'; frame_id: string; session_id: string; generation: string;
   status: 'loading' | 'paused' | 'playing' | 'seeking' | 'ended' | 'live' | 'unavailable' | 'error';
-  selection: { instrument_id: string | null; metadata_status: MetadataStatus | null; metadata_version: string | null }; source: Source; book: Book | null; analytics: Analytics | null;
+  selection: { instrument_id: string | null; metadata_status: MetadataStatus | null; metadata_version: string | null; comparison_ids?: string[]; context_ids?: string[] }; source: Source; book: Book | null; analytics: Analytics | null;
+  market_readiness?: MarketReadiness[];
   replay: { cursor: { delivery_index: string; ordinal: string; event_index: string }; speed: string; status: string; total_deliveries: string } | null;
   health: { ready: boolean; reasons: string[] };
   telemetry: {
     published_mono_ns: string; queue_depth: number; queue_highwater: number; coalesced: number; overflows: number;
+    queue_bytes?: number; queue_highwater_bytes?: number;
     ack_expired: number; ingestion: SubscriptionStatus[];
     observer_duration_ms: number | null; queue_wait_ms: number | null;
     publish_to_ack_upper_bound_ms: number | null; browser_receive_to_paint_ms: number | null;

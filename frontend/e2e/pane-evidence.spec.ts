@@ -418,7 +418,10 @@ test('delayed drawing keeps cursor evidence on the successful draw, independentl
   await openAdvancedDemo(page);
   const pane = primary(page), chart = pane.getByTestId('market-charts'), plot = pane.locator('.m4-chart-plot');
   await pane.getByTestId('view-freeze').click();
-  await plot.hover({ position: { x: 100, y: 100 } });
+  const bounds = await plot.boundingBox();
+  expect(bounds).not.toBeNull();
+  const area = plotArea(bounds!.width, bounds!.height);
+  await plot.hover({ position: { x: area.x + area.width / 2, y: area.y + area.height / 2 } });
   await expect(pane.getByRole('tooltip')).toContainText('Resting B');
   const before = await chart.getAttribute('data-drawn-view-id');
   const pixels = await pane.getByTestId('liquidity-canvas').evaluate(canvas => {

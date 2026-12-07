@@ -156,7 +156,7 @@ class HyperliquidAdapter:
                 raise ValueError("DEX name must not contain namespace separator")
         self.dex = dex
 
-    async def discover(self) -> MetadataSnapshot:
+    async def discover(self, *, metadata_only: bool = False) -> MetadataSnapshot:
         raw_spot = await fetch_public(_request("spotMeta"))
         raw_meta = await fetch_public(
             _request("meta", **({"dex": self.dex} if self.dex else {}))
@@ -168,8 +168,11 @@ class HyperliquidAdapter:
                 _object(exact_json_loads(raw_meta)),
             )
         )
-        # Older meta responses omit collateralToken; obtain it, never guess collateral.
+        # The historical collector can recover old metadata from asset contexts.
+        # Named catalog discovery has no permission to acquire market context.
         if "collateralToken" not in meta:
+            if metadata_only:
+                raise ValueError("collateralToken missing from metadata-only response")
             raw_context = await fetch_public(
                 _request("metaAndAssetCtxs", **({"dex": self.dex} if self.dex else {}))
             )

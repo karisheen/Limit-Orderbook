@@ -117,8 +117,12 @@ test('real renderer retains exact candles and detached viewport across two preci
   expect(catalogResponse.ok()).toBe(true);
   const catalog = await catalogResponse.json() as Catalog;
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
-  const instrument = catalog.instruments.find(item => item.venue === 'binance-global' && item.market_type === 'spot' && item.base.ticker === 'BTC');
-  if (!source || !instrument) throw new Error('Requires the actual native demo and its Binance BTC spot instrument');
+  if (!source) throw new Error('Requires the actual native demo source');
+  const sourceCatalogResponse = await page.request.get(`/api/v1/instruments?source_id=${encodeURIComponent(source.id)}&include_sources=false`);
+  expect(sourceCatalogResponse.ok()).toBe(true);
+  const sourceCatalog = await sourceCatalogResponse.json() as Catalog;
+  const instrument = sourceCatalog.instruments.find(item => item.venue === 'binance-global' && item.market_type === 'spot' && item.base.ticker === 'BTC');
+  if (!instrument) throw new Error('Requires the demo source catalog to list its Binance BTC spot instrument');
   const displayUnit = instrument.quantity_unit === 'base' ? instrument.base.ticker : instrument.quantity_unit;
   const created = page.waitForResponse(response => response.url().endsWith('/api/v1/sessions') && response.request().method() === 'POST' && response.ok());
   await page.goto(`/?source=${encodeURIComponent(source.id)}`);
@@ -127,6 +131,7 @@ test('real renderer retains exact candles and detached viewport across two preci
   if (frame.selection.instrument_id !== instrument.instrument_id) {
     const watchlist = page.locator('.native-controls summary').filter({ hasText: /^Watchlist$/ });
     if (await watchlist.locator('..').getAttribute('open') === null) await watchlist.click();
+    await expect(page.getByRole('button', { name: 'Discover all', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await page.getByLabel('Search instruments', { exact: true }).fill('BTC');
     const selected = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions') && response.ok()
       && response.request().postDataJSON().instrument_id === instrument.instrument_id);

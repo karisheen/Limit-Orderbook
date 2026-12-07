@@ -1761,7 +1761,8 @@ def test_public_transport_owned_client_closes_on_every_exit(
 
 
 @pytest.mark.parametrize(
-    "status,reason", [(403, "blocked"), (451, "blocked"), (404, "unsupported")]
+    "status,reason",
+    [(403, "blocked"), (451, "blocked"), (404, "unsupported"), (410, "unsupported")],
 )
 def test_public_transport_classifies_without_retry(status, reason):
     async def scenario():
@@ -2337,7 +2338,11 @@ def test_supervisor_publishes_checked_checksum_and_preserves_rejected_source_eve
         with pytest.raises(FeedFault, match="checksum_mismatch"):
             await feed._process(rejected)
         # Rejected source remains visible; its explicit gap follows, not a fake match.
-        failed_event = normalized[-1]
+        failed_event = next(
+            event
+            for event in reversed(normalized)
+            if isinstance(event.payload, BookUpdate)
+        )
         assert isinstance(failed_event.payload, BookUpdate)
         assert failed_event.ingest_ordinal == rejected.ingest_ordinal
         assert failed_event.checksum.result == "unchecked"
@@ -2637,5 +2642,892 @@ def test_quiet_trade_transport_keeps_owner_alive_but_never_invents_a_trade():
             if isinstance(event.payload, Trade)
         ] == ["trade1"]
         assert delivered[-1].payload == Control("heartbeat")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fault", ["disconnect", "checksum", "overflow"])
+def test_kraken_gap_requires_native_snapshot_and_isolates_trade_channel(fault):
+    import zlib
+
+    from src.workstation.adapters.kraken import KrakenAdapter
+
+    async def scenario():
+        adapter = KrakenAdapter()
+        instrument = replace(
+            synthetic_instrument(
+                venue="kraken", api_family="spot-v2", native_symbol="BTC/USD"
+            ),
+            native_asset_id="XXBTZUSD",
+        )
+        books, events = [], []
+        feed = FeedSupervisor(
+            adapter,
+            instrument,
+            SubscriptionKey.for_instrument(instrument, depth=25),
+            config=SupervisorConfig(queue_count=1),
+            callbacks=FeedCallbacks(book=books.append, events=events.extend),
+        )
+        peer = supervisor(channel="trades")
+        peer._start_epoch(False)
+        await peer._process(
+            peer.boundary.frame(
+                peer.stream_id, peer.connection_id, peer.epoch, "ws", "peer", b"trade1"
+            )
+        )
+        peer_epoch, peer_valid = peer.epoch, peer.last_valid
+        checksum = zlib.crc32(b"101010009901000") & 0xFFFFFFFF
+        snapshot = (
+            b'{"channel":"book","type":"snapshot","data":[{"symbol":"BTC/USD",'
+            b'"bids":[{"price":"99.0","qty":"1.000"}],'
+            b'"asks":[{"price":"101.0","qty":"1.000"}],"checksum":'
+            + str(checksum).encode()
+            + b"}]}"
+        )
+        delta = snapshot.replace(b'"snapshot"', b'"update"')
+
+        async def process(body, *, rest=False):
+            frame = feed.boundary.frame(
+                feed.stream_id,
+                feed.connection_id,
+                feed.epoch,
+                "rest" if rest else "ws",
+                adapter.snapshot_request(instrument, feed.key).endpoint_id
+                if rest
+                else adapter.websocket_url,
+                body,
+            )
+            await feed._process(frame)
+            return frame
+
+        feed._start_epoch(False)
+        old = await process(snapshot)
+        initial = feed.book
+        assert initial.quality.integrity == "valid"
+        if fault == "checksum":
+            corrupt = delta.replace(str(checksum).encode(), str(checksum ^ 1).encode())
+            with pytest.raises(FeedFault, match="checksum_mismatch"):
+                await process(corrupt)
+        elif fault == "disconnect":
+
+            class ClosedSocket:
+                def __aiter__(self):
+                    return self
+
+                async def __anext__(self):
+                    raise StopAsyncIteration
+
+            await feed._reader(ClosedSocket(), adapter.websocket_url, feed.epoch)
+        else:
+            feed._receive(delta, "ws", adapter.websocket_url, feed.epoch)
+            feed._receive(delta, "ws", adapter.websocket_url, feed.epoch)
+        assert feed._fault.is_set()
+        assert feed.book.quality.integrity == "invalid"
+        after_fault = len(books)
+        with pytest.raises(FeedFault):
+            await process(delta)
+        assert len(books) == after_fault
+        feed._gap(feed._fault_reason)
+
+        # An independent REST observation is useful, but cannot repair WS continuity.
+        feed._start_epoch(True)
+        await process(
+            b'{"error":[],"result":{"XXBTZUSD":{"bids":[["99.0","1.000",1]],'
+            b'"asks":[["101.0","1.000",1]]}}}',
+            rest=True,
+        )
+        rest_book = feed.book
+        assert rest_book.quality.lifecycle == "degraded"
+        assert not rest_book.quality.capabilities.exact_event_flow
+        feed._start_epoch(False)
+        with pytest.raises(FeedFault):
+            await process(delta)
+        assert feed.book is None or feed.book.quality.integrity != "valid"
+
+        feed._gap(feed._fault_reason)
+        feed._start_epoch(False)
+        await feed._process(old)
+        assert feed.book is None
+        native_frame = await process(snapshot)
+        assert feed.book.quality.integrity == "valid"
+        assert feed.book.quality.source_mode == "ws_delta"
+        assert (
+            feed.book.connection_epoch
+            > rest_book.connection_epoch
+            > initial.connection_epoch
+        )
+        assert feed.book.segment_id not in (initial.segment_id, rest_book.segment_id)
+        assert feed.book.quality.continuous_since_ordinal == native_frame.ingest_ordinal
+        if fault == "overflow":
+            assert not feed.book.quality.capture_complete
+        assert (
+            peer._valid and peer.epoch == peer_epoch and peer.last_valid == peer_valid
+        )
+        assert any(isinstance(event.payload, Gap) for event in events)
+
+    asyncio.run(scenario())
+
+
+def test_kraken_history_heartbeat_and_duplicate_do_not_establish_live_trade_epoch():
+    from src.workstation.adapters.kraken import KrakenAdapter
+
+    async def scenario():
+        instrument = synthetic_instrument(
+            venue="kraken", api_family="spot-v2", native_symbol="BTC/USD"
+        )
+        events = []
+        feed = FeedSupervisor(
+            KrakenAdapter(),
+            instrument,
+            SubscriptionKey.for_instrument(instrument, channel="trades"),
+            callbacks=FeedCallbacks(events=events.extend),
+        )
+
+        async def process(body):
+            await feed._process(
+                feed.boundary.frame(
+                    feed.stream_id,
+                    feed.connection_id,
+                    feed.epoch,
+                    "ws",
+                    feed.adapter.websocket_url,
+                    body,
+                )
+            )
+
+        history = (
+            b'{"channel":"trade","type":"snapshot","data":[{"symbol":"BTC/USD",'
+            b'"trade_id":1,"price":"100","qty":"1","side":"buy"}]}'
+        )
+        live = history.replace(b'"snapshot"', b'"update"').replace(
+            b'"trade_id":1', b'"trade_id":2'
+        )
+        feed._start_epoch(False)
+        await process(history)
+        await process(b'{"channel":"heartbeat"}')
+        assert not feed._valid
+        await process(live)
+        assert feed._valid
+        feed._gap("ws_closed")
+        feed._start_epoch(False)
+        await process(live)
+        await process(b'{"channel":"heartbeat"}')
+        assert not feed._valid
+        trades = [event.payload for event in events if isinstance(event.payload, Trade)]
+        assert len(trades) == 2
+        assert trades[0].is_subscription_history
+        assert not trades[1].is_subscription_history
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", [403, 451, 404, 410])
+@pytest.mark.parametrize("source", ["ws", "rest", "fallback"])
+def test_admitted_denial_is_terminal_without_fallback_or_retry(status, source):
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    async def scenario():
+        denied = asyncio.Event()
+        attempts, requests = [], []
+        reason = "blocked" if status in (403, 451) else "unsupported"
+
+        def connect(*args, **kwargs):
+            attempts.append(status)
+            if source == "fallback":
+                raise OSError("authored disconnect")
+            raise InvalidStatus(Response(status, "authored refusal", Headers()))
+
+        async def fetch(request):
+            requests.append(request)
+            raise PublicTransportError(
+                reason, status=status, endpoint_id=request.endpoint_id
+            )
+
+        def diagnostic(value):
+            if value.endswith(reason):
+                denied.set()
+
+        feed = supervisor(
+            adapter=FixtureAdapter(ws=source != "rest"),
+            ws_connect=connect,
+            http_fetch=fetch,
+            config=fast_config(ws_failures_before_rest=1),
+            callbacks=FeedCallbacks(diagnostic=diagnostic),
+        )
+        task = asyncio.create_task(feed.run())
+        try:
+            await asyncio.wait_for(denied.wait(), 1)
+            assert feed.lifecycle == reason
+            assert str(status) in feed.diagnostic_detail
+            assert feed.provider_http_status == status
+            assert len(requests) == (0 if source == "ws" else 1)
+            assert not task.done()
+            feed.request_stop()
+            await asyncio.wait_for(task, 1)
+            assert len(attempts) == (0 if source == "rest" else 1)
+            assert len(requests) == (0 if source == "ws" else 1)
+            # Recorder teardown/re-attachment restarts this same admitted owner.
+            # It cannot turn a terminal provider refusal into a fresh attempt.
+            denied.clear()
+            restarted = asyncio.create_task(feed.run())
+            await asyncio.wait_for(denied.wait(), 1)
+            assert feed.lifecycle == reason
+            assert len(attempts) == (0 if source == "rest" else 1)
+            assert len(requests) == (0 if source == "ws" else 1)
+            feed.request_stop()
+            await asyncio.wait_for(restarted, 1)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("dated", [False, True])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_ws_retry_deadline_precedes_reconnect_and_delegated_rest(
+    monkeypatch, status, dated, fallback
+):
+    from email.utils import formatdate
+    from types import SimpleNamespace
+
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    from src.workstation import ingestion, transport
+
+    async def scenario():
+        now = [1000.0]
+        monkeypatch.setattr(
+            ingestion,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: now[0],
+                monotonic_ns=time.monotonic_ns,
+                time_ns=time.time_ns,
+            ),
+        )
+        monkeypatch.setattr(transport, "time", SimpleNamespace(time=lambda: 1000.0))
+        header = formatdate(1120, usegmt=True) if dated else "120"
+        waiting, release, resumed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        attempts, requests, waits = [], [], []
+
+        def connect(*args, **kwargs):
+            attempts.append(now[0])
+            if len(attempts) == 1:
+                raise InvalidStatus(
+                    Response(
+                        status, "authored cooldown", Headers({"Retry-After": header})
+                    )
+                )
+            resumed.set()
+            return FixtureSocket()
+
+        async def fetch(request):
+            requests.append(now[0])
+            resumed.set()
+            await asyncio.Event().wait()
+
+        async def cooldown(delay):
+            waits.append(delay)
+            waiting.set()
+            await release.wait()
+
+        feed = supervisor(
+            adapter=FixtureAdapter(snapshot=fallback),
+            ws_connect=connect,
+            http_fetch=fetch,
+            config=fast_config(ws_failures_before_rest=1),
+        )
+        monkeypatch.setattr(feed, "_cooldown", cooldown)
+        task = asyncio.create_task(feed.run())
+        try:
+            await asyncio.wait_for(waiting.wait(), 1)
+            assert waits == [120]
+            assert attempts == [1000] and requests == []
+            assert feed._ws_retry_until == 1120
+            assert feed.provider_http_status == status
+            now[0] = 1120
+            release.set()
+            await asyncio.wait_for(resumed.wait(), 1)
+            assert attempts == ([1000] if fallback else [1000, 1120])
+            assert requests == ([1120] if fallback else [])
+            feed.request_stop()
+            await asyncio.wait_for(task, 1)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_duplicate_retry_after_headers_honor_longest_valid_deadline(monkeypatch):
+    from email.utils import formatdate
+    from types import SimpleNamespace
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+    from src.workstation import ingestion, transport
+
+    async def scenario():
+        monkeypatch.setattr(
+            ingestion,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: 1000.0,
+                monotonic_ns=time.monotonic_ns,
+                time_ns=time.time_ns,
+            ),
+        )
+        monkeypatch.setattr(transport, "time", SimpleNamespace(time=lambda: 1000.0))
+        observed = asyncio.Event()
+        calls = []
+
+        def connect(*args, **kwargs):
+            calls.append(args)
+            raise InvalidStatus(
+                Response(
+                    503,
+                    "authored cooldown",
+                    Headers(
+                        [
+                            ("Retry-After", "not-a-date"),
+                            ("Retry-After", "120"),
+                            ("Retry-After", formatdate(1150, usegmt=True)),
+                            ("Retry-After", "-1"),
+                        ]
+                    ),
+                )
+            )
+
+        feed = supervisor(
+            ws_connect=connect,
+            config=fast_config(ws_failures_before_rest=1),
+            callbacks=FeedCallbacks(diagnostic=lambda _: observed.set()),
+        )
+        task = asyncio.create_task(feed.run())
+        try:
+            await asyncio.wait_for(observed.wait(), 1)
+            assert len(calls) == 1
+            assert feed.provider_http_status == 503
+            assert feed._ws_retry_until == 1150
+            assert feed.retry_status(1000.0) == (
+                1150 * 1_000_000_000,
+                150 * 1_000_000_000,
+            )
+            feed.request_stop()
+            await asyncio.wait_for(task, 1)
+            assert len(calls) == 1
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_fresh_admission_keeps_exact_cooldown_without_poisoning_peer(tmp_path):
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    async def scenario():
+        catalog, instrument = make_catalog()
+        peer = synthetic_instrument(base="ETH")
+        catalog.instruments.apply_metadata(
+            MetadataSnapshot("fixture", 2, "synthetic", (instrument, peer))
+        )
+        key = SubscriptionKey.for_instrument(instrument)
+        peer_key = SubscriptionKey.for_instrument(peer)
+        attempted = asyncio.Event()
+        peer_started = asyncio.Event()
+        attempts = []
+
+        def connect(*args, **kwargs):
+            attempts.append(time.monotonic())
+            if len(attempts) == 1:
+                attempted.set()
+                raise InvalidStatus(
+                    Response(
+                        429,
+                        "authored cooldown",
+                        Headers({"Retry-After": "120"}),
+                    )
+                )
+            peer_started.set()
+            return FixtureSocket(repeat=b"ack")
+
+        registry = SubscriptionRegistry(
+            catalog,
+            supervisor_factory=lambda *args, **kwargs: FeedSupervisor(
+                *args,
+                **kwargs,
+                ws_connect=connect,
+            ),
+            lock_path=tmp_path / "collector",
+            config=fast_config(ws_failures_before_rest=1),
+        )
+        try:
+            await registry.acquire("browser", key)
+            await asyncio.wait_for(attempted.wait(), 1)
+
+            async def cooldown_sample():
+                while registry.snapshot()[0].retry_remaining_ns is None:
+                    await asyncio.sleep(0)
+
+            await asyncio.wait_for(cooldown_sample(), 1)
+            assert registry.snapshot()[0].provider_http_status == 429
+            await registry.release_client("browser")
+            await registry.acquire("peer", peer_key)
+            await asyncio.wait_for(peer_started.wait(), 1)
+            await registry.acquire("browser-new", key)
+
+            async def readmitted_deadline():
+                while True:
+                    scoped = next(row for row in registry.snapshot() if row.key == key)
+                    if scoped.retry_remaining_ns is not None:
+                        return scoped
+                    await asyncio.sleep(0)
+
+            scoped = await asyncio.wait_for(readmitted_deadline(), 1)
+            assert len(attempts) == 2
+            assert scoped.provider_http_status is None
+            assert scoped.retry_remaining_ns is not None
+            assert scoped.retry_after_mono_ns is not None
+            assert scoped.retry_remaining_ns > 0
+        finally:
+            await registry.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("source", ["ws", "http"])
+def test_owner_stop_interrupts_long_retry_without_another_operation(source):
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    async def scenario():
+        waiting = asyncio.Event()
+        attempts = []
+
+        def connect(*args, **kwargs):
+            attempts.append("ws")
+            raise InvalidStatus(
+                Response(503, "authored cooldown", Headers({"Retry-After": "3600"}))
+            )
+
+        async def fetch(request):
+            attempts.append("http")
+            raise PublicTransportError("server_error", status=503, retry_after=3600)
+
+        feed = supervisor(
+            adapter=FixtureAdapter(ws=source == "ws"),
+            ws_connect=connect,
+            http_fetch=fetch,
+            callbacks=FeedCallbacks(diagnostic=lambda reason: waiting.set()),
+        )
+        task = asyncio.create_task(feed.run())
+        try:
+            await asyncio.wait_for(waiting.wait(), 1)
+            feed.request_stop()
+            await asyncio.wait_for(task, 1)
+            assert attempts == [source]
+            assert not feed._running
+            cooling = asyncio.Event()
+            original_cooldown = feed._cooldown
+
+            async def observe_cooldown(delay):
+                assert delay > 0
+                cooling.set()
+                await original_cooldown(delay)
+
+            feed._cooldown = observe_cooldown
+            restarted = asyncio.create_task(feed.run())
+            await asyncio.wait_for(cooling.wait(), 1)
+            assert attempts == [source]
+            feed.request_stop()
+            await asyncio.wait_for(restarted, 1)
+            assert attempts == [source]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_snapshot_owner_receives_retry_deadline_before_bootstrap_timeout(monkeypatch):
+    from src.workstation import ingestion
+
+    async def scenario():
+        failed = asyncio.Event()
+        calls = []
+
+        async def fetch(request, *, attempts):
+            calls.append(attempts)
+            raise PublicTransportError("server_error", status=503, retry_after=120)
+
+        monkeypatch.setattr(ingestion, "fetch_public", fetch)
+        feed = supervisor(
+            adapter=FixtureAdapter(ws=False),
+            config=fast_config(),
+            callbacks=FeedCallbacks(diagnostic=lambda reason: failed.set()),
+        )
+        started = time.monotonic()
+        task = asyncio.create_task(feed.run())
+        try:
+            await asyncio.wait_for(failed.wait(), 1)
+            assert calls == [1]
+            assert feed._http_retry_until >= started + 120
+            feed.request_stop()
+            await asyncio.wait_for(task, 1)
+            assert calls == [1]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_decode_gap_invalidates_book_before_slow_socket_close():
+    async def scenario():
+        closing, release = asyncio.Event(), asyncio.Event()
+
+        class SlowCloseSocket(FixtureSocket):
+            async def __aexit__(self, *args):
+                closing.set()
+                await release.wait()
+                self.closed = True
+
+        socket = SlowCloseSocket([b"ok", b"bad"])
+        feed = supervisor(
+            ws_connect=lambda *args, **kwargs: socket,
+            config=fast_config(),
+        )
+        task = asyncio.create_task(feed._ws_session())
+        try:
+            await asyncio.wait_for(closing.wait(), 1)
+            assert feed.book is not None
+            assert feed.book.quality.integrity == "invalid"
+            assert feed.book.quality.continuous_since_ordinal is None
+            assert feed.book.quality.reason_codes == ("decode:bad_json",)
+            assert not socket.closed
+            release.set()
+            with pytest.raises(FeedFault, match="decode:bad_json"):
+                await asyncio.wait_for(task, 1)
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("source", ["ws", "http"])
+@pytest.mark.parametrize("status", [403, 404, 429, 503])
+@pytest.mark.parametrize("restart", ["attach", "detach"])
+def test_response_policy_survives_recorder_restart_before_parent_handling(
+    monkeypatch, tmp_path, source, status, restart
+):
+    from types import SimpleNamespace
+
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    from src.workstation import ingestion, subscriptions
+    from src.workstation.adapters.kraken import KrakenAdapter
+    from src.workstation.recording import Recorder, RecorderLimits
+    from src.workstation.subscriptions import RecorderBinding
+    from tools.pr10_controlled import (
+        PRIMARY,
+        book_payload,
+        encoded,
+        metadata,
+        trade_payload,
+    )
+
+    async def scenario():
+        now = [1000.0]
+        monkeypatch.setattr(
+            ingestion,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: now[0],
+                monotonic_ns=time.monotonic_ns,
+                time_ns=time.time_ns,
+            ),
+        )
+        monkeypatch.setattr(
+            subscriptions, "time", SimpleNamespace(monotonic=lambda: now[0])
+        )
+
+        class HttpOnlyBookAdapter(KrakenAdapter):
+            def ws_endpoint(self, instrument, key):
+                endpoint = super().ws_endpoint(instrument, key)
+                # Only transport selection is injected. Metadata, decoding and
+                # reducer identity remain reconstructible by the native adapter.
+                return None if key.channel == "book" else endpoint
+
+        adapter = HttpOnlyBookAdapter() if source == "http" else KrakenAdapter()
+        catalog = AdapterCatalog()
+        catalog.adapters[adapter.venue] = adapter
+        catalog.instruments.apply_metadata(metadata(adapter))
+        instrument = catalog.instruments.get(PRIMARY)
+        key = SubscriptionKey.for_instrument(instrument, depth=25)
+        peer_key = SubscriptionKey.for_instrument(instrument, channel="trades")
+        reason = {
+            403: "blocked",
+            404: "unsupported",
+            429: "rate_limited",
+            503: "server_error",
+        }[status]
+        terminal = status in (403, 404)
+        deadline = (1120 * 1_000_000_000, 120 * 1_000_000_000)
+        wall_ns = 1_700_000_000_000_000_000
+        ws_book = book_payload(instrument.native_symbol, 1, wall_ns, snapshot=True)
+        ws_trade = trade_payload(instrument.native_symbol, 1, wall_ns)
+        rest_book = encoded(
+            {
+                "error": [],
+                "result": {
+                    instrument.native_asset_id: {
+                        "bids": [["60000", "2", 1_700_000_000]],
+                        "asks": [["60001", "2", 1_700_000_000]],
+                    }
+                },
+            }
+        )
+        received, peer_delivered, recovered = (
+            asyncio.Event(),
+            asyncio.Event(),
+            asyncio.Event(),
+        )
+        handoff = asyncio.Event()
+        policy_waits = asyncio.Queue()
+        attempts, published_policy = [], []
+
+        class PausedHandoffSupervisor(FeedSupervisor):
+            held = False
+
+            async def _ws_session(self):
+                try:
+                    await super()._ws_session()
+                except FeedFault as exc:
+                    if (
+                        self.key == key
+                        and source == "ws"
+                        and not self.held
+                        and exc.args == (reason,)
+                        and isinstance(exc.__cause__, InvalidStatus)
+                        and exc.__cause__.response.status_code == status
+                        and self.provider_http_status == status
+                        and self.retry_status(now[0]) == deadline
+                    ):
+                        self.held = True
+                        received.set()
+                        # The real receiving child has handled the response,
+                        # but its owner cannot yet see the failed session.
+                        await handoff.wait()
+                    raise
+
+            async def _snapshot(self, request, epoch):
+                await super()._snapshot(request, epoch)
+                if (
+                    self.key == key
+                    and source == "http"
+                    and not self.held
+                    and self._fault_reason == "snapshot:" + reason
+                    and self.provider_http_status == status
+                    and self.retry_status(now[0]) == deadline
+                ):
+                    self.held = True
+                    received.set()
+                    # REST fault publication already happened in this child.
+                    await handoff.wait()
+
+            async def _terminal(self, failure):
+                if self.key == key:
+                    policy_waits.put_nowait(("terminal", failure, None))
+                return await super()._terminal(failure)
+
+            async def _cooldown(self, delay):
+                if self.key != key:
+                    await super()._cooldown(delay)
+                elif delay > 0 and not self._stop_requested:
+                    release = asyncio.Event()
+                    policy_waits.put_nowait(("cooldown", delay, release))
+                    await release.wait()
+                    now[0] += delay
+
+        def factory(adapter, selected_instrument, selected_key, **kwargs):
+            refused = False
+
+            def response(transport):
+                nonlocal refused
+                assert transport == (source if selected_key == key else "ws")
+                attempts.append((selected_key.channel, transport, now[0]))
+                if selected_key == key and not refused:
+                    refused = True
+                    if transport == "ws":
+                        raise InvalidStatus(
+                            Response(
+                                status,
+                                "authored refusal",
+                                Headers({"Retry-After": "120"}),
+                            )
+                        )
+                    raise PublicTransportError(reason, status=status, retry_after=120)
+                if selected_key == peer_key:
+                    return ws_trade
+                return ws_book if transport == "ws" else rest_book
+
+            class ResponseSocket(FixtureSocket):
+                async def __aenter__(self):
+                    self.messages.append(response("ws"))
+                    return await super().__aenter__()
+
+                async def __anext__(self):
+                    if self.messages:
+                        return self.messages.pop(0)
+                    await asyncio.Event().wait()
+                    raise StopAsyncIteration
+
+            async def fetch(request):
+                assert selected_key == key
+                assert request == adapter.snapshot_request(
+                    selected_instrument, selected_key
+                )
+                return response("http")
+
+            return PausedHandoffSupervisor(
+                adapter,
+                selected_instrument,
+                selected_key,
+                **kwargs,
+                ws_connect=lambda *args, **options: ResponseSocket(),
+                http_fetch=fetch,
+            )
+
+        registry = SubscriptionRegistry(
+            catalog,
+            supervisor_factory=factory,
+            lock_path=tmp_path / "collector",
+            config=SupervisorConfig(
+                ws_failures_before_rest=1,
+                ack_timeout=1000,
+                snapshot_timeout=1000,
+                silence_timeout=1000,
+                valid_data_timeout=1000,
+            ),
+        )
+
+        def observe(events, books):
+            for event in events:
+                if isinstance(event.payload, Trade):
+                    peer_delivered.set()
+                if (
+                    isinstance(event.payload, Gap)
+                    and event.payload.reason_code == "snapshot:" + reason
+                ):
+                    feed = registry._entries[key].supervisor
+                    published_policy.append(
+                        (
+                            feed.provider_http_status,
+                            feed._terminal_reason,
+                            feed.retry_status(now[0]),
+                        )
+                    )
+            if any(
+                book.key == key and book.quality.integrity == "valid" for book in books
+            ):
+                recovered.set()
+
+        unsubscribe = registry.subscribe_processed(observe)
+        recorder = Recorder(
+            tmp_path / "captures",
+            session_id=registry.session_id,
+            clock_id=registry.clock_id,
+            config=registry.recording_config,
+            limits=RecorderLimits(min_free_bytes=0),
+            provenance="authored native Kraken refusal at recorder restart",
+        )
+        binding = None
+        try:
+            if restart == "detach":
+                binding = await asyncio.wait_for(
+                    RecorderBinding.start(registry, recorder, (key,)), 2
+                )
+            await registry.acquire("browser", key)
+            await asyncio.wait_for(received.wait(), 1)
+            feed = registry._entries[key].supervisor
+            old_owner = registry._entries[key].task
+            assert not old_owner.done() and feed.reconnects == 0
+            assert feed.provider_http_status == status
+            assert feed._terminal_reason == (reason if terminal else None)
+            assert feed.retry_status(now[0]) == deadline
+            assert policy_waits.empty()
+            if source == "http":
+                assert published_policy == [
+                    (status, reason if terminal else None, deadline)
+                ]
+
+            # Same origin and instrument, but a separate channel must remain usable.
+            await registry.acquire("unrelated", peer_key)
+            await asyncio.wait_for(peer_delivered.wait(), 1)
+            peer = registry._entries[peer_key].supervisor
+            peer_epoch = peer.epoch
+            assert peer.retry_status(now[0]) == (None, None)
+            assert peer._terminal_reason is None
+            assert peer._valid and peer.capture_complete
+
+            if restart == "attach":
+                binding = await asyncio.wait_for(
+                    RecorderBinding.start(registry, recorder, (key,)), 2
+                )
+            else:
+                await asyncio.wait_for(binding.stop(), 2)
+                binding = None
+            assert old_owner.cancelled()
+            assert registry._entries[key].supervisor is feed
+            kind, value, release = await asyncio.wait_for(policy_waits.get(), 1)
+            assert attempts == [("book", source, 1000), ("trades", "ws", 1000)]
+            assert peer.epoch == peer_epoch
+            assert peer._terminal_reason is None
+            assert peer.retry_status(now[0]) == (None, None)
+            assert peer._valid and peer.capture_complete
+            if terminal:
+                assert kind == "terminal" and value == reason
+                assert feed.lifecycle == reason
+                assert not recovered.is_set()
+            else:
+                assert kind == "cooldown" and value == 120
+                # No operation occurred during cancellation, restart, or the
+                # owned wait. Only releasing its full deadline permits intake.
+                assert now[0] == 1000
+                release.set()
+                await asyncio.wait_for(recovered.wait(), 1)
+                assert attempts == [
+                    ("book", source, 1000),
+                    ("trades", "ws", 1000),
+                    ("book", source, 1120),
+                ]
+                assert feed.book.quality.integrity == "valid"
+                assert feed.book.quality.source_mode == (
+                    "rest_snapshot" if source == "http" else "ws_delta"
+                )
+                assert feed.reconnects == 0
+                assert peer.epoch == peer_epoch and peer._valid
+            assert feed.capture_complete
+        finally:
+            if binding is not None:
+                await asyncio.wait_for(binding.stop(), 2)
+            unsubscribe()
+            await asyncio.wait_for(registry.close(), 2)
+            manifest = await asyncio.wait_for(recorder.finalize(), 2)
+        assert manifest.complete, manifest.incomplete_reasons
 
     asyncio.run(scenario())

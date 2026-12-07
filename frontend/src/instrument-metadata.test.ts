@@ -20,11 +20,11 @@ function scope(instrument: Instrument): Pick<Frame, 'session_id' | 'generation' 
     selection: { instrument_id: instrument.instrument_id, metadata_status: instrument.metadata_status, metadata_version: instrument.metadata_version } };
 }
 
-test('live startup accepts unknown protocol candidates without inventing native precision', () => {
+test('live startup never substitutes protocol seeds for the exact reference market', () => {
   const bybit = candidate();
   const binance = candidate('binance-global');
-  assert.equal(initialLiveInstrument([bybit]), bybit);
-  assert.equal(initialLiveInstrument([bybit, binance]), binance);
+  assert.equal(initialLiveInstrument([bybit]), undefined);
+  assert.equal(initialLiveInstrument([bybit, binance]), undefined);
   for (const instrument of [bybit, binance]) {
     assert.equal(selectableInstrument(instrument), true);
     assert.equal(metadataVerified(scope(instrument)), false);
@@ -34,10 +34,21 @@ test('live startup accepts unknown protocol candidates without inventing native 
   }
 });
 
-test('startup excludes forbidden states and blocked candidates while retaining accessible verified preference', () => {
-  const unverified = candidate();
-  const verified = candidate('hyperliquid', { native_symbol: 'BTC', market_type: 'perpetual', status: 'active', data_access: 'available', metadata_status: 'verified', metadata_version: 'verified-1', tick_size: '1', lot_size: '0.001' });
+test('startup requires eligible verified exact Kraken metadata, not a similar venue or quote', () => {
+  const unverified = candidate('kraken', { instrument_id: 'kraken:spot-v2:spot:BTC/USD', native_symbol: 'BTC/USD',
+    quote: { asset_id: 'USD', ticker: 'USD', native_token_id: null } });
+  const verified = { ...unverified, status: 'active', data_access: 'available', metadata_status: 'verified' as const,
+    metadata_version: 'verified-1', tick_size: '0.1', lot_size: '0.00000001' };
   assert.equal(initialLiveInstrument([candidate('binance-global'), verified]), verified);
+  assert.equal(initialLiveInstrument([unverified]), undefined);
+  assert.equal(initialLiveInstrument([{ ...verified, data_access: 'unknown' }])?.instrument_id, verified.instrument_id);
+  assert.equal(initialLiveInstrument([{ ...verified, data_access: 'blocked' }]), undefined);
+  for (const data_access of ['unsupported', 'unavailable']) {
+    assert.equal(selectableInstrument({ ...verified, data_access }), false);
+    assert.equal(initialLiveInstrument([{ ...verified, data_access }]), undefined);
+  }
+  assert.equal(initialLiveInstrument([{ ...verified, instrument_id: 'kraken:spot-v2:spot:BTC/USDT' }]), undefined);
+  assert.equal(initialLiveInstrument([{ ...verified, instrument_id: 'coinbase:spot:spot:BTC-USD' }]), undefined);
   assert.equal(metadataVerified(scope(verified)), true);
   for (const status of ['suspended', 'delisted', 'unavailable']) {
     assert.equal(selectableInstrument({ ...unverified, status }), false);

@@ -4,37 +4,32 @@ Public crypto observation, exact analysis, recording/replay and **simulated**
 trading. No exchange orders, credentials or wallet are involved. Engineering
 stabilization is not live-execution certification; current verification status
 is in [STABILITY_REVIEW](STABILITY_REVIEW.md).
+For the shorter PR10 path, use the [offline operator entry](live-market-reliability-pr10/README.md):
+exact market/pins, independent readiness and 2D price-aligned inspection.
+
 
 ## 1. Start, update and keep your data
 
-Use Python **3.13.5**, uv **0.8.4**, Node **22.22.0** and npm **10.9.4**.
-From the repository root:
+Follow the [ordinary offline demo instructions](live-market-reliability-pr10/README.md#ordinary-offline-demo)
+using existing locked Python **3.13.5**, uv **0.8.4**, Node **22.22.0** and npm
+**10.9.4**. It builds the real frontend and serves it with a cleared environment,
+fresh private output/state and no live-collection flag. Open
+**http://127.0.0.1:8000/**. Keep one backend process/worker; no production Node
+server is needed. The initial paused source is explicitly synthetic.
 
-```sh
-uv python install 3.13.5
-uv sync --locked --python 3.13.5 --group dev
-npm --prefix frontend ci
-npm --prefix frontend run build
-uv run --locked --offline --no-sync python -m src.workstation.cli serve --network --state-dir data/workstation-state
-```
-
-Open **http://127.0.0.1:8000/**. Python serves the built frontend and public feeds;
-there is no production Node server. Keep one backend process/worker. Live startup
-does **not** start a recording. Keep `data/workstation-state`: it holds managed
-recordings, paper archives, journal and research. Back it up with the server
-stopped; do not delete it to fix a chart.
+Keep the chosen state directory: it holds managed recordings, paper archives,
+journal and research. Back it up with the server stopped; never delete it to
+fix a chart. The CLI's ordinary default is `data/workstation-state`, but the
+PR10 offline route deliberately uses new private state, not an existing account.
 
 For an update, first stop/finalize your recordings and inspect their status,
 retain paper run IDs/audits, then shut down your server normally. Preserve any
 local changes; only fast-forward a clean checkout:
 
-```sh
-git pull --ff-only
-uv sync --locked --python 3.13.5 --group dev
-npm --prefix frontend ci
-npm --prefix frontend run build
-uv run --locked --offline --no-sync python -m src.workstation.cli serve --network --state-dir data/workstation-state
-```
+Use `git pull --ff-only` only after preserving local work, then repeat the locked
+offline build steps. Restore an existing state directory only deliberately.
+Do not turn an update into a live launch: [live admission is blocked](live-market-reliability-pr10/live-admission.md),
+and ordinary `serve --network` cannot enforce the proposed bounded grant.
 
 If Git refuses, resolve your local work rather than resetting it. Reloading the
 page or restarting creates a new session, **not** adoption of an old live paper
@@ -61,26 +56,31 @@ Open an incident disclosure for its reason and recovery controls; use **System**
 
 | Task | Action and meaning |
 | --- | --- |
-| Observe live | Start with `--network`; select live in **Source / workspace → Data source**. Provider access/readiness still applies. |
-| Practice offline | Omit `--network`. The synthetic demo starts paused; **Play** advances invented fixture data. |
+| Observe live | Not authorized by this guide. Resolve [live-admission prerequisites](live-market-reliability-pr10/live-admission.md) first; do not start an ordinary network backend. |
+| Practice offline | Use the ordinary offline demo. It starts paused; **Play** advances synthetic fixture data. |
 | Replay a managed capture | Inspect it in **Capture & Replay**, then choose **Load recording** on a ready eligible row to replace this document’s session. Inspecting does not load; **Play** advances the admitted replay. |
 | Register an existing capture | Start with `serve --capture /absolute/path/to/capture --state-dir data/workstation-state`. The recording library also lists registered sources; they are not owned managed captures. |
 
 `/?source=live` or `/?source=<catalog ID>` overrides saved source preference.
-An unavailable requested source never silently becomes demo. Explicit **Ticker
-history** can request current public REST data even without `--network`; use
-Observed flow for causal/offline replay evidence.
+An unavailable requested source never silently becomes demo. Demo and replay
+refuse **Ticker history** before any provider request. Use **Observed flow**
+for candles built from the admitted session prefix.
 
-1. Choose **Market: Spot / Perp**, then **Instrument** and **Venue**. Search accepts
-   normalized symbols and venue names; inspect **Source & instrument details**
-   for exact native ID, quote, settlement, contract units and metadata status.
-2. **All spot / All perps** chooses a display cohort. Footprint, observed candles
-   and studies use that cohort; financial actions and ticker candles target the
-   exact primary. A single-venue **display** is not a promise that the backend
-   stops collecting the session's other owned channels.
-3. Read quality reasons. **Streaming-only metadata** allows observation but does
-   not supply verified tick/lot/order rules for costs or paper. Chart activity,
-   book readiness, ordered-trade readiness and financial eligibility differ.
+1. Open **Watchlist → Pinned markets** or **Discover all**. Choose an exact row;
+   inspect its native ID, venue, quote/settlement and separate book/trade readiness.
+   A fresh live selection is only verified eligible Kraken BTC/USD spot
+   (`kraken:spot-v2:spot:BTC/USD`) when present. Saved unavailable exact identities
+   are refused; neither quote nor venue is silently replaced.
+2. **Pin / Unpin** saves identities separately from layouts and subscriptions.
+   **Add comparison / Remove comparison** explicitly controls another market's
+   book/trades; **Add context / Remove context** controls capable exact-native
+   context. Neither replaces primary nor resets its generation/history. The
+   primary defaults to two canonical keys only. Browsing, **Inspect market**,
+   filters, **All spot / All perps** and chart presentation never add subscriptions.
+3. Other venue metadata requires **Discover all → Venue to discover → Discover
+   this venue**, not background fanout. It is provider traffic, not part of the
+   offline route. Verified metadata, current book, non-history trade and financial
+   eligibility are separate; a selection response is not proof of readiness.
 
 **USD, USDT and USDC are distinct.** Indicative aggregate prices may combine
 quotes **without conversion**. They are not executable spreads or paper prices.
@@ -143,11 +143,12 @@ not include them. Another browser/profile or hostname has separate preferences.
   failure retains loaded bars. Kraken/Hyperliquid have bounded provider history;
   empty responses alone do not prove exhaustion.
 - **OI & funding** is opt-in for compatible **Observed flow**, not ticker time.
-  Inspect supplied instrument, units, interval and missing-data reasons. A related
-  Hyperliquid perpetual is labeled if it is not the selected instrument. Observed
-  funding is **not** Paper's funding model, and no unobserved history is backfilled.
+  A display toggle does not acquire context: explicitly **Add context** for a
+  capable exact-native product first. Inspect supplier, native units, payment
+  interval and missing-data reasons. No related perpetual is silently leased.
+  Observed funding is **not** Paper's model; absent history is never backfilled.
 
-Current external ticker history selected during replay is **not replay evidence**.
+Demo and replay refuse external venue history; neither fetches candles beyond the recorded frontier.
 Full controls: [Price action](TERMINAL.md#price-action).
 
 ### Footprint, liquidity, book and studies
@@ -169,6 +170,15 @@ chart time ranges** is separate. Price action's OHLC cursor is independent.
 Closed Inspector avoids expensive tables; reopen it for exact data. Offscreen
 presentation may pause while collection continues. [TERMINAL](TERMINAL.md) and
 [VISUALIZATION](VISUALIZATION.md) document gestures, clocks and coverage bounds.
+
+Shortest PR10 path: **Price → Inspect 2D resting + prints**, then **Inspector →
+Exact data / quality** for the native price/time and retained executions.
+Resting samples and actual prints have separate scales; blank intervals remain
+gaps. Use **Print-size scale ceiling**, not resting color, to size prints.
+**Inspect retained print** on Price keeps its receive/exchange clocks independent
+of the current book. **15m focus / Retained hour / Retained day** changes loaded
+price context only, not the observed flow/depth horizon or replay position.
+**System** retains raw clock/key/generation, gap, retry/response and reason detail.
 
 ## 5. Costs, risk and alerts
 

@@ -538,6 +538,8 @@ def test_overloaded_analytical_client_never_presents_silently_truncated_state(
             spec.stream_id for spec in source.descriptor.streams
         )
         session.live_keys = frozenset(spec.key for spec in source.descriptor.streams)
+        # This fixture owns every source lane; none is an optional comparison.
+        session.primary_keys = session.live_keys
         try:
             for _ in range(257):
                 batch = replay.step()[0]

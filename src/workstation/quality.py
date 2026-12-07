@@ -350,6 +350,9 @@ class TradeEvidence:
     healthy: bool = False
     reason_codes: tuple[str, ...] = ()
     continuity_scope: str = "validated_public_channel_not_matching_engine"
+    # Heartbeats may refresh channel health, but never this genuine-print clock.
+    last_print_mono_ns: int | None = None
+    last_print_dedup_key: str | None = None
 
     def __post_init__(self):
         for value in (
@@ -361,7 +364,13 @@ class TradeEvidence:
         ):
             text(value)
         nonnegative_int(self.connection_epoch)
-        for clock_ns in (self.established_mono_ns, self.last_validated_mono_ns):
+        if self.last_print_dedup_key is not None:
+            text(self.last_print_dedup_key)
+        for clock_ns in (
+            self.established_mono_ns,
+            self.last_validated_mono_ns,
+            self.last_print_mono_ns,
+        ):
             if clock_ns is not None:
                 nonnegative_int(clock_ns)
         if type(self.healthy) is not bool:

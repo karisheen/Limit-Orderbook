@@ -1,5 +1,14 @@
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import type { Frame } from '../src/api';
+
+async function confirmedPrimary(page: Page, frame: Frame) {
+  const context = page.getByRole('banner', { name: 'Market context', exact: true });
+  await expect(context).toBeVisible();
+  await expect(context).toHaveAttribute('data-primary-instrument', frame.selection.instrument_id!);
+  await expect(context).toHaveAttribute('data-session-id', frame.session_id);
+  await expect(context).toHaveAttribute('data-generation', frame.generation);
+}
 
 // Requires the actual backend serving a built terminal with its synthetic demo source.
 // No route interception, fixture overlay, fake WebSocket or duplicate economic engine.
@@ -11,8 +20,14 @@ test('exact selection, costs, replay and visible API errors', async ({ page }) =
   await page.getByLabel('Search instruments').fill('ETH');
   const instrument = page.locator('[data-instrument-id]').first();
   const id = await instrument.getAttribute('data-instrument-id');
+  const selection = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions')
+    && response.request().method() === 'POST' && response.request().postDataJSON().instrument_id === id);
   await instrument.click();
-  await expect(instrument).toHaveAttribute('aria-pressed', 'true');
+  const selectedResponse = await selection;
+  expect(selectedResponse.ok()).toBe(true);
+  const selectedFrame = await selectedResponse.json() as Frame;
+  expect(selectedFrame.selection.instrument_id).toBe(id);
+  await confirmedPrimary(page, selectedFrame);
   await expect(page.getByLabel('Search instruments')).toBeHidden();
   await expect(page.locator('summary').filter({ hasText: /^Watchlist$/ })).toBeFocused();
   await page.getByRole('tablist', { name: 'Chart workspace', exact: true }).getByRole('tab', { name: 'Native book & tape', exact: true }).click();
@@ -75,17 +90,33 @@ test('laptop workspace retains controls and reconnect replaces a session', async
   await page.locator('summary').filter({ hasText: /^Watchlist$/ }).click();
   await page.getByLabel('Search instruments').fill('SOL');
   const selected = page.locator('[data-instrument-id]').first();
+  const id = await selected.getAttribute('data-instrument-id');
+  const selection = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions')
+    && response.request().method() === 'POST' && response.request().postDataJSON().instrument_id === id);
   await selected.click();
-  await expect(selected).toHaveAttribute('aria-pressed', 'true');
+  const selectedResponse = await selection;
+  expect(selectedResponse.ok()).toBe(true);
+  const selectedFrame = await selectedResponse.json() as Frame;
+  expect(selectedFrame.selection.instrument_id).toBe(id);
+  await confirmedPrimary(page, selectedFrame);
+  await expect(page.getByRole('button', { name: /^Instrument:/ })).toContainText('SOL');
   await expect(page.getByLabel('Search instruments')).toBeHidden();
   await expect(page.locator('summary').filter({ hasText: /^Watchlist$/ })).toBeFocused();
   const created = page.waitForResponse(response => response.url().endsWith('/api/v1/sessions') && response.request().method() === 'POST');
   await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
   const sessionBefore = await page.locator('.telemetry').textContent();
   await page.getByLabel('Reconnect terminal').click();
-  const replacement = await (await created).json() as Frame;
+  const createdResponse = await created;
+  expect(createdResponse.ok()).toBe(true);
+  const replacement = await createdResponse.json() as Frame;
   await expect(page.locator('.status')).toContainText('Connected');
-  await expect(selected).toHaveAttribute('aria-pressed', 'true');
+  expect(replacement.selection.instrument_id).toBe(id);
+  expect(replacement.session_id).not.toBe(selectedFrame.session_id);
+  const scope = page.getByTestId('system-scope');
+  await expect(scope).toBeVisible();
+  await expect(scope).toHaveAttribute('data-primary-id', id!);
+  await expect(scope).toHaveAttribute('data-session-id', replacement.session_id);
+  await expect(scope).toHaveAttribute('data-generation', replacement.generation);
   await expect(page.locator('.telemetry')).toContainText(replacement.session_id.slice(0, 8));
   expect(sessionBefore).not.toContain(replacement.session_id.slice(0, 8));
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

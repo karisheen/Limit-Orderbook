@@ -1,5 +1,8 @@
 # Local terminal API (version 1)
 
+For the authorized offline launch and current live-admission limits, use the
+[PR10 operator entry](live-market-reliability-pr10/README.md).
+
 ## Start
 
 Install the repository's locked Python environment and build `frontend/` using its documented npm command. From the repository root:
@@ -17,18 +20,14 @@ market recording or full exchange book. The source descriptor says
 `synthetic: true`, `recording: false`; native identity is not rewritten.
 Initial presentation consumes bootstrap/early deliveries and pauses; remaining
 data is available through replay controls, not leaked into current windows.
-Explicit `source="venue_ohlcv"` candle requests can fetch public REST history
-without `--network`; the flag controls shared live discovery/collection, not
-all outbound HTTP.
+`source="venue_ohlcv"` requires an exact live selection. Demo and replay
+refuse it before provider I/O; their observed candles use only admitted trades.
 
 `/health/live` is available while memory preparation runs. Source catalog status is `loading` until generation finishes. Creating a demo session waits for that preparation, not durable capture generation or verification. This removes the durable path from first-data startup; it is not a measured startup-time guarantee.
 
 ```sh
 # Operator-authorized local paths become opaque managed HTTP source IDs.
 python -m src.workstation.cli serve --capture data/workstation/CAPTURE_ID
-
-# Explicit network opt-in: one shared live SubscriptionRegistry.
-python -m src.workstation.cli serve --network
 ```
 
 `serve --network` declares `preferred_source_id: 'live'`; offline startup declares
@@ -37,29 +36,29 @@ source readiness, or enable live collection on a server without `--network`. The
 uses URL `?source=<catalog ID>`, then an explicit saved source, then this server
 preference. `http://127.0.0.1:8000/?source=live` explicitly requests public live
 data; unavailable requests retain their error instead of substituting demo.
-Live session creation still requires an exact native instrument ID. When no
-instrument was explicitly saved for that source, the browser resolves one from
-the source-filtered catalog. Within entries with available access evidence (or
-all selectable entries when none has that evidence), it prefers Binance BTCUSDT
-spot, then Hyperliquid BTC perpetual, then another streamable native entry.
-It never sends a foreign demo instrument or weakens the API identity requirement.
+Live session creation still requires an exact native instrument ID. With no
+explicit saved selection, the browser selects only verified eligible Kraken
+BTC/USD spot, `kraken:spot-v2:spot:BTC/USD`, when present. Otherwise it reports
+selection unavailable and requires a deliberate exact choice. A saved missing,
+blocked or unsupported identity is refused, never substituted. Metadata
+verification does not establish book or trade readiness.
 
 Runtime-owned live catalogs seed 116 subscription candidates for 29 crypto assets
-across Binance spot/USDⓈ-M and Bybit spot/linear before asynchronous REST discovery. They carry
+across Binance spot/USDⓈ-M and Bybit spot/linear without automatic venue fanout. They carry
 `metadata_status="streaming_only"`, `status="unknown"`, null tick/lot sizes and
 explicit bundled provenance. Active products and these unknown-status candidates
 are streamable; suspended/delisted/unavailable products are not. Candidate presence
 does not establish current listing, access or valid market evidence.
 
-Only complete successful metadata families enrich the catalog. Successful families
-retire absent products; failed families retain candidates and their failure evidence.
-`VenueStatus.dependencies` records aggregate `metadata` plus `metadata:<api_family>`;
-mixed success is `degraded`/`partial`. A metadata HTTP failure is not a WebSocket
-failure. Source `reasons` retains these warnings without blocking candidate startup.
-Exact-product probes separately retain `probed_instrument_id` and `metadata:product`;
-their snapshot/trade/WebSocket evidence cannot certify other products or families.
-Discovery is cancelled and joined at runtime shutdown.
-See [adapter access and endpoints](ADAPTERS_ASIAN.md#metadata-and-identity).
+Live startup performs a single pair-specific Kraken BTC/USD metadata lookup,
+not broad catalog discovery. Its reference-only result does not certify other
+Kraken products or live channels. Other official venue catalogs require an
+explicit named `POST /discovery`; browsing and local catalog polling do not
+contact providers or start subscriptions. Only complete successful metadata
+families retire absent products; failures retain prior candidates and reasons.
+Metadata HTTP refusal is not proof of a WebSocket failure, but an explicitly
+blocked product cannot be silently attempted or replaced. Existing session
+metadata remains pinned. See [adapter access](ADAPTERS_ASIAN.md#metadata-and-identity).
 
 `--capture` may be repeated. The catalog verifies each capture using the released `RecordingReader`; incomplete/corrupt/unfinalized captures become unavailable with reasons, never healthy. Each client opens its own verified reader on its dedicated owner thread. Readers, SQLite connections, caches and iterators are never shared between threads or clients. There is no `verify=False` terminal path. Catalog IDs are opaque; operator-configured IDs are valid for this server lifetime, while managed recording IDs are rediscovered from the state directory. HTTP never accepts paths or SQL.
 
@@ -96,11 +95,14 @@ Requests reject unknown fields, numeric JSON economics, nonfinite decimals, exce
 | GET | `/health/live` | Process liveness only, `{live}`. |
 | GET | `/health/ready` | `{ready,reasons,sources}`; 503 until a ready source and synchronized active session exist, and whenever a required active session is ineligible. Reads completed immutable health evidence without publishing Frames, creating ACKs, changing access times, or treating a busy history/cost worker as a market-data fault. |
 | GET | `/instruments` | `{version:'1',instruments: Instrument[],sources: Source[],preferred_source_id:string}`. Optional `source_id` query selects that source's exact metadata versions; use it for active presentation. The unfiltered union is discovery only and must not override replay/live session metadata. Server preference is a startup hint, not a readiness claim. |
+| GET | `/discovery` | Local-only named venue metadata status `{enabled,reason,venues}`; no provider request. |
+| POST | `/discovery` | Strict `{venue}` names one admitted official venue catalog; returns settled status, not live qualification. No subscription or automatic retry. Offline/injected directory or prior denial: 403; busy: 409; cooldown: 429 with `Retry-After`; invalid/unadmitted name: 422. |
 | GET | `/sessions` | Bounded active summaries `{sessions:[{id,generation,mode,source_id,status}]}`. |
 | POST | `/sessions` | `{mode:'demo'|'replay'|'live',source_id?,instrument_id?}` → complete Frame, 201. Demo defaults to Coinbase BTC if present, otherwise first unambiguous book. Live requires exact instrument. Explicit unavailable selection is rejected, not silently replaced. |
 | GET | `/sessions/{id}` | Complete current Frame. |
 | DELETE | `/sessions/{id}` | Idempotent `{closed:true}`; joins workers and releases only this client's live leases. |
 | POST | `/subscriptions` | `{session_id,generation,instrument_id}` → Frame; exact-key selection and generation increment. |
+| POST | `/comparisons` | `{session_id,generation,instrument_id,enabled:boolean,scope:'market'|'context'}` → Frame. Explicit independent market book/trades or supported exact-native context admission/removal; preserves primary, generation and primary history. |
 | POST | `/replay` | `{session_id,generation,action,count?,speed?,delivery_index?}` → Frame. Actions `play`, `pause`, `step`, `speed`, `seek`, `reset`. Step 1–1000; speed exact string 0.01–100. Seek targets delivery index string. |
 | GET | `/history` | Query `session_id,generation,start_delivery?,end_delivery?,limit?` → `{generation,cursor,events,truncated}`. Selected primary only, in native batch/event order. End is clamped to the admitted cursor. Limit 1–1000 events, at most 10,000 inspected deliveries and 4 MiB estimated result. Live retention: 4096 batches / 8 MiB; missing prefixes mark truncation. Rows have no delivery number or continuation token. See [exact delivery association and limits](terminal-b2-pr4/history.md). |
 | POST | `/market-data` | `{session_id,generation,after_delivery?,after_event?,limit?}` → exact cohort books and cursor-paged native trades/continuity boundaries; see below. |
@@ -252,13 +254,15 @@ most 100 levels per side and
 Ineligible last-known books may be present; receiving a book is not permission
 to trade or a claim of full depth.
 
-Live subscriptions keep the exact primary and one instrument per venue/market,
-bounded to 16 products. Peers must share its exact quote identity or belong to
-the canonical USD/USDT/USDC display family. Exact primary quote wins, then
-USDT/USDC/USD and native ID; selected-market groups precede other markets.
-Unrelated fiat quotes and similarly named/scoped assets are not interchangeable.
-The browser applies the same display boundary to older captures too. This
-indicative selection never changes native financial conversion requirements.
+Live subscriptions default to only the exact primary's book and trades:
+two canonical keys for Kraken BTC/USD. No peer or related Hyperliquid context is
+implicitly leased. `POST /comparisons` independently adds/removes named market
+or capable exact-native context scope. The frontend calls
+`terminal.compare(id, enabled, scope = 'market')`; pinning, catalog browsing,
+panel visibility and display-cohort changes do not invoke it. Optional-peer
+failure does not substitute the primary. Display compatibility/quote filters
+still apply to already admitted evidence; they do not grant additional leases
+or financial conversion authority. Recording retains its own frozen ownership.
 
 Each displayed level preserves exact native `price` and `quantity` and adds
 `base_quantity` and `quote_notional`. Each trade is
@@ -789,14 +793,15 @@ Every Frame has:
 
 - `version:'1'`, `type:'frame'`, `frame_id`, `session_id`, `generation`: frame ID and generation are decimal strings. Frame ID strictly increases per session; generation changes on selection, seek/reset and explicit paper resume. Clients discard reordered old generations/frames.
 - `status`: `loading`, `paused`, `playing`, `seeking`, `ended`, `live`, `unavailable`, or `error`.
-- `selection:{instrument_id,metadata_status,metadata_version}`, `source`, exact selected `book` or null, `analytics` (`AnalyticsSnapshot`) or null. Metadata fields describe the session-pinned book descriptor, not the latest discovery catalog; both are null when no descriptor is selected.
+- `selection:{instrument_id,metadata_status,metadata_version,comparison_ids,context_ids}`, `source`, exact selected `book` or null, `analytics` (`AnalyticsSnapshot`) or null. The two ID arrays declare explicit independent scopes; neither changes primary identity. Metadata fields describe the session-pinned book descriptor, not the latest discovery catalog; both are null when no descriptor is selected.
 - `replay`: null for live; otherwise `{cursor:{delivery_index,ordinal,event_index},speed,status,total_deliveries}` with exact string counters.
 - `health:{ready,reasons}` using centralized book eligibility, not transport activity.
 - `telemetry` described below; `error` string or null.
+- `market_readiness`: rows `{instrument_id,role:'primary'|'comparison',book,trades}`. Each channel is `{state,eligible,age_ns,last_observed_mono_ns,clock_id,reasons}`; states are `current`, `waiting`, `stale`, `rebuilding`, `degraded`, `unavailable`, `unsupported`, `blocked`, `incomplete`. Ages/monotonic times are decimal strings or null, clock ID string or null, reasons string arrays. Book and trades qualify independently: socket activity and metadata are not observations. Current backend populates these fields; TypeScript permits their absence only for legacy fixtures.
 
 Streaming-only data can support display/flow and durable recording/replay, but
-comparison, exact costs, proposed risk and paper/order validation reject
-`instrument_metadata_unverified`. Background discovery never relabels old evidence.
+financial comparison, exact costs, proposed risk and paper/order validation reject
+`instrument_metadata_unverified`. Metadata refresh never relabels old evidence.
 Book and trade leases may pin different versions; book presentation resolves its
 own key/version, while trades retain their own StreamSpec metadata. Shared streams
 adopt newer metadata only after their existing session/recording leases release.
@@ -997,9 +1002,9 @@ bars, not bucket edges. Native chart operation needs no REST backfill.
 
 `venue_ohlcv` is a separate data product, never a replay-prefix reconstruction.
 LIVE Auto selects it explicitly; demo/replay Auto does not fetch venue history.
-An explicit venue choice in demo/replay can issue public HTTP independently of
-`serve --network` and must warn that **current external history is not replay
-evidence**. It is never merged into observed session trades.
+An explicit venue request from a demo or replay session is refused **before
+provider I/O**: current external history is not evidence available at a replay
+cursor. It is never merged into observed session trades.
 
 The pinned primary ticker remains queryable when the session's analytical
 collector is `unavailable` or `error` (for example, after an analytical queue

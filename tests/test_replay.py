@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
+from src.workstation.adapters.binance import BinanceGlobalAdapter
 from src.workstation.adapters.bybit import BybitAdapter
 from src.workstation.adapters.hyperliquid import HyperliquidAdapter
+from src.workstation.book import ReducerState
 from src.workstation.events import (
     BookUpdate,
     Control,
@@ -43,7 +45,7 @@ from src.workstation.replay import (
     ReplaySession,
 )
 from src.workstation.streaming_bootstrap import streaming_snapshot
-from src.workstation.wire import dumps
+from src.workstation.wire import dumps, loads
 
 
 D = Decimal
@@ -147,6 +149,7 @@ def record(
     checkpoint_interval=2,
     incompatible=None,
     delivered_events=None,
+    checkpoint_transform=None,
 ):
     """Use the actual capture projection; raw receive order differs from delivery."""
 
@@ -190,7 +193,9 @@ def record(
                 batch = RecordedBatch(index, events)
                 batches.append(batch)
                 recorder.append_events(events)
-                if incompatible is not None and index == 3:
+                if (
+                    incompatible is not None or checkpoint_transform is not None
+                ) and index == 3:
                     for checkpoint in projection.checkpoints():
                         if incompatible == "configuration":
                             checkpoint = replace(
@@ -201,6 +206,10 @@ def record(
                             if incompatible == "auxiliary"
                             else projection.checkpoint_state()
                         )
+                        if checkpoint_transform is not None:
+                            checkpoint, auxiliary = checkpoint_transform(
+                                checkpoint, auxiliary
+                            )
                         recorder.append_checkpoint(
                             checkpoint, delivery_index=index, observer_state=auxiliary
                         )
@@ -1176,6 +1185,458 @@ def test_source_change_carries_pre_capture_loss_into_snapshot_quality(
         assert session.checkpoint_status == "restored"
         assert fingerprint(session) == at_snapshot
         assert session.books()[0].quality.capture_complete is complete
+
+
+@pytest.fixture
+def binance_spot():
+    """Authored verified metadata, not the streaming-only partial-book path."""
+    adapter = BinanceGlobalAdapter()
+    metadata = adapter.parse_metadata(
+        json.dumps(
+            {
+                "symbols": [
+                    {
+                        "symbol": "BTCUSDT",
+                        "baseAsset": "BTC",
+                        "quoteAsset": "USDT",
+                        "status": "TRADING",
+                        "filters": [
+                            {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                            {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+                        ],
+                    }
+                ]
+            }
+        ).encode(),
+        fetch_wall_ns=123,
+    )
+    instrument = metadata.instruments[0]
+    key = SubscriptionKey.for_instrument(instrument, depth=5000)
+    reducer = adapter.new_reducer(instrument, key)
+    return StreamSpec(
+        StreamId("verified-binance-book"),
+        instrument,
+        key,
+        reducer.adapter_revision,
+        reducer.config_hash,
+    )
+
+
+def binance_bridge_inputs(
+    spec, *, complete, buffered_first, prior_epoch=False, invalid=False
+):
+    def boundary(ordinal, epoch, detail=""):
+        return (
+            synthetic_envelope(
+                spec.instrument,
+                Control("source_change", "ws_connect", detail),
+                ordinal=ordinal,
+                epoch=epoch,
+                mono_ns=ordinal * 10,
+                session_id=SessionId(SESSION),
+                stream_id=spec.stream_id,
+                key=spec.key,
+                clock_id=CLOCK,
+                segment_id=SegmentId(f"ws-{epoch}"),
+                source_mode="ws_delta",
+            ),
+        )
+
+    def snapshot(ordinal, epoch, sequence, price):
+        return replace(
+            raw(
+                spec,
+                ordinal,
+                {
+                    "lastUpdateId": sequence,
+                    "bids": [[str(price), "1.000"]],
+                    "asks": [[str(price + 2), "2.000"]],
+                },
+                epoch=epoch,
+            ),
+            transport="rest",
+            endpoint_id="https://data-api.binance.vision/api/v3/depth?symbol=BTCUSDT&limit=5000",
+        )
+
+    def diff(ordinal, epoch, first, last, price, size="3.000"):
+        return replace(
+            raw(
+                spec,
+                ordinal,
+                {
+                    "stream": "btcusdt@depth@100ms",
+                    "data": {
+                        "e": "depthUpdate",
+                        "s": "BTCUSDT",
+                        "E": 1700000000000,
+                        "U": first,
+                        "u": last,
+                        "b": [[str(price), size]],
+                        "a": [],
+                    },
+                },
+                epoch=epoch,
+            ),
+            endpoint_id="wss://data-stream.binance.vision:443/stream",
+        )
+
+    prefix = (
+        (
+            boundary(1, 1),
+            snapshot(2, 1, 10, 99),
+            diff(3, 1, 10, 11, 99),
+        )
+        if prior_epoch
+        else ()
+    )
+    start, epoch = (4, 2) if prior_epoch else (1, 1)
+    snap = snapshot(start + (2 if buffered_first else 1), epoch, 100, 199)
+    delta = diff(
+        start + (1 if buffered_first else 2),
+        epoch,
+        104 if invalid else 100,
+        105 if invalid else 102,
+        199,
+    )
+    bootstrap = (delta, snap) if buffered_first else (snap, delta)
+    return (
+        *prefix,
+        boundary(start, epoch, "" if complete else "capture_incomplete"),
+        *bootstrap,
+        *(() if invalid else (diff(start + 3, epoch, 103, 103, 199, "4.000"),)),
+    )
+
+
+def assert_binance_bridge(session, spec, complete, *, sequence="102", size="3.000"):
+    """Independent price/sequence/disclosure oracle, not raw/normalized parity."""
+    reducer = session.projection.reducers[spec.stream_id]
+    assert reducer.initialized and reducer.synchronized
+    assert reducer.sequence.last == sequence
+    assert reducer.quality.capture_complete is complete
+    (book,) = session.books()
+    assert book.quality.integrity == "valid"
+    assert book.quality.capture_complete is complete
+    assert [(level.price, level.quantity) for level in book.bids] == [
+        (D("199"), D(size))
+    ]
+    assert [(level.price, level.quantity) for level in book.asks] == [
+        (D("201"), D("2"))
+    ]
+
+
+def assert_binance_withheld(session, spec):
+    assert not session.projection.reducers[spec.stream_id].synchronized
+    for book in session.books():
+        assert book.quality.integrity != "valid"
+        assert not evaluate(
+            book,
+            spec.instrument,
+            purpose="display",
+            now=session.clock.reading,
+        ).eligible
+
+
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+@pytest.mark.parametrize("buffered_first", [False, True])
+@pytest.mark.parametrize("complete", [False, True])
+def test_verified_binance_bridge_retains_only_scoped_capture_loss(
+    tmp_path, binance_spot, mode, buffered_first, complete
+):
+    spec = binance_spot
+    capture = record(
+        tmp_path,
+        (spec,),
+        binance_bridge_inputs(
+            spec, complete=complete, buffered_first=buffered_first, prior_epoch=True
+        ),
+        checkpoint_interval=1,
+    )
+    with replay(capture, mode=mode) as session:
+        session.step(3)
+        assert session.books()[0].bids[0].price == D("99")
+        session.step()
+        reducer = session.projection.reducers[spec.stream_id]
+        assert session.books() == ()
+        assert reducer.sequence is None
+        assert reducer.quality.capture_complete is complete
+        assert reducer.quality.clock_id != CLOCK
+        assert reducer.quality.last_book_observation_mono_ns is None
+        assert reducer.quality.last_healthy_observation_mono_ns is None
+        session.step()
+        assert_binance_withheld(session, spec)
+        session.step()
+        assert_binance_bridge(session, spec, complete)
+        assert session.books()[0].connection_epoch == 2
+        assert session.books()[0].quality.last_book_observation_mono_ns == 60
+        assert session.books()[0].quality.last_healthy_observation_mono_ns == 60
+        session.step()
+        assert_binance_bridge(session, spec, complete, sequence="103", size="4.000")
+        # Both a staged private bootstrap and a published book are real persisted
+        # checkpoints. Seeking backward must neither revive old prices nor loss.
+        session.seek(5)
+        assert session.checkpoint_status == "restored"
+        assert_binance_withheld(session, spec)
+        session.step()
+        assert_binance_bridge(session, spec, complete)
+        session.seek(6)
+        assert session.checkpoint_status == "restored"
+        assert_binance_bridge(session, spec, complete)
+
+
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+@pytest.mark.parametrize("buffered_first", [False, True])
+def test_verified_binance_invalid_bridge_withholds_book_and_keeps_loss(
+    tmp_path, binance_spot, mode, buffered_first
+):
+    capture = record(
+        tmp_path,
+        (binance_spot,),
+        binance_bridge_inputs(
+            binance_spot, complete=False, buffered_first=buffered_first, invalid=True
+        ),
+        checkpoint_interval=1,
+    )
+    with replay(capture, mode=mode) as session:
+        session.step(3)
+        assert_binance_withheld(session, binance_spot)
+        reducer = session.projection.reducers[binance_spot.stream_id]
+        assert not reducer.synchronized
+        assert not reducer.quality.capture_complete
+        session.seek(3)
+        assert session.checkpoint_status == "restored"
+        assert_binance_withheld(session, binance_spot)
+        restored = session.projection.reducers[binance_spot.stream_id]
+        assert not restored.quality.capture_complete
+        assert all(not book.quality.capture_complete for book in session.books())
+
+
+def legacy_complete_checkpoint(checkpoint, auxiliary):
+    """Author the old derived defect without changing any recorded deliveries."""
+    state = loads(checkpoint.reducer_state, ReducerState)
+    quality = replace(state.quality, capture_complete=True)
+    book = replace(state.book, quality=quality) if state.book is not None else None
+    encoded = dumps(replace(state, quality=quality, book=book), canonical=False)
+    checkpoint = replace(
+        checkpoint,
+        book=book,
+        reducer_state=encoded,
+        state_hash=sha256(encoded).hexdigest(),
+    )
+    saved = json.loads(auxiliary)
+    saved["value"][0] = "1"
+    for row in saved["value"][3]:
+        if row[0] == checkpoint.stream_id:
+            row[4], row[5] = True, checkpoint.state_hash
+    return checkpoint, json.dumps(saved, separators=(",", ":")).encode()
+
+
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+@pytest.mark.parametrize("buffered_first", [False, True])
+@pytest.mark.parametrize("complete", [False, True])
+def test_legacy_binance_checkpoint_recomputes_or_rejects_without_rewriting_capture(
+    tmp_path, binance_spot, mode, buffered_first, complete
+):
+    capture = record(
+        tmp_path,
+        (binance_spot,),
+        binance_bridge_inputs(
+            binance_spot, complete=complete, buffered_first=buffered_first
+        ),
+        checkpoint_interval=1000,
+        checkpoint_transform=legacy_complete_checkpoint,
+    )
+    before = {
+        path.relative_to(capture.path): sha256(path.read_bytes()).hexdigest()
+        for path in capture.path.rglob("*")
+        if path.is_file()
+    }
+    with replay(capture, mode=mode) as session:
+        session.seek(3)
+        assert (
+            session.checkpoint_status == "incompatible:legacy_binance_capture_quality"
+        )
+        assert_binance_bridge(session, binance_spot, complete)
+        session.step()
+        assert_binance_bridge(
+            session, binance_spot, complete, sequence="103", size="4.000"
+        )
+        # Newly generated checkpoints in the same recording remain restorable.
+        session.seek(4)
+        assert session.checkpoint_status == "restored"
+        assert_binance_bridge(
+            session, binance_spot, complete, sequence="103", size="4.000"
+        )
+    with replay(capture, mode=mode, checkpoint_policy="reject") as session:
+        with pytest.raises(ValueError, match="legacy_binance_capture_quality"):
+            session.seek(3)
+        assert session.failed
+        with pytest.raises(ReplayFailedError):
+            session.books()
+        session.seek(0)
+        session.step(3)
+        assert_binance_bridge(session, binance_spot, complete)
+    assert {
+        path.relative_to(capture.path): sha256(path.read_bytes()).hexdigest()
+        for path in capture.path.rglob("*")
+        if path.is_file()
+    } == before
+
+
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+@pytest.mark.parametrize("family", ["hyperliquid", "spot-v3", "usdm-v1"])
+def test_legacy_unaffected_snapshot_checkpoint_still_restores(
+    tmp_path, streams, mode, family
+):
+    if family == "hyperliquid":
+        spec = streams[0]
+        inputs = tuple(
+            raw(spec, ordinal, book_message(str(ordinal))) for ordinal in range(1, 5)
+        )
+    else:
+        adapter = BinanceGlobalAdapter()
+        instrument = next(
+            item
+            for item in streaming_snapshot().instruments
+            if item.venue == "binance-global"
+            and item.api_family == family
+            and item.native_symbol == "BTCUSDT"
+        )
+        key = SubscriptionKey.for_instrument(instrument, depth=20)
+        reducer = adapter.new_reducer(instrument, key)
+        spec = StreamSpec(
+            StreamId("unaffected-binance-snapshot"),
+            instrument,
+            key,
+            reducer.adapter_revision,
+            reducer.config_hash,
+        )
+        inputs = tuple(
+            replace(
+                raw(
+                    spec,
+                    ordinal,
+                    {
+                        "stream": "btcusdt@depth20@100ms",
+                        "data": (
+                            {
+                                "lastUpdateId": ordinal,
+                                "bids": [["199", str(ordinal)]],
+                                "asks": [["201", "2"]],
+                            }
+                            if family == "spot-v3"
+                            else {
+                                "e": "depthUpdate",
+                                "s": "BTCUSDT",
+                                "U": ordinal,
+                                "u": ordinal,
+                                "pu": ordinal - 1,
+                                "b": [["199", str(ordinal)]],
+                                "a": [["201", "2"]],
+                            }
+                        ),
+                    },
+                ),
+                endpoint_id=adapter.ws_endpoint(instrument, key),
+            )
+            for ordinal in range(1, 5)
+        )
+    capture = record(
+        tmp_path,
+        (spec,),
+        inputs,
+        checkpoint_interval=1000,
+        checkpoint_transform=legacy_complete_checkpoint,
+    )
+    with replay(capture, mode=mode, checkpoint_policy="reject") as session:
+        session.seek(3)
+        assert session.checkpoint_status == "restored"
+        assert session.books()[0].bids[0].quantity == D("3")
+        assert session.books()[0].quality.capture_complete
+
+
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+def test_new_binance_recording_does_not_inherit_previous_capture_loss(
+    tmp_path, binance_spot, mode
+):
+    captures = [
+        record(
+            tmp_path / name,
+            (binance_spot,),
+            binance_bridge_inputs(binance_spot, complete=complete, buffered_first=True),
+            checkpoint_interval=1,
+        )
+        for name, complete in (("lost", False), ("fresh", True))
+    ]
+    for capture, complete in zip(captures, (False, True), strict=True):
+        with replay(capture, mode=mode) as session:
+            session.step(3)
+            assert_binance_bridge(session, binance_spot, complete)
+            session.seek(3)
+            assert session.checkpoint_status == "restored"
+            assert_binance_bridge(session, binance_spot, complete)
+
+
+@pytest.mark.parametrize("buffered_first", [False, True])
+@pytest.mark.parametrize("complete", [False, True])
+def test_served_binance_replay_discloses_loss_after_seek(
+    tmp_path, binance_spot, buffered_first, complete
+):
+    from fastapi.testclient import TestClient
+
+    from src.workstation.api import create_app
+    from src.workstation.runtime import TerminalRuntime
+
+    capture = record(
+        tmp_path / "capture",
+        (binance_spot,),
+        binance_bridge_inputs(
+            binance_spot, complete=complete, buffered_first=buffered_first
+        ),
+        checkpoint_interval=1000,
+        checkpoint_transform=legacy_complete_checkpoint,
+    )
+    runtime = TerminalRuntime(captures=(capture.path,), state_dir=tmp_path / "state")
+    with TestClient(create_app(runtime), base_url="http://127.0.0.1") as client:
+
+        async def ready():
+            await runtime.demo_task
+
+        client.portal.call(ready)
+        source = next(
+            source
+            for source in client.get("/api/v1/instruments").json()["sources"]
+            if source["mode"] == "replay"
+        )
+        response = client.post(
+            "/api/v1/sessions",
+            json={
+                "mode": "replay",
+                "source_id": source["id"],
+                "instrument_id": str(binance_spot.instrument.instrument_id),
+            },
+        )
+        assert response.status_code == 201, response.text
+        frame = response.json()
+        for delivery, size in (("4", "4.000"), ("3", "3.000")):
+            response = client.post(
+                "/api/v1/replay",
+                json={
+                    "session_id": frame["session_id"],
+                    "generation": frame["generation"],
+                    "action": "seek",
+                    "delivery_index": delivery,
+                },
+            )
+            assert response.status_code == 200, response.text
+            frame = response.json()
+            assert frame["source"]["recording"] is True
+            assert frame["selection"]["instrument_id"] == str(
+                binance_spot.instrument.instrument_id
+            )
+            assert frame["book"]["quality"]["capture_complete"] is complete
+            assert frame["book"]["quality"]["integrity"] == "valid"
+            assert D(frame["book"]["bids"][0]["price"]) == D("199")
+            assert D(frame["book"]["bids"][0]["quantity"]) == D(size)
 
 
 @pytest.mark.parametrize("mode", ["raw", "normalized"])

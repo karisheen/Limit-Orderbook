@@ -12,7 +12,8 @@ from contextvars import copy_context
 from dataclasses import dataclass, replace
 import random
 import time
-from typing import Callable
+from typing import Callable, Literal
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from websockets.exceptions import InvalidStatus
@@ -39,6 +40,7 @@ from .events import (
     Trade,
 )
 from .instruments import Instrument
+from .ownership import join_owned
 from .precision import MAX_MARKET_DATA_BYTES
 from .quality import SourceMode
 from .transport import (
@@ -309,6 +311,12 @@ def normalize_events(
     return tuple(normalized)
 
 
+async def _fetch_snapshot(request: TransportRequest) -> bytes:
+    # The supervisor owns retries. Nested transport retries can be cancelled by
+    # a bootstrap timeout before their Retry-After reaches the channel owner.
+    return await fetch_public(request, attempts=1)
+
+
 class FeedSupervisor:
     def __init__(
         self,
@@ -321,8 +329,9 @@ class FeedSupervisor:
         callbacks: FeedCallbacks | None = None,
         config: SupervisorConfig | None = None,
         ws_connect=PublicWebSocketConnect,
-        http_fetch=fetch_public,
+        http_fetch=_fetch_snapshot,
         trade_dedup: OrderedDict[tuple[str, str, str, str], None] | None = None,
+        retry_deadlines: dict[tuple[SubscriptionKey, str, str], float] | None = None,
     ):
         if (key.venue, key.api_family, key.instrument_id) != (
             instrument.venue,
@@ -359,6 +368,11 @@ class FeedSupervisor:
         self.diagnostic_detail = ""
         self._http_retry_until = 0.0
         self._ws_retry_until = 0.0
+        # The registry shares only future deadlines across explicit readmissions.
+        # Terminal refusal itself belongs to this still-admitted channel owner.
+        self._retry_deadlines = {} if retry_deadlines is None else retry_deadlines
+        self._terminal_reason: str | None = None
+        self.provider_http_status: int | None = None
         self._dedup: OrderedDict[tuple[str, str, str, str], None] = (
             OrderedDict() if trade_dedup is None else trade_dedup
         )
@@ -370,10 +384,89 @@ class FeedSupervisor:
         self.reconnects = 0
         self._running = False
         self._stop_requested = False
+        self._stop_event = asyncio.Event()
+        self._session_task: asyncio.Task | None = None
         self._stop_deadline = 0.0
         self._stop_finish_reason: str | None = None
         self.shutdown_slow = False
         self._producer_tasks: list[asyncio.Task] = []
+
+    def _retry_scope(
+        self, transport: str, endpoint: str
+    ) -> tuple[SubscriptionKey, str, str]:
+        return self.key, transport, urlsplit(endpoint).netloc
+
+    def _refresh_retry_deadlines(self) -> None:
+        ws = self.adapter.ws_endpoint(self.instrument, self.key)
+        rest = self.adapter.snapshot_request(self.instrument, self.key)
+        self._ws_retry_until = (
+            self._retry_deadlines.get(self._retry_scope("ws", ws), 0.0)
+            if ws is not None
+            else 0.0
+        )
+        self._http_retry_until = (
+            self._retry_deadlines.get(self._retry_scope("http", rest.endpoint_id), 0.0)
+            if rest is not None
+            else 0.0
+        )
+
+    def _record_retry(self, transport: str, endpoint: str, delay: float) -> None:
+        if delay <= 0:
+            return
+        scope = self._retry_scope(transport, endpoint)
+        deadline = max(self._retry_deadlines.get(scope, 0.0), time.monotonic() + delay)
+        self._retry_deadlines[scope] = deadline
+        if transport == "ws":
+            self._ws_retry_until = deadline
+        else:
+            self._http_retry_until = deadline
+
+    def _record_provider_failure(
+        self,
+        exc: InvalidStatus | PublicTransportError,
+        transport: Literal["ws", "http"],
+        endpoint: str,
+    ) -> str:
+        """Latch provider policy in the receiving child, before yielding ownership."""
+        status = (
+            exc.response.status_code if isinstance(exc, InvalidStatus) else exc.status
+        )
+        self.provider_http_status = (
+            status if type(status) is int and 100 <= status <= 599 else None
+        )
+        status = self.provider_http_status
+        reason = _failure_reason(exc)
+        if status in (401, 403, 451):
+            reason = "blocked"
+        elif status in (404, 410):
+            reason = "unsupported"
+        elif status == 429:
+            reason = "rate_limited"
+        elif status is not None and 500 <= status <= 599:
+            reason = "server_error"
+        if isinstance(exc, InvalidStatus):
+            delay = max(
+                (
+                    retry_after_seconds(value)
+                    for value in exc.response.headers.get_all("Retry-After")
+                ),
+                default=0,
+            )
+            self.diagnostic_detail = f"HTTP {status}"
+        else:
+            delay = exc.retry_after
+            self.diagnostic_detail = _failure_detail(exc)
+        if type(delay) in (int, float) and 0 < delay < float("inf"):
+            self._record_retry(transport, endpoint, delay)
+        if reason in ("blocked", "unsupported"):
+            self._terminal_reason = reason
+        return reason
+
+    def retry_status(self, now: float) -> tuple[int | None, int | None]:
+        deadline = max(self._ws_retry_until, self._http_retry_until)
+        if deadline <= now:
+            return None, None
+        return int(deadline * 1_000_000_000), int((deadline - now) * 1_000_000_000)
 
     def request_stop(self) -> None:
         """Quiesce source intake before the owner is cancelled and joined.
@@ -384,6 +477,9 @@ class FeedSupervisor:
         if not self._running or self._stop_requested:
             return
         self._stop_requested = True
+        self._stop_event.set()
+        if self._session_task is not None:
+            self._session_task.cancel()
         self._stop_deadline = time.monotonic() + self.config.stop_drain_timeout
         self._stop_finish_reason = None
         self.shutdown_slow = False
@@ -588,6 +684,7 @@ class FeedSupervisor:
         )
         self._first_missing_ordinal = self._last_missing_ordinal = None
         reduction = self.reducer.invalidate(event)
+        self._valid = False
         self.lifecycle = "resynchronizing"
         # No failed callback may interrupt owner cleanup or the next recovery.
         try:
@@ -734,12 +831,12 @@ class FeedSupervisor:
             payload = await self.http_fetch(request)
             self._receive(payload, "rest", request.endpoint_id, epoch)
         except Exception as exc:
-            delay = exc.retry_after if isinstance(exc, PublicTransportError) else 0
-            if not isinstance(delay, (int, float)) or not 0 <= delay < float("inf"):
-                delay = 0
-            self._http_retry_until = time.monotonic() + delay
-            self.diagnostic_detail = _failure_detail(exc)
-            self._set_fault("snapshot:" + _failure_reason(exc))
+            if isinstance(exc, PublicTransportError):
+                reason = self._record_provider_failure(exc, "http", request.endpoint_id)
+            else:
+                reason = _failure_reason(exc)
+                self.diagnostic_detail = _failure_detail(exc)
+            self._set_fault("snapshot:" + reason)
 
     async def _heartbeat(self, ws) -> None:
         body = {
@@ -787,6 +884,8 @@ class FeedSupervisor:
             self._diagnostic("obsolete_epoch")
             return
         self._pending_ordinal = frame.ingest_ordinal
+        if self._fault.is_set():
+            raise FeedFault(self._fault_reason)
         queue_exit_ns = time.monotonic_ns()
         inline = len(frame.payload) <= _INLINE_FRAME_BYTES and (
             self.key.channel == "trades"
@@ -845,7 +944,9 @@ class FeedSupervisor:
             payload = event.payload
             if isinstance(payload, Control):
                 if payload.kind == "rejection":
-                    raise FeedFault(f"subscription_rejected:{payload.reason_code}")
+                    self.diagnostic_detail = payload.detail
+                    self._set_fault(f"subscription_rejected:{payload.reason_code}")
+                    raise FeedFault(self._fault_reason)
                 if payload.kind == "ack" and payload.reason_code != "duplicate_trade":
                     self._acked = True
                 if payload.reason_code == "duplicate_trade":
@@ -871,6 +972,7 @@ class FeedSupervisor:
             published_ns,
         )
         if reduction.recovery:
+            self._set_fault(reduction.recovery.reason)
             raise FeedFault(reduction.recovery.reason)
         valid_book = (
             reduction.book is not None
@@ -878,7 +980,12 @@ class FeedSupervisor:
             and any(isinstance(event.payload, BookUpdate) for event in events)
         )
         valid_other = self.key.channel != "book" and any(
-            not isinstance(event.payload, (Control, Gap)) for event in events
+            not isinstance(event.payload, (Control, Gap))
+            and not (
+                isinstance(event.payload, Trade)
+                and event.payload.is_subscription_history
+            )
+            for event in normalized
         )
         healthy_heartbeat = (
             self._valid
@@ -1005,6 +1112,10 @@ class FeedSupervisor:
                             asyncio.create_task(self._snapshot(snapshot, self.epoch))
                         )
                     await self._consume(time.monotonic(), require_ack=bool(requests))
+                except Exception as exc:
+                    # Invalidate before the socket close handshake can wait.
+                    self._set_fault(_failure_reason(exc))
+                    raise
                 finally:
                     # Context exit may spend its entire close timeout waiting for
                     # the peer. Required capture work must finish BEFORE that
@@ -1015,6 +1126,9 @@ class FeedSupervisor:
                     self._producer_tasks = []
                     if self._stop_requested:
                         await self._finish_required_input()
+        except InvalidStatus as exc:
+            reason = self._record_provider_failure(exc, "ws", endpoint)
+            raise FeedFault(reason) from exc
         finally:
             # No producers exist when context entry fails. Otherwise the inner
             # finally already joined them before __aexit__ can await a close.
@@ -1058,106 +1172,143 @@ class FeedSupervisor:
             if recover_ws and time.monotonic() >= deadline:
                 self._gap("ws_recovery_probe")
                 return
-            await asyncio.sleep(
+            await self._cooldown(
                 min(self.config.poll_interval, max(0, deadline - time.monotonic()))
                 if recover_ws
                 else self.config.poll_interval
             )
 
+    async def _cooldown(self, delay: float) -> None:
+        """Keep provider deadlines intact while allowing immediate owner release."""
+        if delay <= 0 or self._stop_requested:
+            return
+        try:
+            await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+        except TimeoutError:
+            pass
+
+    async def _terminal(self, reason: str) -> bool:
+        code = reason.rsplit(":", 1)[-1]
+        if code not in ("blocked", "unsupported", "rest_channel_unsupported"):
+            return False
+        self.lifecycle = "blocked" if code == "blocked" else "unsupported"
+        self._terminal_reason = code
+        if self.reason != code:
+            self._diagnostic(code)
+        # A denied admitted channel stays denied until its owner releases it.
+        # Neither a timer nor a different transport grants new permission.
+        await self._stop_event.wait()
+        return True
+
+    async def _session(self, *, rest: bool) -> None:
+        task = asyncio.create_task(self._rest_session() if rest else self._ws_session())
+        self._session_task = task
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # Stop cancels the session directly; caller cancellation must also
+            # stop it, but never cancel its already-running cleanup a second time.
+            if not task.done() and not task.cancelling():
+                task.cancel()
+            await join_owned(asyncio.gather(task, return_exceptions=True))
+            raise
+        finally:
+            self._session_task = None
+
     async def run(self) -> None:
         if self._running:
             raise RuntimeError("supervisor already running")
         self._running = True
+        self._stop_event.clear()
         failures = 0
         try:
+            self._refresh_retry_deadlines()
             while not self._stop_requested:
+                if self._terminal_reason is not None:
+                    await self._terminal(self._terminal_reason)
+                    break
+                pending = (
+                    max(self._ws_retry_until, self._http_retry_until) - time.monotonic()
+                )
+                if pending > 0:
+                    await self._cooldown(pending)
+                if self._stop_requested:
+                    break
                 try:
                     ws_supported = (
                         self.adapter.ws_endpoint(self.instrument, self.key) is not None
                     )
-                    if not ws_supported:
-                        await self._rest_session()
-                    else:
-                        await self._ws_session()
+                    await self._session(rest=not ws_supported)
                 except asyncio.CancelledError:
+                    owner = asyncio.current_task()
+                    if (
+                        self._stop_requested
+                        and owner is not None
+                        and not owner.cancelling()
+                    ):
+                        break
                     raise
                 except Exception as exc:
                     failures = 1 if self._valid else failures + 1
                     reason = _failure_reason(exc)
                     if not isinstance(exc, FeedFault):
                         self.diagnostic_detail = _failure_detail(exc)
-                    if isinstance(exc, InvalidStatus):
-                        status = exc.response.status_code
-                        if status in (401, 403, 451):
-                            reason = "blocked"
-                        elif status in (404, 410):
-                            reason = "unsupported"
-                        elif status == 429:
-                            reason = "rate_limited"
-                        delay = retry_after_seconds(
-                            exc.response.headers.get("Retry-After")
-                        )
-                        if reason in ("blocked", "unsupported"):
-                            delay = max(delay, self.config.circuit_cooldown)
-                        self._ws_retry_until = time.monotonic() + delay
                     self._gap(reason)
-                    if self._stop_requested:
+                    if self._stop_requested or await self._terminal(reason):
                         break
                     self.reconnects += 1
-                    if reason.endswith(":blocked") or reason == "blocked":
-                        self.lifecycle = "blocked"
-                    elif reason.endswith(":unsupported") or reason in (
-                        "unsupported",
-                        "rest_channel_unsupported",
-                    ):
-                        self.lifecycle = "unsupported"
                     if (
-                        failures >= self.config.ws_failures_before_rest
+                        ws_supported
+                        and failures >= self.config.ws_failures_before_rest
                         and self.adapter.snapshot_request(self.instrument, self.key)
                         is not None
                     ):
                         try:
-                            # Switching recovery paths must not bypass an HTTP
-                            # Retry-After deadline established by the last request.
-                            cooldown = self._http_retry_until - time.monotonic()
-                            if cooldown > 0:
-                                await asyncio.sleep(cooldown)
+                            # Delegated REST observation cannot bypass either
+                            # transport's outstanding provider cooldown.
+                            await self._cooldown(
+                                max(self._http_retry_until, self._ws_retry_until)
+                                - time.monotonic()
+                            )
                             if self._stop_requested:
                                 break
-                            await self._rest_session()
+                            await self._session(rest=True)
                             failures = 0
                             continue
                         except asyncio.CancelledError:
+                            owner = asyncio.current_task()
+                            if (
+                                self._stop_requested
+                                and owner is not None
+                                and not owner.cancelling()
+                            ):
+                                break
                             raise
                         except Exception as fallback_error:
                             fallback_reason = "rest:" + _failure_reason(fallback_error)
                             if not isinstance(fallback_error, FeedFault):
                                 self.diagnostic_detail = _failure_detail(fallback_error)
                             self._gap(fallback_reason)
-                            if fallback_reason.endswith(":blocked"):
-                                self.lifecycle = "blocked"
+                            if self._stop_requested or await self._terminal(
+                                fallback_reason
+                            ):
+                                break
                     if failures >= self.config.circuit_failures:
                         self.lifecycle = "disconnected"
                         self._diagnostic("circuit_open")
-                        await asyncio.sleep(
-                            max(
-                                self.config.circuit_cooldown,
-                                self._http_retry_until - time.monotonic(),
-                                self._ws_retry_until - time.monotonic(),
-                            )
-                        )
+                        delay = self.config.circuit_cooldown
                         failures = 0
                     else:
                         delay = min(
                             self.config.backoff_max,
                             self.config.backoff_base * 2 ** min(failures - 1, 16),
+                        ) * random.uniform(0.5, 1.5)
+                    await self._cooldown(
+                        max(
+                            delay,
+                            self._http_retry_until - time.monotonic(),
+                            self._ws_retry_until - time.monotonic(),
                         )
-                        await asyncio.sleep(
-                            max(
-                                delay * random.uniform(0.5, 1.5),
-                                self._http_retry_until - time.monotonic(),
-                                self._ws_retry_until - time.monotonic(),
-                            )
-                        )
+                    )
         finally:
             await self._shutdown()

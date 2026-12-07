@@ -6,8 +6,10 @@ Python-backed session; exchange feeds may be shared. React renders the charts an
 controls, while the native backend owns financial calculations and evidence.
 No exchange order is sent.
 
-**Start here: [Quickstart and operating manual](docs/QUICKSTART.md)** — startup,
-updates, every major view, recording/replay, paper safety and recovery.
+**Start here: [PR10 offline operator entry](docs/live-market-reliability-pr10/README.md)** —
+production local build/serve, exact-market readiness and short inspection path.
+The PR10 candidate covers the desk and replay reliability changes; it does not include the PR10.1 streaming-only experiment or claim live-market qualification.
+The [full operating manual](docs/QUICKSTART.md) covers recording/replay and paper safety.
 The [stabilization review](docs/STABILITY_REVIEW.md) records measured problems,
 repairs, local verification and operating limits; it is not live-execution certification.
 
@@ -91,6 +93,15 @@ readiness signals. Binance and Bybit can start public subscriptions from
 not invent tick/lot rules or enable financial operations. Costs and paper require
 verified session-pinned metadata and their own quality/economic checks.
 
+A fresh live selection prefers only verified, eligible Kraken BTC/USD spot,
+`kraken:spot-v2:spot:BTC/USD`, when present. Its default scope is exactly two
+canonical keys: book and trades, not an automatic cross-venue cohort. A saved
+unavailable exact identity is refused, never replaced. **Watchlist → Pinned
+markets / Discover all** separates browser-local pins from primary selection,
+explicit comparisons and capable native context. Browsing, pinning and chart
+presentation do not subscribe. Other venue metadata is an explicit named lookup,
+not automatic discovery fanout. Channel readiness is independent of metadata.
+
 USD, USDT and USDC remain distinct. Dollar-family display aggregates may combine
 quotes **without conversion**, but are indicative—not executable spreads or
 paper-order prices. Wrapped assets are not automatically equivalent to their
@@ -100,28 +111,19 @@ underlyings. See [provider coverage](docs/FEED_VALIDATION.md),
 
 ## Run the terminal
 
-Use Python 3.13.5, uv 0.8.4 and Node 22.22.0/npm 10.9.4:
+Use the [ordinary offline demo launch](docs/live-market-reliability-pr10/README.md#ordinary-offline-demo)
+with existing locked Python 3.13.5, uv 0.8.4 and Node 22.22.0/npm 10.9.4 tools,
+a cleared environment and fresh private local state. Python serves the built
+frontend at `http://127.0.0.1:8000/`; no production Node server is needed.
 
-```sh
-uv sync --locked --python 3.13.5 --group dev
-npm --prefix frontend ci
-npm --prefix frontend run build
-uv run --locked --offline --no-sync python -m src.workstation.cli serve --network
-```
-
-Open `http://127.0.0.1:8000/`. Python serves the built frontend and owns public
-exchange connections; no frontend keys or environment file are needed.
-`--network` explicitly enables native discovery/collection and makes live the
-server-preferred source. Starting the server does not start durable recording.
-
-Omit `--network` for the initially paused **synthetic offline demo**. Playing it
-advances fixtures, not real orders. Use `serve --capture data/workstation/SESSION_ID`
-to expose an existing verified capture as a replay source. Select sources inside
-the terminal, or request a catalog source with `/?source=live` or
-`/?source=<catalog ID>`. A URL source takes precedence over saved preferences;
-unavailable live data never silently becomes demo.
-Explicit **Ticker history** (`venue_ohlcv`) requests may fetch public REST candles
-even without `--network`; that flag controls shared live discovery/collection.
+**Live qualification is blocked.** Ordinary `serve --network` does not enforce
+the bounded grant and is not an authorized next step. See
+[live admission](docs/live-market-reliability-pr10/live-admission.md).
+Offline demo is initially paused and explicitly synthetic; **Play** advances
+fixtures. Existing verified captures can be registered with `serve --capture`
+and selected by their catalog ID. Unavailable requested sources never become demo.
+In demo and replay, venue OHLCV is refused before provider I/O. Use **Observed
+flow** for price candles built from the admitted session prefix.
 
 For development, keep the Python server running and start
 `npm --prefix frontend run dev`; open `http://127.0.0.1:5173/`. Vite proxies the
@@ -151,9 +153,9 @@ updates use labeled **5-second polling**, not candle streaming. Auto/Log scale,
 Fit loaded history, Latest/follow and a right margin control navigation.
 Mounted history is capped at **10,000 bars**; reaching the cap preserves loaded
 history and requires an explicit reset to resume growth, not invisible eviction.
-Current external ticker requests during replay are explicitly labeled as
-**not replay evidence**. Observed OI/funding remains opt-in and receive-clock
-compatible, with its actual supplying instrument and units; absent data does
+Replay cannot fetch today's ticker to fill a historical gap.
+Observed OI/funding remains opt-in and receive-clock compatible,
+with its actual supplying instrument and units; absent data does
 not reserve blank panes.
 
 Exact original decimal strings drive inspection. The renderer receives an
@@ -252,8 +254,9 @@ and simulated accounting do not establish a profitable or executable strategy.
 After synchronizing dependencies, use `./tools/check.sh --fast` for the local
 pre-push smoke or `./tools/check.sh` for the full offline gate. GitHub requires
 the full gate and browser checks before merge; see [development](docs/DEVELOPMENT.md#offline-checks-and-quality-scope).
-For deliberate public-service observations, use
-`uv run --locked python tools/probe_feeds.py --live --duration 60 --include-hype`.
+Any new provider observation requires separate admission; start with
+the [PR10 qualification plan](docs/live-market-reliability-pr10/qualification.md),
+not a broad live probe.
 
 Executed checks and known limits belong in the
 [stabilization review](docs/STABILITY_REVIEW.md),

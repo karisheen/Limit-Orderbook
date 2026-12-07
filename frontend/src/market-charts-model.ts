@@ -113,6 +113,29 @@ export function intensity(value: string | null, contrast: number): number | null
   return amount == null ? null : Math.max(0, Math.min(1, amount / saturation(contrast)));
 }
 
+/** Print radii use a fixed native-base cap, independent of resting-depth contrast. */
+export function tradeRadius(quantity: string | null, tradeContrast = 1): number {
+  return 2 + 7 * Math.sqrt(intensity(quantity, tradeContrast) ?? 0);
+}
+
+/** A sampled book is an instant, not evidence for its enclosing bucket's duration. */
+export function sampledColumnMark(view: VisualGrid, column: VisualGrid['columns'][number], area: PlotArea): { left: number; width: number } | null {
+  if (!column.eligible || !column.asof || !view.clock_id || column.asof.clock_id !== view.clock_id) return null;
+  const time = BigInt(column.time_ns);
+  if (time < BigInt(view.start_ns) || time >= BigInt(view.end_ns) || time > BigInt(view.now_ns)
+    || BigInt(column.asof.receive_mono_ns) > time) return null;
+  const left = area.x + timeFraction(column.time_ns, view.start_ns, view.end_ns) * area.width;
+  return { left, width: Math.min(2, area.x + area.width - left) };
+}
+
+/** Native print admission is independent of depth eligibility; history remains inspectable. */
+export function plotTradeInWindow(view: VisualGrid, trade: VisualGrid['trades'][number]): boolean {
+  if (!view.clock_id || trade.asof.clock_id !== view.clock_id) return false;
+  const time = BigInt(trade.time_ns), received = BigInt(trade.asof.receive_mono_ns);
+  const start = BigInt(view.start_ns), end = BigInt(view.end_ns), now = BigInt(view.now_ns);
+  return time >= start && time < end && time <= now && received <= time;
+}
+
 export type ProfileQuantityScale = { identity: string; ceiling: number; kind: 'awaiting' | 'fit' | 'manual'; fittedViewId: string | null };
 
 /** Display magnitude only: max of the individual paintable lanes, never their sum. */

@@ -57,6 +57,11 @@ class SelectInstrument(SessionAction):
     instrument_id: str = Field(min_length=1, max_length=512)
 
 
+class ComparisonAction(SelectInstrument):
+    enabled: bool
+    scope: Literal["market", "context"] = "market"
+
+
 class ReplayAction(SessionAction):
     action: Literal["play", "pause", "step", "speed", "seek", "reset"]
     count: int = Field(default=1, ge=1, le=1000)
@@ -534,6 +539,9 @@ def create_app(
     app.state.runtime = runtime
     app.add_middleware(LocalBoundary, origins=allowed_origins)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+    from .live_directory import install_live_directory
+
+    install_live_directory(app, runtime)
     app.include_router(intelligence_router)
 
     @app.exception_handler(RuntimeFailure)
@@ -660,6 +668,18 @@ def create_app(
         async with session.activity(), session.actions:
             return await runtime.select(
                 session, request.generation, request.instrument_id
+            )
+
+    @app.post("/api/v1/comparisons")
+    async def comparison(request: ComparisonAction):
+        session = runtime.get(request.session_id)
+        async with session.activity(), session.actions:
+            return await runtime.compare(
+                session,
+                request.generation,
+                request.instrument_id,
+                request.enabled,
+                request.scope,
             )
 
     @app.post("/api/v1/replay")

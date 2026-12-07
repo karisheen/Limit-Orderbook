@@ -2,10 +2,37 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Source } from './api.ts';
 import type { ManagedRecording } from './workflow-api.ts';
-import { recordingCatalog, recordingLabel, recordingScopeKnown, visibleRecordings } from './integration/recordingCatalog.ts';
+import { recordingCatalog, recordingLabel, recordingScopeKnown, settledRecordingStart, visibleRecordings } from './integration/recordingCatalog.ts';
 
 const source: Source = { id: 'recorded-1', label: 'Recorded session', mode: 'replay', status: 'ready', synthetic: false, recording: true, duration_ns: null, streams: 2, reasons: [] };
 const capture: ManagedRecording = { id: 'capture-1', label: 'Frozen capture', session_id: null, status: 'complete', source_id: source.id, reasons: [], scope: 'cohort', instruments: ['venue/BTC-USDT'], channels: [{ venue: 'venue', instrument_id: 'venue/BTC-USDT', stream: 'book' }] };
+
+test('provisional start remains ambiguous until exact attachment or released terminal evidence', () => {
+  const provisional: ManagedRecording = { ...capture, id: 'new-start', initiating_session_id: 'owner', status: 'recording', source_id: null };
+  assert.equal(settledRecordingStart([], 'owner', []), undefined);
+  assert.equal(settledRecordingStart([provisional], 'owner', []), undefined);
+  assert.equal(settledRecordingStart([{ ...provisional, session_id: 'foreign' }], 'owner', []), undefined);
+  assert.equal(settledRecordingStart([{ ...provisional, initiating_session_id: undefined, session_id: 'owner' }], 'owner', []), undefined);
+  for (const status of ['recording', 'incomplete', 'error'] as const) {
+    const active = { ...provisional, session_id: 'owner', status };
+    assert.deepEqual(settledRecordingStart([active], 'owner', []), { action: 'start', recording: active });
+    assert.equal(settledRecordingStart([active], 'owner', [active.id]), undefined);
+  }
+  for (const status of ['complete', 'incomplete', 'error'] as const) {
+    const released = { ...provisional, status };
+    assert.deepEqual(settledRecordingStart([released], 'owner', []), { action: 'start', recording: released });
+    assert.equal(settledRecordingStart([{ ...released, session_id: 'foreign' }], 'owner', []), undefined);
+    assert.equal(settledRecordingStart([released, { ...provisional, id: 'another-new-start' }], 'owner', []), undefined);
+  }
+});
+
+test('released capture_start_failed settles as failed attachment, never successful start', () => {
+  const failed: ManagedRecording = { ...capture, initiating_session_id: 'owner', status: 'error', source_id: null, reasons: ['capture_start_failed'] };
+  assert.deepEqual(settledRecordingStart([failed], 'owner', []), { action: 'start-failed', recording: failed });
+  assert.equal(settledRecordingStart([failed], 'replacement', []), undefined);
+  assert.equal(settledRecordingStart([failed], 'owner', [failed.id]), undefined);
+  assert.equal(settledRecordingStart([{ ...failed, status: 'recording' }], 'owner', []), undefined);
+});
 
 test('unknown listing never asserts empty, external identity or cached managed actions', () => {
   const unknown = recordingCatalog(null, [source], 'owner');

@@ -1,8 +1,8 @@
 import type { StoreApi } from "zustand";
-import type { Instrument, MarketDataCursor, Mode, NativeMarketBook, NativeMarketData, NativeMarketTrade } from "../../../api";
+import type { Instrument, MarketDataCursor, Mode, NativeMarketBook, NativeMarketData, NativeMarketLossFrontier, NativeMarketTrade } from "../../../api";
 import type { DisplayStatus, TerminalStore } from "@/lib/store/terminalStore";
 import type { FlowBar, NormalizedOrderBook, NormalizedTrade, VenueConnection } from "@/lib/types/market";
-import { displayCohort, displayMarketType, displaySymbol, displayVenue } from "@/lib/config/instruments";
+import { displayCohort, displayMarketType, displaySymbol, displayVenue, exactDisplayCohort } from "@/lib/config/instruments";
 import { aggregateBooks, computeBandObi } from "@/lib/aggregation/marketAggregation";
 import { computeOBI, computeVolumeProfile } from "@/lib/engine/orderFlowEngine";
 import { DisplayStudies } from "@/lib/aggregation/displayStudies";
@@ -24,6 +24,7 @@ function displayMilliseconds(value: string): number {
 }
 export interface DisplayScope {
   sessionId: string; generation: string; sourceId: string; primary: Instrument; sourceMode?: Mode;
+  comparisonIds?: readonly string[];
 }
 
 /** A cursor consumer, never an exchange transport or execution authority. */
@@ -37,7 +38,9 @@ export class NativeMarketBridge {
   private instruments = new Map<string, Instrument>();
   private books: NativeMarketBook[] = [];
   private reasons = new Set<string>();
-  private gap = false;
+  private gap = false; // Global cursor eviction only; stream continuity is projected per cohort.
+  private streamContinuity = new Map<string, { instrumentId: string; reason: string }>();
+  private lossFrontiers = new Map<string, NativeMarketLossFrontier>();
   private lastGapCursor: string | null = null;
   private configuration = "";
   private tickInstrument = "";
@@ -69,9 +72,29 @@ export class NativeMarketBridge {
         previous?.primary.base.asset_id === scope?.primary.base.asset_id && previous?.primary.market_type === scope?.primary.market_type &&
         previous?.primary.quote.asset_id === scope?.primary.quote.asset_id) {
       const metadataChanged = JSON.stringify(previous?.primary) !== JSON.stringify(scope?.primary);
+      const admissionChanged = scope?.sourceMode === "live" &&
+        JSON.stringify(previous?.comparisonIds ?? []) !== JSON.stringify(scope.comparisonIds ?? []);
       this.scope = scope;
-      if (metadataChanged && scope) {
+      if (scope && (metadataChanged || admissionChanged)) {
         this.instruments.set(scope.primary.instrument_id, scope.primary);
+        if (admissionChanged) {
+          // Fence in-flight pages, not the primary's cursor or retained history.
+          this.scopeRevision++;
+          const admitted = new Set(this.available().map(instrument => instrument.instrument_id));
+          this.retained = this.retained.filter(trade => admitted.has(trade.instrument_id));
+          this.books = this.books.filter(book => admitted.has(book.instrument_id));
+          for (const [stream, boundary] of this.streamContinuity) {
+            if (!admitted.has(boundary.instrumentId)) this.streamContinuity.delete(stream);
+          }
+          for (const [stream, loss] of this.lossFrontiers) {
+            if (!admitted.has(loss.instrument_id)) this.lossFrontiers.delete(stream);
+          }
+          const retainedStreams = new Set(this.retained.map(trade => trade.stream_id));
+          for (const stream of this.sourceIdentities.keys()) {
+            if (!retainedStreams.has(stream)) this.sourceIdentities.delete(stream);
+          }
+          this.retentionKey = "";
+        }
         this.rebuild();
       }
       return;
@@ -86,6 +109,8 @@ export class NativeMarketBridge {
     this.reasons.clear();
     this.gap = false;
     this.lastGapCursor = null;
+    this.streamContinuity.clear();
+    this.lossFrontiers.clear();
     this.configuration = "";
     this.depthCohort = "";
     this.tickInstrument = "";
@@ -104,7 +129,7 @@ export class NativeMarketBridge {
     this.store.getState().resetMarketData();
     if (scope) {
       const state = this.store.getState();
-      const aggregate = state.venue === "all-perps" || state.venue === "all-spot";
+      const aggregate = scope.sourceMode !== "live" && (state.venue === "all-perps" || state.venue === "all-spot");
       this.refreshVenues = aggregate;
       this.store.setState({
         symbol: displaySymbol(scope.primary), marketType: displayMarketType(scope.primary),
@@ -142,11 +167,33 @@ export class NativeMarketBridge {
     this.displayTimeMs = Number.isFinite(frontier) ? frontier : null;
     if (page.display_frontier_ns !== null && this.displayTimeMs === null) this.reasons.add("Native source frontier outside plotting range");
     // A response is a complete current book cohort, not a patch: remove vanished books.
-    this.books = page.books;
     this.instruments = new Map(page.instruments.map(instrument => [instrument.instrument_id, instrument]));
     this.instruments.set(this.scope.primary.instrument_id, this.scope.primary);
-    const available = displayCohort(this.instruments.values(), this.scope.primary);
+    const available = this.available();
     const admitted = new Set(available.map(instrument => instrument.instrument_id));
+    // The owner snapshot is authoritative for analytical failure even when no
+    // native Gap event was published. Legacy fixtures omit this field.
+    const visibleIds = new Set(this.cohort().map(instrument => instrument.instrument_id));
+    const previousLosses = JSON.stringify([...this.lossFrontiers.values()]
+      .filter(loss => visibleIds.has(loss.instrument_id)));
+    if (page.loss_frontiers) {
+      this.lossFrontiers = new Map(page.loss_frontiers
+        .filter(loss => admitted.has(loss.instrument_id))
+        .map(loss => [loss.stream_id, loss]));
+    }
+    if (page.owned_trade_streams) {
+      const ownedStreams = new Set(page.owned_trade_streams
+        .filter(stream => admitted.has(stream.instrument_id)).map(stream => stream.stream_id));
+      for (const stream of this.streamContinuity.keys()) {
+        if (!ownedStreams.has(stream)) this.streamContinuity.delete(stream);
+      }
+    } else {
+      for (const [stream, boundary] of this.streamContinuity) {
+        if (!admitted.has(boundary.instrumentId)) this.streamContinuity.delete(stream);
+      }
+    }
+    this.books = this.scope.sourceMode === "live"
+      ? page.books.filter(book => admitted.has(book.instrument_id)) : page.books;
     if (this.refreshVenues) {
       this.refreshVenues = false;
       this.store.getState().setSelectedVenues([...new Set(available.map(displayVenue))]);
@@ -162,13 +209,16 @@ export class NativeMarketBridge {
       this.retained = [];
       this.cursor = { ...START };
       this.sourceIdentities.clear();
+      this.streamContinuity.clear();
       this.retainedDirty = true;
       this.retentionKey = "";
     }
     const cohort = this.cohort();
     const selected = new Set(cohort.map(instrument => instrument.instrument_id));
     const metadataKey = JSON.stringify(cohort);
-    let rebuild = rewind || metadataKey !== this.studyMetadataKey;
+    let rebuild = rewind || metadataKey !== this.studyMetadataKey ||
+      previousLosses !== JSON.stringify([...this.lossFrontiers.values()]
+        .filter(loss => cohort.some(instrument => instrument.instrument_id === loss.instrument_id)));
     // Floors are inclusive retirement cursors, independent of pagination and
     // whether this client has already caught up. Never discard healthy peers.
     const retained = (trade: NativeMarketTrade): boolean => {
@@ -199,10 +249,10 @@ export class NativeMarketBridge {
       if (!instrument || !admitted.has(event.instrument_id)) continue;
       const visible = selected.has(event.instrument_id);
       if ("kind" in event) {
-        if (visible) {
-          this.gap = true;
-          this.reasons.add(`Native trade ${event.kind} (${instrument.venue}): ${event.reason}; affected stream studies restarted`);
-        }
+        this.streamContinuity.set(event.stream_id, {
+          instrumentId: event.instrument_id,
+          reason: `Native trade ${event.kind} (${event.instrument_id}): ${event.reason}; affected stream studies restarted`,
+        });
         this.retained = this.retained.filter(trade => trade.stream_id !== event.stream_id);
         this.retainedDirty = true;
         this.sourceIdentities.delete(event.stream_id);
@@ -213,10 +263,10 @@ export class NativeMarketBridge {
         const identity = event.source_identity;
         if (previous && (previous.session_id !== identity.session_id || previous.segment_id !== identity.segment_id ||
             previous.clock_id !== identity.clock_id || previous.connection_epoch !== identity.connection_epoch)) {
-          if (visible) {
-            this.gap = true;
-            this.reasons.add(`Native trade source identity changed (${instrument.venue}); affected stream studies restarted`);
-          }
+          this.streamContinuity.set(event.stream_id, {
+            instrumentId: event.instrument_id,
+            reason: `Native trade source identity changed (${event.instrument_id}); affected stream studies restarted`,
+          });
           this.retained = this.retained.filter(trade => trade.stream_id !== event.stream_id);
           this.retainedDirty = true;
           rebuild ||= visible;
@@ -254,12 +304,24 @@ export class NativeMarketBridge {
     this.store.setState({ displayStatus: { ...status, reasons: [...new Set([...status.reasons, message])] } });
   }
 
+  private available(): Instrument[] {
+    if (!this.scope) return [];
+    const { primary, sourceMode, comparisonIds } = this.scope;
+    if (sourceMode !== "live") return displayCohort(this.instruments.values(), primary);
+    const owned = [primary];
+    for (const id of comparisonIds ?? []) {
+      const instrument = this.instruments.get(id);
+      if (instrument && id !== primary.instrument_id) owned.push(instrument);
+    }
+    return exactDisplayCohort(owned, primary);
+  }
+
   private cohort(): Instrument[] {
     if (!this.scope) return [];
     const state = this.store.getState();
     if (state.venue !== "all-perps" && state.venue !== "all-spot") return [this.scope.primary];
-    return displayCohort(this.instruments.values(), this.scope.primary).filter(instrument =>
-      !state.selectedVenues.length || state.selectedVenues.includes(displayVenue(instrument)));
+    return this.available().filter(instrument =>
+      this.scope?.sourceMode === "live" || !state.selectedVenues.length || state.selectedVenues.includes(displayVenue(instrument)));
   }
 
   private plot(trade: NativeMarketTrade, instrument: Instrument): NormalizedTrade | null {
@@ -300,7 +362,16 @@ export class NativeMarketBridge {
       this.retainedDirty = true;
       this.bookKey = "";
     }
-    const selected = new Map(cohort.map(instrument => [instrument.instrument_id, instrument]));
+    const seenVenues = new Set<string>();
+    const ambiguous = cohort.some(instrument => {
+      const key = `${instrument.venue}:${instrument.market_type}`;
+      if (seenVenues.has(key)) return true;
+      seenVenues.add(key);
+      return false;
+    });
+    // Venue-keyed display studies cannot label two products from one venue.
+    // Retain exact native rows, but withhold the ambiguous aggregate.
+    const selected = new Map((ambiguous ? [] : cohort).map(instrument => [instrument.instrument_id, instrument]));
     this.studyMetadataKey = JSON.stringify(cohort);
     const previousCandle = this.studies.candle;
     let studiesChanged = rebuilding;
@@ -309,7 +380,7 @@ export class NativeMarketBridge {
     let history = this.store.getState().displayStatus.historyTrades;
     for (const native of trades) {
       const instrument = selected.get(native.instrument_id);
-      if (!instrument) continue;
+      if (!instrument || this.lossFrontiers.has(native.stream_id)) continue;
       if (native.trade.is_subscription_history) history++;
       if (native.trade.taker_side !== "buy" && native.trade.taker_side !== "sell") unknown++;
       const trade = this.plot(native, instrument);
@@ -359,9 +430,10 @@ export class NativeMarketBridge {
       }
       if (cohort.some(instrument => instrument.quote.asset_id !== primary.quote.asset_id)) qualityReasons.add("Indicative cross-quote aggregation; native quotes are not converted");
       if (cohort.length > 1) qualityReasons.add("Display cohort only; costs and paper use native primary");
-      if (!books.size) qualityReasons.add("No eligible native depth in selected display cohort");
+      if (!books.size && !ambiguous) qualityReasons.add("No eligible native depth in selected display cohort");
+      if (ambiguous) qualityReasons.add("Aggregate withheld: multiple owned products share a venue; select the primary to inspect it alone");
       this.projectedBooks = books;
-      this.aggregate = aggregateBooks(books);
+      this.aggregate = ambiguous ? null : aggregateBooks(books);
       this.band = this.aggregate ? computeBandObi(books, this.aggregate) : null;
       this.bookReasons = [...qualityReasons];
       if (JSON.stringify(Object.fromEntries(nextConnections.map(connection => [connection.venue, connection]))) !==
@@ -395,15 +467,22 @@ export class NativeMarketBridge {
     }
     if (this.retainedDirty) {
       this.retainedInstrumentIds = [...new Set(this.retained
-        .filter(trade => selected.has(trade.instrument_id) && !trade.trade.is_subscription_history)
+        .filter(trade => selected.has(trade.instrument_id) && !this.lossFrontiers.has(trade.stream_id) &&
+          !trade.trade.is_subscription_history)
         .map(trade => trade.instrument_id))];
       this.retainedDirty = false;
     }
-    const displayStatus: DisplayStatus = { reasons: [...this.reasons, ...qualityReasons],
+    const continuity = [...this.streamContinuity.values()]
+      .filter(boundary => cohort.some(instrument => instrument.instrument_id === boundary.instrumentId))
+      .map(boundary => boundary.reason);
+    const losses = [...this.lossFrontiers.values()]
+      .filter(loss => cohort.some(instrument => instrument.instrument_id === loss.instrument_id))
+      .map(loss => `Native trade analytical loss (${loss.instrument_id} / ${loss.stream_id}) through ${loss.through.delivery}:${loss.through.event}: ${loss.reason}; cohort order-flow incomplete`);
+    const displayStatus: DisplayStatus = { reasons: [...this.reasons, ...continuity, ...losses, ...qualityReasons],
       primaryInstrumentId: primary.instrument_id, instrumentIds: cohort.map(instrument => instrument.instrument_id),
       retainedTradeInstrumentIds: this.retainedInstrumentIds,
       displayTimeMs: this.displayTimeMs,
-      gap: this.gap, unknownSideTrades: unknown, historyTrades: history,
+      gap: this.gap || continuity.length > 0 || losses.length > 0, unknownSideTrades: unknown, historyTrades: history,
       lagObservation: this.scope?.sourceMode === "replay" ? "recorded" : this.scope?.sourceMode === "demo" ? "synthetic" :
         this.scope?.sourceMode === "live" ? "live" : "unknown" };
     if (JSON.stringify(displayStatus) !== JSON.stringify(this.store.getState().displayStatus)) {

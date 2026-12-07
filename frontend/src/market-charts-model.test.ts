@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CHART_LIMITS, boundedSize, chartRowViewport, footprintCenterRow, intensity, liquidityRasterRows, liquidityTileKey, observedBucketClose, observedPriceAdmission, observedPriceUnavailable, plotNumber, priceCellIndex, priceRowProjector, profileQuantityMaximum, profileQuantityScale, profileQuantityTicks, rowAt, shiftedRange, timeAt, timeFraction, zoomedRange } from './market-charts-model.ts';
+import { CHART_LIMITS, boundedSize, chartRowViewport, footprintCenterRow, intensity, liquidityRasterRows, liquidityTileKey, observedBucketClose, observedPriceAdmission, observedPriceUnavailable, plotNumber, plotTradeInWindow, priceCellIndex, priceRowProjector, profileQuantityMaximum, profileQuantityScale, profileQuantityTicks, rowAt, sampledColumnMark, shiftedRange, timeAt, timeFraction, tradeRadius, zoomedRange } from './market-charts-model.ts';
 import type { Frame, Instrument, VisualGrid } from './api.ts';
 
 test('large source clocks preserve visible nanosecond offsets without wall-clock conversion', () => {
@@ -34,6 +34,16 @@ test('unknown coverage stays distinct from exact observed zero and fixed saturat
   assert.equal(intensity('5', 10), 0.5);
   assert.equal(intensity('500000', 10), 1);
   assert.equal(plotNumber('1e999'), null);
+});
+
+test('print radii have a fixed native-base cap independent of resting liquidity intensity', () => {
+  assert.equal(tradeRadius('2', 8), 5.5);
+  assert.equal(intensity('2', 100), 0.02);
+  assert.equal(tradeRadius('2'), 9);
+  assert.equal(tradeRadius('0', 8), 2);
+  assert.equal(tradeRadius(null, 8), 2);
+  assert.equal(tradeRadius('80000', 8), 9);
+  assert.equal(tradeRadius('2', 2), 9);
 });
 
 test('compact liquidity retains every occupied native bid or ask row instead of nearest-neighbor row loss', () => {
@@ -372,6 +382,42 @@ function observedGrid(): { view: VisualGrid; column: VisualGrid['columns'][numbe
   view.columns = [column];
   return { view, column };
 }
+
+test('resting and BBO sample marks never stretch to bucket ends or across unobserved silence', () => {
+  const { view, column } = observedGrid();
+  column.eligible = true;
+  column.asof!.receive_mono_ns = '500000000';
+  const area = { x: 12, y: 14, width: 600, height: 300 };
+  assert.deepEqual(sampledColumnMark(view, column, area), { left: 112, width: 2 });
+  assert.deepEqual(sampledColumnMark(view, { ...column, end_ns: '6000000000' }, area), { left: 112, width: 2 });
+  assert.deepEqual(sampledColumnMark(view, { ...column, time_ns: '5000000000', end_ns: '6000000000' }, area), { left: 512, width: 2 });
+  assert.deepEqual(sampledColumnMark({ ...view, end_ns: '12000000000' }, column, area), { left: 62, width: 2 });
+  assert.equal(sampledColumnMark(view, { ...column, eligible: false }, area), null);
+  assert.equal(sampledColumnMark(view, { ...column, asof: null }, area), null);
+  assert.equal(sampledColumnMark(view, { ...column, time_ns: view.end_ns }, area), null);
+  assert.equal(sampledColumnMark({ ...view, now_ns: '999999999' }, column, area), null);
+  assert.equal(sampledColumnMark(view, { ...column, asof: { ...column.asof!, clock_id: 'other' } }, area), null);
+  assert.equal(sampledColumnMark(view, { ...column, asof: { ...column.asof!, receive_mono_ns: '1000000001' } }, area), null);
+});
+
+test('print admission keeps unknown mass, history and overlapping prints independent of book availability', () => {
+  const { view, column } = observedGrid();
+  const trade: VisualGrid['trades'][number] = {
+    id: 'print', time_ns: column.time_ns, price: '104', base_quantity: null,
+    taker_side: 'unknown', asof: column.asof!, segment_id: column.segment_id, is_subscription_history: true,
+  };
+  assert.equal(column.eligible, false);
+  assert.equal(plotTradeInWindow(view, trade), true);
+  assert.equal(plotTradeInWindow(view, { ...trade, id: 'overlapping-print', base_quantity: '0', is_subscription_history: false }), true);
+  // A nonadvancing receive reference can precede the window; its admitted highwater
+  // time is still inside. Never reinterpret the original reference as a plotted time.
+  assert.equal(plotTradeInWindow({ ...view, start_ns: trade.time_ns }, { ...trade, asof: { ...trade.asof, receive_mono_ns: '500000000' } }), true);
+  assert.equal(plotTradeInWindow(view, { ...trade, time_ns: view.end_ns }), false);
+  assert.equal(plotTradeInWindow({ ...view, start_ns: '1000000001' }, trade), false);
+  assert.equal(plotTradeInWindow({ ...view, now_ns: '999999999' }, trade), false);
+  assert.equal(plotTradeInWindow(view, { ...trade, asof: { ...trade.asof, clock_id: 'other' } }), false);
+  assert.equal(plotTradeInWindow(view, { ...trade, asof: { ...trade.asof, receive_mono_ns: '6000000001' } }), false);
+});
 
 test('observed close uses eligible native candles independently of depth eligibility and keeps exact text', () => {
   const { view, column } = observedGrid();

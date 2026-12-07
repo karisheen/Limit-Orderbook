@@ -38,6 +38,23 @@ export function recordingScopeKnown(recording: ManagedRecording): boolean {
     || recording.instruments.length > 0 || recording.channels.length > 0;
 }
 
+/** Resolve a unique new start only after attachment or a released terminal outcome. */
+export function settledRecordingStart(recordings: readonly ManagedRecording[], sessionId: string, previousIds: readonly string[]): { action: 'start' | 'start-failed'; recording: ManagedRecording } | undefined {
+  let match: ManagedRecording | undefined;
+  for (const row of recordings) {
+    if (row.initiating_session_id !== sessionId || previousIds.includes(row.id)) continue;
+    // Never pick an arbitrary capture when the listing cannot distinguish them.
+    if (match) return undefined;
+    match = row;
+  }
+  if (!match) return undefined;
+  // Rows are published before attachment. Initiating identity alone does not
+  // prove that the recorder acquired its streams, nor transfer active ownership.
+  if (match.session_id !== sessionId && !(match.session_id === null
+    && (match.status === 'complete' || match.status === 'incomplete' || match.status === 'error'))) return undefined;
+  return { action: match.reasons.includes('capture_start_failed') ? 'start-failed' : 'start', recording: match };
+}
+
 /** Null is unconfirmed evidence, never an empty catalog. Only exact source IDs join populations. */
 export function recordingCatalog(recordings: readonly ManagedRecording[] | null, sources: readonly Source[] | null, sessionId?: string | null) {
   const entries: RecordingEntry[] = [];

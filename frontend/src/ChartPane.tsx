@@ -14,6 +14,7 @@ import { useNativeChartReceipts } from './integration/NativeContext';
 import { milliseconds } from './format';
 import { LiquidityLandscape, liquidityAdmission, liquidityInspectorCursor } from './LiquidityLandscape';
 import type { LiquidityCell } from './LiquidityLandscape';
+import { traderReason } from './terminal-incident';
 import './liquidity-landscape.css';
 
 export interface ChartPaneProps {
@@ -193,8 +194,10 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
   }, [active, id, interactionActive, p.paused, centerPrice, fitTime, followLatest, update, changeMode]);
 
   const stepOptions = view?.step_options ?? [];
-  const error = !usable ? `No current stream evidence${frame ? ` · ${frame.status}` : ''}.${view ? ' Retained chart is diagnostic only.' : ''}`
-    : views.chart.error ? `Chart unavailable / retained snapshot stale: ${views.chart.error}` : null;
+  const error = !usable ? 'No current stream evidence.'
+    : views.chart.error && !view ? `No chart evidence is available. ${traderReason(views.chart.error)}` : null;
+  const staleReason = usable && views.chart.error && view
+    ? `Chart refresh failed. Retained snapshot is stale; do not treat it as current. ${traderReason(views.chart.error)}` : null;
   const explicitSpan = p.followSpanNs;
   const rangeChoice = !p.follow ? 'pinned' : explicitSpan === null ? p.rangeSeconds === 180 ? 'auto' : String(p.rangeSeconds)
     : [6, 30, 60, 180, 300, 600].find(seconds => BigInt(seconds) * 1_000_000_000n === BigInt(explicitSpan))?.toString() ?? 'custom';
@@ -248,7 +251,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     </div>
     <MarketCharts view={view} receivedAtMs={views.chart.receivedAtMs ?? null} onPaint={telemetry.onPaint} onPresented={onPresented}
       interactionActive={interactionActive} interactionScope={identity}
-      loading={views.chart.loading} error={error} mode={mode} contrast={p.contrast} showTrades={p.showTrades} showQuotes={p.showQuotes} timeZone={p.timeZone}
+      loading={views.chart.loading} error={error} staleReason={staleReason} mode={mode} contrast={p.contrast} showTrades={p.showTrades} showQuotes={p.showQuotes} timeZone={p.timeZone}
       observedPriceOverlay={observedPriceOverlay} observedPriceAdmissionReason={observedPriceAdmission(view, frame, instrument)}
       footprintOverview={p.footprintOverview} priceResetToken={`${identity}:${cropReset}`} quoteUnit={instrument?.instrument_id === view?.instrument_id ? instrument?.quote.ticker : undefined}
       crosshair={effectiveCursor} onCrosshair={moveCursor} onRangeChange={changeRange} onPricePan={panPrice}
@@ -260,6 +263,8 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
       <div className="chart-timing" data-testid="chart-telemetry" data-view-id={telemetry.measurement?.view_id}>Chart draw {milliseconds(telemetry.measurement?.draw_ms)} · Chart receive→paint {milliseconds(telemetry.measurement?.receive_ms)} · Chart publish→ACK {telemetry.measurement?.upper_bound_ms == null ? 'unavailable' : `≤ ${telemetry.measurement.upper_bound_ms} ms`}</div>
       <p>CPU draw and two visible animation-frame paint opportunities; ACK is a conservative round-trip upper bound, not GPU completion or one-way latency.</p>
       <p>Last measured view: {telemetry.measurement?.view_id ?? 'unavailable'}</p>
+      {views.chart.error && <p>Exact chart diagnostics: {views.chart.error}</p>}
+      {telemetry.measurement?.error && <p>Exact display receipt diagnostics: {telemetry.measurement.error}</p>}
       <div className="linked-readout">{inspectionCursor ? 'Landscape · pane-local' : linked ? 'Linked' : 'Local'} cursor · source monotonic ns {effectiveCursor?.time_ns ?? '—'} · exact price {effectiveCursor?.price ?? '—'}</div>
       <p>{view ? `${view.rows} price rows × ${view.price_step} · ${view.sampling}` : 'No native chart received.'} · Focused chart: Space freeze · R recenter price · F follow latest · Shift+F fit time · 1–6 primary mode · arrows / ± navigate. Time linking never changes price scales or freezes; Cursor links independently.</p>
       <p>Fit time uses retained native sample bounds for liquidity / OFI and returned paintable aggregates for flow, capped to the native 30-minute query limit. Receive-clock label coverage is not retained market history. Follow latest preserves the painted window width; explicit range presets replace it.</p>
@@ -267,6 +272,6 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     {landscapeOpen && active && queryEnabled && mode === 'heatmap' && !landscapeReason && displayed && frame ? <LiquidityLandscape
       view={displayed.view} scope={identity} viewport={displayed.rowViewport} contrast={p.contrast} frozen={p.paused}
       sourceLabel={frame.source.label} synthetic={frame.source.synthetic} onClose={closeLandscape} onInspect={inspectLandscape} /> : null}
-    {telemetry.measurement?.error && <p className="m4-chart-error" role="alert">Chart ACK unavailable: {telemetry.measurement.error}</p>}
+    {telemetry.measurement?.error && <p className="m4-chart-error" role="alert">Chart display receipt unavailable: {traderReason(telemetry.measurement.error)}</p>}
   </section>;
 }

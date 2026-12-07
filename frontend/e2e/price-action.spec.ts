@@ -130,6 +130,9 @@ test('hour candles, interval persistence and independent live book during replay
   expect(hour.coverage_start_ns).not.toBeNull();
   expect(hour.coverage_end_ns).not.toBeNull();
   expect(BigInt(hour.coverage_end_ns!) - BigInt(hour.coverage_start_ns!)).toBeLessThan(3_600_000_000_000n);
+  await expect(chart(page).getByRole('button', { name: 'Retained hour', exact: true })).toBeDisabled();
+  await expect(chart(page).getByRole('button', { name: 'Retained day', exact: true })).toBeDisabled();
+  await expect(chart(page).getByText('Last eligible rolling flow:', { exact: false })).toBeVisible();
   await expect.poll(() => BigInt(session.latest().book?.revision ?? '0')).toBeGreaterThan(initialRevision);
   expect(session.latest().session_id).toBe(session.frame.session_id);
   expect(session.latest().generation).toBe(session.frame.generation);

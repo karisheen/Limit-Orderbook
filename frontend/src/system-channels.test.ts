@@ -151,6 +151,9 @@ test('unavailable client analytics do not suppress independently observed live r
   raw.lifecycle = 'live';
   raw.last_processing = observation();
   input.telemetry.ingestion = [raw];
+  raw.provider_http_status = '429';
+  raw.retry_after_mono_ns = '9007199254740993123456789';
+  raw.retry_remaining_ns = '120000000000';
   // Even a retained book must not escape the analytical usability fence.
   input.book = book();
   const scope = channelEvidenceScope(input, true, false);
@@ -158,6 +161,9 @@ test('unavailable client analytics do not suppress independently observed live r
   assert.equal(scope.primaryFrame, null);
   assert.equal(processingWaterfall(scope.registryFrame!.telemetry.ingestion[0]!.last_processing).status, 'measured');
   assert.equal(scope.frame?.telemetry.overflows, 1);
+  assert.equal(scope.registryFrame?.telemetry.ingestion[0]?.provider_http_status, '429');
+  assert.equal(scope.registryFrame?.telemetry.ingestion[0]?.retry_after_mono_ns, '9007199254740993123456789');
+  assert.equal(scope.registryFrame?.telemetry.ingestion[0]?.retry_remaining_ns, '120000000000');
 });
 
 test('disconnection removes retained registry evidence and replay never supplies a live sampler', () => {

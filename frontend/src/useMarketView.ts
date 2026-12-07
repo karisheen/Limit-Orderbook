@@ -104,6 +104,11 @@ export function useMarketView({ frame, connected, preferences: p, recenter, visu
         const next = await visualization({ ...range, ...price, bucket_ns: p.bucket, rows, max_columns: maxColumns,
           ...(!resetOrigin && after ? { after_column: after } : {}) }, controller.signal, time => { receivedAtMs = time; });
         if (controller.signal.aborted) return;
+        if (latest.current?.session_id !== evidence?.session_id || latest.current?.generation !== evidence?.generation ||
+          latest.current?.selection.instrument_id !== evidence?.selection.instrument_id) return;
+        if (next.generation !== evidence?.generation || next.instrument_id !== evidence?.selection.instrument_id) {
+          throw new Error('Visualization belongs to a different native selection.');
+        }
         const scope = JSON.stringify([next.clock_id, next.time_axis.source_identity, next.time_axis.scope_id]);
         const previousScope = boundClockScope.current;
         boundClockScope.current = { identity, scope, clockId: next.clock_id };
@@ -162,8 +167,13 @@ export function useMarketView({ frame, connected, preferences: p, recenter, visu
       }
       setDom(previous => ({ ...previous, loading: true, identity }));
       try {
+        const evidence = latest.current;
         const data = await ladder({ rows: p.domRows, ...(p.domPriceStep ? { price_step: p.domPriceStep } : {}) }, controller.signal);
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && latest.current?.session_id === evidence?.session_id &&
+          latest.current?.generation === evidence?.generation && latest.current?.selection.instrument_id === evidence?.selection.instrument_id) {
+          if (data.generation !== evidence?.generation || data.instrument_id !== evidence?.selection.instrument_id) {
+            throw new Error('Grouped depth belongs to a different native selection.');
+          }
           domRef.current = data;
           lastDomConfig.current = config;
           setDom({ data, loading: false, error: null, identity });
@@ -179,7 +189,9 @@ export function useMarketView({ frame, connected, preferences: p, recenter, visu
     return () => { controller.abort(); clearTimeout(timer); };
   }, [identity, available, domEnabled, p.rightOpen, p.domFrozen, p.domRows, p.domPriceStep, ladder]);
   return {
-    chart: { ...chart, loading: chart.loading && available && chartEnabled, data: chart.identity === identity ? chart.data : null },
-    dom: { ...dom, loading: dom.loading && available && domEnabled && p.rightOpen, data: dom.identity === identity ? dom.data : null },
+    chart: { ...chart, loading: chart.loading && available && chartEnabled,
+      data: chart.identity === identity && chart.data?.generation === frame?.generation && chart.data?.instrument_id === frame?.selection.instrument_id ? chart.data : null },
+    dom: { ...dom, loading: dom.loading && available && domEnabled && p.rightOpen,
+      data: dom.identity === identity && dom.data?.generation === frame?.generation && dom.data?.instrument_id === frame?.selection.instrument_id ? dom.data : null },
   };
 }

@@ -112,6 +112,7 @@ async def discover_metadata_families(adapter, *, timeout=30):
 
     adapter.discovery_evidence = ()
     adapter.discovery_snapshots = ()
+    failures = {}
 
     async def one(family):
         try:
@@ -132,7 +133,14 @@ async def discover_metadata_families(adapter, *, timeout=30):
             )
             if isinstance(exc, PublicTransportError) and exc.status is not None:
                 detail += f" (HTTP {exc.status})"
-            return None, (family, state, detail), exc
+            evidence = (family, state, detail)
+            failures[family] = evidence
+            # Access refusals survive cancellation of an unfinished sibling.
+            # Successful snapshots remain unpublished until aggregation settles.
+            adapter.discovery_evidence = tuple(
+                failures[name] for name in adapter.metadata_families if name in failures
+            )
+            return None, evidence, exc
 
     results = await asyncio.gather(
         *(one(family) for family in adapter.metadata_families)
@@ -377,6 +385,9 @@ class BinanceGlobalReducer(_BinanceDepthReducer):
         ).encode()
         candidate.quality = replace(
             candidate.quality,
+            # Bootstrap replaces prices and clocks, not the capture's historical
+            # loss disclosure. The owner has already fenced this stream/epoch.
+            capture_complete=self.quality.capture_complete,
             coverage=replace(
                 candidate.quality.coverage,
                 full_depth=boundaries["bid_floor"] is None

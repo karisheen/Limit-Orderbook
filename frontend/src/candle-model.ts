@@ -1,4 +1,4 @@
-import type { Frame } from './api';
+import type { Frame, Metric, TapePrint } from './api';
 
 export interface PriceCandle {
   start_ns: string; end_ns: string;
@@ -32,6 +32,81 @@ export interface CandleHistory {
   // These fields are supplied only by the admitted session-trade producer.
   missing_instrument_ids?: string[]; bucket_alignment?: 'utc_calendar_month' | 'utc_epoch_floor';
   highwater?: string; retention?: CandleRetention;
+}
+
+/** Source coverage is not the nominal width of a forming candle. */
+export function candleHorizon(data: CandleHistory | null) {
+  const first = data?.candles[0], last = data?.candles.at(-1);
+  let gaps = 0;
+  for (let index = 1; data && index < data.candles.length; index++) {
+    if (BigInt(data.candles[index]!.start_ns) > BigInt(data.candles[index - 1]!.end_ns)) gaps++;
+  }
+  let start: bigint | null = null, end: bigint | null = null;
+  if (first && last && data?.coverage_start_ns != null && data.coverage_end_ns != null) {
+    start = BigInt(data.coverage_start_ns);
+    end = BigInt(data.coverage_end_ns);
+    if (start < BigInt(first.start_ns)) start = BigInt(first.start_ns);
+    if (end > BigInt(last.end_ns)) end = BigInt(last.end_ns);
+    // Provider OHLC coverage may include the nominal end of a still-forming bar.
+    if (data.source === 'venue_ohlcv' && end > BigInt(data.fetched_at_ns)) end = BigInt(data.fetched_at_ns);
+    if (end < start) { start = null; end = null; }
+  }
+  return { first, last, gaps, start, end, span: start !== null && end !== null ? end - start : 0n };
+}
+
+interface LastActualPrint { mono: string; clock: string; wall: string | null }
+export interface NativePriceEvidence {
+  scope: string; metric: Metric | null; lastPrint: LastActualPrint | null;
+  accepted: boolean; reason: string; emptyTape: string;
+}
+const nanoseconds = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
+
+/** Keep dated, accepted evidence across a gap, never across selection/replay ownership. */
+export function nativePriceEvidence(frame: Frame | null, previous: NativePriceEvidence | null, last?: TapePrint): NativePriceEvidence {
+  const scope = frame ? JSON.stringify([frame.session_id, frame.generation, frame.source.id, frame.selection.instrument_id]) : '';
+  const retained = previous?.scope === scope ? previous : null;
+  const analytics = frame?.analytics?.instrument_id === frame?.selection.instrument_id ? frame?.analytics : null;
+  const candidate = analytics?.metrics.find(metric => metric.name === 'cvd_base' && metric.instrument_id === frame?.selection.instrument_id);
+  const lane = frame?.market_readiness?.find(row => row.instrument_id === frame.selection.instrument_id && row.role === 'primary')?.trades;
+  const window = candidate?.window;
+  const bounded = !!window && nanoseconds(window.start_mono_ns) && nanoseconds(window.end_mono_ns)
+    && BigInt(window.start_mono_ns) < BigInt(window.end_mono_ns)
+    && window.definition === 'receive_time_(start,end]' && typeof window.clock_id === 'string'
+    && !!candidate?.asof && candidate.asof.clock_id === window.clock_id;
+  const available = !!frame && !['unavailable', 'error', 'loading', 'seeking'].includes(frame.status);
+  const accepted = available && !!candidate?.eligibility.eligible && candidate.value !== null && bounded;
+  const metric = accepted ? candidate! : retained?.metric ?? null;
+  const reasons = candidate?.eligibility.reasons ?? [];
+  const reason = !available ? 'analytics unavailable in this frame'
+    : !analytics ? 'native analytics missing in this frame'
+      : !candidate ? 'native cvd_base rolling window missing'
+        : reasons.includes('trade_history_overflow') ? 'retained trade history truncated'
+          : reasons.includes('trade_window_warming') ? 'insufficient continuous trade coverage'
+            : reasons.length ? reasons.join(' · ')
+              : !bounded ? 'native rolling-window bounds or clock missing'
+                : candidate.value === null ? 'native rolling-window value unavailable' : '';
+  const quality = candidate?.quality;
+  let lastPrint = retained?.lastPrint ?? null;
+  if (last && (!lastPrint || lastPrint.clock !== last.asof.clock_id || BigInt(last.asof.receive_mono_ns) >= BigInt(lastPrint.mono))) {
+    lastPrint = { mono: last.asof.receive_mono_ns, clock: last.asof.clock_id, wall: last.asof.receive_wall_ns };
+  }
+  const mono = lane?.last_observed_mono_ns ?? quality?.last_print_mono_ns;
+  const clock = lane?.clock_id ?? quality?.clock_id;
+  if (nanoseconds(mono) && typeof clock === 'string'
+    && (!lastPrint || lastPrint.clock !== clock || BigInt(mono) > BigInt(lastPrint.mono))) {
+    lastPrint = { mono, clock, wall: null };
+  }
+  const emptyTape = `no actual prints retained in this frame · ${!analytics ? 'analytics unavailable · ' : ''}${lastPrint
+    ? `last actual print ${lastPrint.wall ? candleDate(lastPrint.wall, true) : `${lastPrint.mono} ns monotonic`} (${lastPrint.clock})`
+    : lane?.reasons.includes('waiting_for_first_trade') ? 'waiting for first print' : 'last actual print unknown'}`;
+  return { scope, metric, lastPrint, accepted, reason, emptyTape };
+}
+
+export function rollingFlowLabel(metric: Metric): string {
+  const start = metric.window.start_mono_ns as string, end = metric.window.end_mono_ns as string;
+  const reference = metric.asof!;
+  const offset = BigInt(reference.receive_wall_ns) - BigInt(reference.receive_mono_ns);
+  return `${metric.name}: (${candleDate(BigInt(start) + offset, true)}, ${candleDate(BigInt(end) + offset, true)}] projected receive UTC · (${start}, ${end}] ns · clock ${String(metric.window.clock_id)} · ${metric.formula_version} · not a calendar interval`;
 }
 export const QUICK_INTERVALS = ['1m', '5m', '15m', '1h', '4h', '1d'] as const;
 export const INTERVAL_GROUPS = [
@@ -219,11 +294,14 @@ export function mergeCandleHistory(previous: CandleHistory | null, incoming: Can
     if (buckets.has(key) ? !older : !overflow) buckets.set(key, candle);
   }
   const candles = [...buckets.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, candle]) => candle);
+  const previousCoverage = candleHorizon(previous), incomingCoverage = candleHorizon(incoming);
+  const starts = [previousCoverage.start, incomingCoverage.start].filter((value): value is bigint => value !== null);
+  const ends = [previousCoverage.end, incomingCoverage.end].filter((value): value is bigint => value !== null);
   const data = { ...(older ? previous : incoming), candles,
     status: candles.length ? 'ready' as const : incoming.status,
     history: older ? incoming.history : previous.history,
-    coverage_start_ns: candles[0]?.start_ns ?? null,
-    coverage_end_ns: candles[candles.length - 1]?.end_ns ?? null };
+    coverage_start_ns: starts.length ? starts.reduce((a, b) => a < b ? a : b).toString() : null,
+    coverage_end_ns: ends.length ? ends.reduce((a, b) => a > b ? a : b).toString() : null };
   // A newest poll must not reset the oldest retained page's cursor.
   if (!previous.candles.length || !older && ['unavailable', 'unsupported'].includes(previous.history?.state ?? '')) data.history = incoming.history;
   validateCandles(data);

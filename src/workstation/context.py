@@ -13,6 +13,7 @@ from .events import (
     EventEnvelopeRef,
     Gap,
     ReferencePrice,
+    SubscriptionKey,
 )
 from .instruments import Instrument
 from .precision import (
@@ -172,38 +173,68 @@ class ContextEngine:
     version = "1"
 
     def __init__(self, streams: tuple[StreamSpec, ...]):
-        self.streams = tuple(streams)
-        if len(self.streams) > MAX_STREAMS:
+        self.streams: tuple[StreamSpec, ...] = ()
+        self._specs: dict[str, StreamSpec] = {}
+        self._channels: dict[str, _Channel] = {}
+        self.delivery_index = -1
+        self.replace_streams(streams)
+
+    def replace_streams(self, streams: tuple[StreamSpec, ...]) -> None:
+        """Replace owner-admitted products, retaining only exact stream eras."""
+        if len(streams) > MAX_STREAMS:
             raise ValueError("context stream bound exceeded")
-        self._specs = {str(spec.stream_id): spec for spec in self.streams}
-        if len(self._specs) != len(self.streams):
+        specs = {str(spec.stream_id): spec for spec in streams}
+        if len(specs) != len(streams):
             raise ValueError("duplicate context stream identity")
-        self._instruments: dict[str, dict[str, Instrument]] = {}
-        for spec in self.streams:
+        instruments: dict[str, dict[str, Instrument]] = {}
+        for spec in streams:
             key = str(spec.instrument.instrument_id)
-            versions = self._instruments.setdefault(key, {})
+            versions = instruments.setdefault(key, {})
             previous = versions.setdefault(
                 spec.instrument.metadata_version, spec.instrument
             )
             if previous != spec.instrument:
                 raise ValueError("ambiguous context instrument metadata version")
-        if len(self._instruments) > MAX_INSTRUMENTS:
+        if len(instruments) > MAX_INSTRUMENTS:
             raise ValueError("context instrument bound exceeded")
         for channel, maximum in (
             ("reference", MAX_REFERENCE_STREAMS),
             ("context", MAX_CONTEXT_STREAMS),
         ):
-            if sum(s.key.channel == channel for s in self.streams) > maximum:
+            if sum(s.key.channel == channel for s in streams) > maximum:
                 raise ValueError("context channel bound exceeded")
-        self._book_instruments = {
+        book_instruments = {
             (spec.key, spec.instrument.metadata_version): spec.instrument
-            for spec in self.streams
+            for spec in streams
             if spec.key.channel == "book"
         }
-        self._signature = sha256(
-            dumps(tuple((str(s.stream_id), s.instrument, s.key) for s in self.streams))
+        signature = sha256(
+            dumps(tuple((str(s.stream_id), s.instrument, s.key) for s in streams))
         ).hexdigest()
-        self.reset()
+        channels = {
+            str(spec.stream_id): (
+                self._channels[str(spec.stream_id)]
+                if self._specs.get(str(spec.stream_id)) == spec
+                else _Channel()
+            )
+            for spec in streams
+            if spec.key.channel in ("reference", "context")
+        }
+        self.streams, self._specs = tuple(streams), specs
+        self._instruments, self._book_instruments = instruments, book_instruments
+        self._signature, self._channels = signature, channels
+
+    def invalidate_streams(
+        self, keys: tuple[SubscriptionKey, ...], reason: str
+    ) -> None:
+        """Fence current eligibility while keeping the last accepted evidence.
+
+        The analytical owner stops further delivery for these keys; this does
+        not create a new event, receive timestamp or subscription boundary.
+        """
+        for stream_id, state in self._channels.items():
+            if self._specs[stream_id].key in keys:
+                state.reasons = ("context_continuity_reset", reason)
 
     def reset(self) -> None:
         self.delivery_index = -1
@@ -337,8 +368,12 @@ class ContextEngine:
         books: tuple[Book, ...],
         now: ClockReading | None,
         fx_rates: tuple[FXRate, ...] = (),
+        context_ids: tuple[str, ...] = (),
     ) -> ContextSnapshot:
         text(instrument_id)
+        if len(context_ids) > MAX_CONTEXT_STREAMS:
+            raise ValueError("context target bound exceeded")
+        requested_contexts = frozenset(text(value) for value in context_ids)
         selected = self._instruments.get(instrument_id)
         watchlist = []
         contexts = []
@@ -354,9 +389,14 @@ class ContextEngine:
                 watchlist.append(
                     ReferenceObservation(spec.instrument, key, value, asof, gate)
                 )
-            elif selected is not None and (
-                spec.instrument.instrument_id == instrument_id
-                or any(_related(item, spec.instrument) for item in selected.values())
+            elif spec.instrument.instrument_id in requested_contexts or (
+                selected is not None
+                and (
+                    spec.instrument.instrument_id == instrument_id
+                    or any(
+                        _related(item, spec.instrument) for item in selected.values()
+                    )
+                )
             ):
                 if value is not None and not isinstance(value, AssetContext):
                     raise ValueError("invalid asset context observation payload")

@@ -914,7 +914,7 @@ def session_candles(
         "session_history_partial",
         "receive_time_buckets",
         "closed_is_time_boundary_not_completeness",
-        *history.reasons,
+        *history.reasons_for(identities),
     }
     if history.truncated:
         reasons.add("retained_history_truncated")

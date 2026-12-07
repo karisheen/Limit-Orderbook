@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { GroupedLadder, GroupedLevel } from './api';
-import { formatDisplayDecimal, label, timestamp } from './format';
+import { formatDisplayDecimal, timestamp } from './format';
 import { useAnalyticalPrecision } from './integration/AnalyticalPrecision';
 import { Details, Empty, Panel, Reasons } from './WorkflowUI';
 import { decimalPadding, decimalPlaces, depthChanges, depthFraction, depthKey, depthMaximum, depthQuantity } from './depth-ladder-model';
 import type { DepthChange } from './depth-ladder-model';
+import { traderReason } from './terminal-incident';
 
 export interface DepthLadderProps {
   data: GroupedLadder | null;
@@ -266,12 +267,13 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
     </tr>;
   };
   const stepOptions = data?.step_options ?? [];
-  const health = error ? held ? 'Stale · Frozen' : 'Stale snapshot' : held ? 'Frozen' : diagnostic ? 'Unavailable' : data?.coverage?.full_depth && !data.reasons.length ? 'Eligible' : 'Partial';
+  const health = error ? ordered.all.length ? held ? 'Stale · Frozen' : 'Stale snapshot' : 'Unavailable' : held ? 'Frozen' : diagnostic ? 'Unavailable' : data?.coverage?.full_depth && !data.reasons.length ? 'Eligible' : 'Partial';
+  const incident = error ? traderReason(error) : data?.reasons.map(traderReason).join(' ');
   const healthDetail = [
-    error ? `DOM update unavailable; displaying retained snapshot: ${error}` : null,
+    error ? `DOM update unavailable; ${ordered.all.length ? 'displaying retained snapshot' : 'no grouped depth shown'}. ${traderReason(error)}` : null,
     held ? `Frozen DOM snapshot${viewPaused ? '; global view paused' : ''}` : null,
     data?.coverage?.full_depth ? 'Full-depth feed' : 'Partial / bounded depth',
-    ...(data?.reasons.map(label) ?? []),
+    ...(data?.reasons.map(traderReason) ?? []),
   ].filter(Boolean).join(' · ');
   return <Panel title="Order book" className="ladder-panel depth-ladder" extra={<div className="dom-header-actions"><div className="tabs"><button ref={headerAction} aria-label={frozen ? 'Unfreeze DOM' : 'Freeze DOM'} aria-pressed={frozen} onClick={onFreeze} data-testid="dom-freeze">{frozen ? 'Resume' : 'Freeze'}</button></div>{extra}</div>}>
     <div className="dom-toolbar">
@@ -291,7 +293,8 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
           </div>
           <div className="dom-scale"><button aria-label="Recenter DOM" onClick={resumeFollow}>Recenter</button><span>{diagnostic ? 'Bar scale unavailable' : <>Bar cap: <span className="number" title={denominator ?? '—'}>{formatDisplayDecimal(denominator, displayPrecision.quantity)}</span> {quantityUnit}</>}</span><button disabled={diagnostic || !ordered.all.length} onClick={() => setScaleRevision(value => value + 1)}>Rescale depth</button></div>
           {held && <p className="dom-notice warning">Frozen DOM snapshot{viewPaused ? ' · global view paused' : ''}</p>}
-          {error && <p className="dom-notice error">DOM update unavailable · displaying retained snapshot: {error}</p>}
+          {error && <p className="dom-notice error">DOM update unavailable · {ordered.all.length ? 'displaying retained snapshot' : 'no grouped depth shown'}. {traderReason(error)}</p>}
+          {error && <Details lazy active={active} title="DOM update diagnostics" value={error} />}
           <Reasons reasons={data?.reasons ?? []} />
           {summary && <dl className="dom-native-summary">
             <dt>Midpoint</dt><dd className="number" title={summary.midpoint}>{formatDisplayDecimal(summary.midpoint, displayPrecision.price)} {data?.quote_unit}</dd>
@@ -309,6 +312,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
         </div>
       </details>
     </div>
+    {incident && <p className="dom-notice warning" role={error ? 'alert' : 'status'}>{incident}</p>}
     <div className="dom-touch-strip" aria-label="Ungrouped native best prices">
       <span className="bid">Bid <strong className="number" title={summary?.best_bid}>{formatDisplayDecimal(summary?.best_bid, displayPrecision.price)}</strong></span>
       <span className="ask">Ask <strong className="number" title={summary?.best_ask}>{formatDisplayDecimal(summary?.best_ask, displayPrecision.price)}</strong></span>
@@ -326,7 +330,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
         if (target !== null && Math.abs(event.currentTarget.scrollTop - target) <= 1) return;
         suspendFollow();
       }}>
-      {!ordered.all.length ? <Empty>No eligible grouped depth. Unknown coverage is not zero.</Empty> : <table ref={table} className={`ladder${diagnostic ? ' dom-diagnostic' : ''}`} data-testid="grouped-ladder"><thead><tr><th scope="col">Side</th><th scope="col" title={data?.quote_unit}>Price {data?.quote_unit ?? '—'}</th><th scope="col" title={quantityUnit}>Qty {quantityUnit ?? '—'}</th>{cumulative && <th scope="col" aria-label={`Cumulative ${quantityUnit ?? 'unit unavailable'}`} title={`Cumulative ${quantityUnit ?? 'unit unavailable'}`}>Σ {quantityUnit ?? '—'}</th>}</tr></thead><tbody>
+      {!ordered.all.length ? <Empty>No eligible grouped depth. Unknown coverage is not zero.</Empty> : <table ref={table} className={`ladder${diagnostic ? ' dom-diagnostic' : ''}`} data-testid="grouped-ladder" data-presented-instrument={data?.instrument_id} data-presented-generation={data?.generation}><thead><tr><th scope="col">Side</th><th scope="col" title={data?.quote_unit}>Price {data?.quote_unit ?? '—'}</th><th scope="col" title={quantityUnit}>Qty {quantityUnit ?? '—'}</th>{cumulative && <th scope="col" aria-label={`Cumulative ${quantityUnit ?? 'unit unavailable'}`} title={`Cumulative ${quantityUnit ?? 'unit unavailable'}`}>Σ {quantityUnit ?? '—'}</th>}</tr></thead><tbody>
         {ordered.asks.map(renderRow)}
         <tr ref={middle} className="dom-spread" aria-hidden="true"><td colSpan={cumulative ? 4 : 3} /></tr>
         {ordered.bids.map(renderRow)}

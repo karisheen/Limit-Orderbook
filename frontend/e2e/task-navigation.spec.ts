@@ -180,6 +180,8 @@ test('six task panels retain one owner, native scope, cursor, frozen evidence an
   expect(frozen.asof).not.toBeNull();
 
   await watchlist(page);
+  await expect(page.getByRole('button', { name: 'Discover all', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTitle(frame.selection.instrument_id!, { exact: true })).toBeVisible();
   const cohort = page.getByRole('combobox', { name: 'Native cohort', exact: true });
   const cohortValue = await cohort.locator('option').filter({ hasText: /·/ }).first().getAttribute('value');
   expect(cohortValue).toBeTruthy();
@@ -348,7 +350,9 @@ test('form editing suppresses global shortcuts and directory handoffs only expos
   await expect(directory(page)).toBeHidden();
   const instruments = page.getByRole('searchbox', { name: 'Search instruments', exact: true });
   await expect(instruments).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Discover all', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await instruments.fill(frame.selection.instrument_id);
+  await expect(page.getByTitle(frame.selection.instrument_id!, { exact: true })).toBeVisible();
   await instruments.press('Enter');
   await expect(instruments).toHaveValue(frame.selection.instrument_id);
   await instruments.press('Escape');
@@ -364,6 +368,24 @@ test('form editing suppresses global shortcuts and directory handoffs only expos
     await expect(instruments).toBeVisible();
   }
   await instrument.press('Escape');
+  await expect(page.locator('summary').filter({ hasText: /^Watchlist$/ })).toBeFocused();
+  await page.locator('summary').filter({ hasText: /^Watchlist$/ }).click();
+  await page.getByRole('button', { name: 'Pinned markets', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pinned markets', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const venueFilter = page.getByRole('combobox', { name: 'Filter venue', exact: true });
+  const firstVenue = await venueFilter.locator('option').nth(1).getAttribute('value');
+  expect(firstVenue).toBeTruthy();
+  await venueFilter.selectOption(firstVenue!);
+  await expect(page.getByRole('button', { name: 'Pinned markets', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await venueFilter.selectOption('');
+  await instruments.fill('no-such-exact-market');
+  await expect(page.getByRole('button', { name: 'Pinned markets', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await instruments.fill('');
+  await page.getByRole('button', { name: 'Discover all', exact: true }).click();
+  await instruments.fill(frame.selection.instrument_id!);
+  await expect(page.getByRole('button', { name: 'Discover all', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTitle(frame.selection.instrument_id!, { exact: true })).toBeVisible();
+  await instruments.press('Escape');
   await expect(page.locator('summary').filter({ hasText: /^Watchlist$/ })).toBeFocused();
 
   await task(page, 'System');

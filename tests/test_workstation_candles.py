@@ -755,6 +755,33 @@ def test_live_streaming_perpetual_api_is_immediate_exact_and_rest_independent(
                     str(START + 3 * SECOND)
                 }
                 assert tape["source_identity"] == after_gap["source_identity"]
+
+                # A separate authored HTTP candle fixture is independent of
+                # the admitted trade ledger, even after its segment reset.
+                async def exact_history(request, **kwargs):
+                    calls.append(request)
+                    endpoint = urlsplit(request.endpoint_id)
+                    assert endpoint.path == "/fapi/v1/klines"
+                    assert parse_qs(endpoint.query)["symbol"] == ["BTCUSDT"]
+                    return payload("binance-global", (START - HOUR,))
+
+                monkeypatch.setattr(module, "fetch_public", exact_history)
+                venue_response = await query(source="venue_ohlcv", before_ns=str(START))
+                assert venue_response.status_code == 200, venue_response.text
+                venue = venue_response.json()
+                assert venue["status"] == "ready"
+                assert venue["source"] == "venue_ohlcv"
+                assert venue["time_basis"] == "exchange_utc"
+                assert venue["instrument_ids"] == [str(primary.instrument_id)]
+                assert venue["session_id"] == session.id
+                assert venue["generation"] == request["generation"]
+                assert venue["source_identity"] == after_gap["source_identity"]
+                assert venue["candles"][0]["start_ns"] == str(START - HOUR)
+                assert venue["candles"][0]["open"] == PRICE
+                assert len(calls) == 2
+                observed = (await query()).json()
+                assert observed["candles"] == after_gap["candles"]
+                assert observed["highwater"] == after_gap["highwater"]
         finally:
             await runtime.close()
 
@@ -767,7 +794,12 @@ def test_replay_seek_rebuilds_admitted_candle_history_without_future(
 ):
     from src.workstation.api import CandleRequest
     from src.workstation.demo import create_demo
-    from src.workstation.runtime import ClientSession, TerminalRuntime, capture_identity
+    from src.workstation.runtime import (
+        ClientSession,
+        RuntimeFailure,
+        TerminalRuntime,
+        capture_identity,
+    )
 
     # The durable replay parameter must not construct the in-memory demo.
     source = request.getfixturevalue("memory_source") if mode == "demo" else None
@@ -809,6 +841,24 @@ def test_replay_seek_rebuilds_admitted_candle_history_without_future(
             )
             initial = await runtime.candles(request)
             initial_cursor = session.replay.cursor.delivery_index
+            # Neither latest nor paged external candles may cross replay's
+            # known-at frontier. The forbidden provider remains untouched.
+            for before in (None, str(START)):
+                with pytest.raises(
+                    RuntimeFailure,
+                    match="venue history requires an exact live selection",
+                ) as failure:
+                    await runtime.candles(
+                        CandleRequest(
+                            session_id=session.id,
+                            generation="1",
+                            interval="1h",
+                            source="venue_ohlcv",
+                            before_ns=before,
+                        )
+                    )
+                assert failure.value.status == 422
+                assert session.replay.cursor.delivery_index == initial_cursor
             await session.work(session.replay.seek_delivery, 1200)
             if capture is not None:
                 checkpoints = tuple(

@@ -50,6 +50,8 @@ jobs:
       - name: Exercise actual offline backend in Chromium
         if: ${{ hashFiles('frontend/package.json') != '' }}
         shell: bash
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.venv
         run: |
           .venv/bin/python -m src.workstation.cli serve --port 8000 > /tmp/terminal.log 2>&1 &
           server=$!

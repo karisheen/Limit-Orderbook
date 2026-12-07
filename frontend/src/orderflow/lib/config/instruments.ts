@@ -20,6 +20,17 @@ export function displayQuoteEligible(a: Instrument, b: Instrument): boolean {
     (INDICATIVE_USD_QUOTES.includes(a.quote.asset_id) && INDICATIVE_USD_QUOTES.includes(b.quote.asset_id));
 }
 
+/** Live display retains every admitted compatible exact product, including same-venue peers. */
+export function exactDisplayCohort(instruments: Iterable<Instrument>, primary: Instrument): Instrument[] {
+  const members = new Map<string, Instrument>([[primary.instrument_id, primary]]);
+  for (const instrument of instruments) {
+    if (!members.has(instrument.instrument_id) && sameNativeMarket(instrument, primary) && displayQuoteEligible(instrument, primary)) {
+      members.set(instrument.instrument_id, instrument);
+    }
+  }
+  return [...members.values()];
+}
+
 /** One native instrument per venue/market, with the exact primary always winning its group. */
 export function displayCohort(instruments: Iterable<Instrument>, primary: Instrument): Instrument[] {
   const chosen = new Map<string, Instrument>();
