@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import type { UTCTimestamp } from 'lightweight-charts';
 import { anchorLogicalRange, chartTime, exactPlotScale, latestLogicalRange, pixelAnchoredRange, priceSeriesData, seriesUpdate } from './price-series.ts';
 import type { ExactPlotScale, PriceSeriesData } from './price-series.ts';
 import type { PriceCandle } from './candle-model.ts';
@@ -122,6 +123,30 @@ test('linear accepts zero and negative prices; log rejects nonpositive values wi
   assert.equal(log.format(10020000), '10020000');
 });
 
+test('constructed scales keep their mode without consulting mutable options or predecessors', () => {
+  for (const logarithmic of [false, true]) {
+    const predecessor = Proxy.revocable(exactPlotScale(['99.00', '101.00'], { log: logarithmic }), {});
+    const options = { log: logarithmic, previous: predecessor.proxy, tick: '0.01', zero: false };
+    const construction = Proxy.revocable(options, {});
+    const scale = exactPlotScale(Object.freeze(['100.00', '101.00']), construction.proxy);
+    assert.equal(scale.origin, logarithmic ? 0n : 9900n);
+    options.log = !logarithmic;
+    options.zero = true;
+    options.tick = '1';
+    predecessor.revoke();
+    assert.equal(scale.format(102), logarithmic ? '102' : '100.02');
+    assert.equal(scale.coordinate('100.02'), logarithmic ? 100.02 : 102);
+    construction.revoke();
+    assert.equal(scale.format(103), logarithmic ? '103' : '100.03');
+    assert.equal(scale.coordinate('100.03'), logarithmic ? 100.03 : 103);
+    assert.equal(scale.format(scale.coordinate('100.00')), '100.00');
+    assert.equal(scale.logarithmic, logarithmic);
+    assert.equal(scale.minMove, logarithmic ? 0.01 : 1);
+    if (logarithmic) assert.throws(() => scale.coordinate('0'), /Log scale requires positive/);
+    else assert.equal(scale.coordinate('-1.00'), -10000);
+  }
+});
+
 test('zero-baseline volume and signed funding retain exact inspection and sign', () => {
   const funding = exactPlotScale(['-0.0000125', '0', '0.000025'], { zero: true });
   assert.equal(funding.coordinate('0'), 0);
@@ -164,6 +189,29 @@ test('forming revisions update in place, historical corrections target old bar, 
   assert.equal(correction.reset, false);
   assert.deepEqual(correction.updates.map(item => [item.point.time, item.historical]), [[chartTime(bar(0).start_ns), true], [chartTime(bar(2).start_ns), false]]);
   assert.deepEqual(seriesUpdate(corrected.prices, corrected.prices), { reset: false, updates: [] });
+});
+
+test('renderer originalTime metadata preserves unchanged identities without hiding real corrections', () => {
+  const candles = [bar(0), bar(2)];
+  const initial = priceSeriesData(candles, colors);
+  // Model LWC annotating points it received; the scale itself never adds metadata.
+  for (const point of [...initial.prices, ...initial.volumes]) Object.assign(point, { originalTime: point.time });
+  const renewed = priceSeriesData(candles.map(candle => ({ ...candle })), { ...colors, previous: initial });
+  renewed.prices.forEach((point, index) => assert.equal(point, initial.prices[index]));
+  renewed.volumes.forEach((point, index) => assert.equal(point, initial.volumes[index]));
+  assert.deepEqual(seriesUpdate(initial.prices, renewed.prices), { reset: false, updates: [] });
+  assert.deepEqual(seriesUpdate(initial.volumes, renewed.volumes), { reset: false, updates: [] });
+  const corrected = priceSeriesData([bar(0, { high: '101.04', volume: '13.000000000000000001' }), bar(2), bar(3)],
+    { ...colors, previous: renewed });
+  for (const kind of ['prices', 'volumes'] as const) {
+    const changes = seriesUpdate(renewed[kind], corrected[kind]);
+    assert.equal(changes.reset, false);
+    assert.deepEqual(changes.updates.map(({ point, historical }) => [point.time, historical]),
+      [[chartTime(bar(0).start_ns), true], [chartTime(bar(3).start_ns), false]]);
+    assert.notEqual(corrected[kind][0], renewed[kind][0]);
+    assert.equal(corrected[kind][1], renewed[kind][1]); // Gap stays whitespace.
+    assert.equal(corrected[kind][2], renewed[kind][2]);
+  }
 });
 
 test('prepend anchors the same candle and fractional viewport while detached append does not move it', () => {
@@ -214,4 +262,201 @@ test('latest uses viewport density and persisted right margin, including sparse 
   const sparse = latestLogicalRange(2, 800, 5);
   assert.equal(sparse.to - sparse.from, 100);
   assert.equal(sparse.to, 6);
+});
+
+// A rational oracle deliberately does not share the renderer's decimal parser,
+// normalized-integer cache, or coordinate conversion.
+function rational(value: string): { numerator: bigint; denominator: bigint; places: number } {
+  const [mantissa, power = '0'] = value.toLowerCase().split('e');
+  const [whole, fraction = ''] = mantissa!.split('.');
+  const places = fraction.length - Number(power);
+  const signed = BigInt(`${whole}${fraction}`);
+  return places >= 0
+    ? { numerator: signed, denominator: 10n ** BigInt(places), places }
+    : { numerator: signed * 10n ** BigInt(-places), denominator: 1n, places };
+}
+
+function seeded(seed: number): () => number {
+  return () => {
+    seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+    return seed >>> 0;
+  };
+}
+
+function spelling(value: bigint, places: number, style: number): string {
+  if (style % 3 === 0) return `${value}e-${places}`;
+  const sign = value < 0n ? '-' : '+';
+  const digits = (value < 0n ? -value : value).toString().padStart(places + 1, '0');
+  const plain = places ? `${digits.slice(0, -places)}.${digits.slice(-places)}` : digits;
+  return `${sign}${plain}${style % 3 === 1 ? '' : places ? '00' : '.00'}`;
+}
+
+function oracleUnits(value: string, places: number): bigint {
+  const exact = rational(value);
+  const scaled = exact.numerator * 10n ** BigInt(places);
+  assert.equal(scaled % exact.denominator, 0n);
+  return scaled / exact.denominator;
+}
+
+function assertExactOracle(values: string[], scale: ExactPlotScale): void {
+  const coordinates = new Map<number, bigint>();
+  for (const value of values) {
+    const exact = oracleUnits(value, scale.places);
+    const coordinate = scale.coordinate(value);
+    const distance = exact - scale.origin;
+    // Generated linear distances are safe integers; division is independent of
+    // the production scientific-string conversion.
+    const expected = scale.logarithmic
+      ? Number(rational(value).numerator) / Number(rational(value).denominator)
+      : Number(distance) / 10 ** scale.exponent;
+    assert.ok(Math.abs(coordinate - expected) <= Math.abs(expected) * Number.EPSILON);
+    if (coordinates.has(coordinate)) assert.equal(coordinates.get(coordinate), exact);
+    coordinates.set(coordinate, exact);
+    assert.equal(scale.format(coordinate), value);
+  }
+  const ordered = [...coordinates].sort((a, b) => a[0] - b[0]);
+  for (let index = 1; index < ordered.length; index++) assert.ok(ordered[index - 1]![1] < ordered[index]![1]);
+  assertRendererQuantum(scale);
+}
+
+test('seeded rational oracle preserves adjacent magnitudes, decimal spellings, ticks and scale renewal', () => {
+  const random = seeded(0x51ca1e);
+  for (let trial = 0; trial < 48; trial++) {
+    const places = random() % 21;
+    const magnitude = [0, 15, 30, 80, 200][trial % 5]!;
+    const center = 10n ** BigInt(magnitude) * (trial % 2 ? -1n : 1n);
+    const values = Array.from({ length: 24 }, (_, index) => spelling(center + BigInt(index * 8191 + random() % 100), places, random()));
+    values.push(spelling(center, places, 0), spelling(center + 1n, places, 1));
+    const tick = `1e-${places + 3}`;
+    const scale = exactPlotScale(values, { tick });
+    assert.equal(scale.places, places + 3);
+    assert.equal(scale.origin, oracleUnits(values[0]!, scale.places));
+    let largest = 0n;
+    for (const value of values) {
+      const offset = oracleUnits(value, scale.places) - scale.origin;
+      const distance = offset < 0n ? -offset : offset;
+      if (distance > largest) largest = distance;
+    }
+    let expectedExponent = 0;
+    while (largest >= 1_000_000n) { largest /= 10n; expectedExponent++; }
+    assert.equal(scale.exponent, expectedExponent);
+    assertExactOracle(values, scale);
+    const renewed = exactPlotScale([...values].reverse(), { previous: scale, tick });
+    assert.equal(renewed.key, scale.key);
+    assertExactOracle(values, renewed);
+    const deeper = exactPlotScale(values, { previous: renewed, tick: `1e-${places + 4}` });
+    assert.notEqual(deeper.key, renewed.key);
+    assertExactOracle(values, deeper);
+    const small = Array.from({ length: 20 }, (_, index) => spelling(BigInt(100_000 + index * 71 + random() % 50), places, random()));
+    for (const options of [{ zero: true }, { log: true }]) {
+      const bounded = exactPlotScale(small, options);
+      assert.equal(bounded.origin, 0n);
+      assertExactOracle(small, bounded);
+    }
+  }
+});
+
+test('cached coordinates retain last original spelling, arbitrary queries and exact rejection boundaries', () => {
+  const aliases = ['1', '1.00', '1e0', '1'];
+  const scale = exactPlotScale(aliases);
+  assert.equal(scale.format(0), '1');
+  for (const value of [...aliases, '+1.0', ...aliases].reverse()) {
+    assert.equal(scale.coordinate(value), 0);
+    assert.equal(scale.format(0), value);
+  }
+  assert.equal(scale.coordinate('1.01'), 1);
+  assert.equal(scale.format(1), '1.01');
+  assert.equal(scale.format(2), '1.02');
+  assert.throws(() => scale.coordinate('1.001'), /resolution changed/);
+  const random = seeded(0xc0111de);
+  for (let index = 0; index < 24; index++) {
+    const integer = 10n ** BigInt(22 + random() % 50);
+    const adjacent = [(integer + 1n).toString(), (integer + 2n).toString()];
+    assert.throws(() => exactPlotScale(['0', ...adjacent]), /distinct exact values collide/);
+    assert.throws(() => exactPlotScale(adjacent, { log: true }), /distinct exact values collide/);
+  }
+  const bounded = exactPlotScale(['0', '1']);
+  assert.equal(bounded.coordinate('1000000000000'), 1e12);
+  assert.throws(() => bounded.coordinate('1000000000001'), /plotting range is too wide/);
+  assert.equal(exactPlotScale(['1e100'], { log: true }).coordinate('1e100'), 1e100);
+  assert.throws(() => exactPlotScale(['1e101'], { log: true }), /positive, representable/);
+  const changed = exactPlotScale(['0', '1000000000001'], { previous: bounded });
+  assert.notEqual(changed.key, bounded.key);
+});
+
+function oracleUpdate<T extends { time: number }>(before: readonly T[], next: readonly T[]) {
+  if (!before.length || next.length < before.length || before.some((point, index) => point.time !== next[index]?.time)) return { reset: true, updates: [] };
+  return { reset: false, updates: next.flatMap((point, index) => {
+    const old = before[index];
+    const equal = old && Object.keys(old).length === Object.keys(point).length
+      && Object.keys(point).every(key => old[key as keyof T] === point[key as keyof T]);
+    return equal ? [] : [{ point, historical: index < before.length - 1 }];
+  }) };
+}
+
+test('seeded corrections, renewed bars and gaps match independent exact points and structural updates', () => {
+  const random = seeded(0x6a9c0de);
+  for (let trial = 0; trial < 16; trial++) {
+    const make = (index: number) => {
+      const open = 9_007_199_254_740_993_000n + BigInt(random() % 10_000);
+      return bar(index, { open: spelling(open, 3, 1), high: spelling(open + 50n, 3, 1),
+        low: spelling(open - 50n, 3, 1), close: spelling(open + BigInt(random() % 49), 3, 1),
+        volume: spelling(BigInt(10_000 + random() % 10_000), 6, 1) });
+    };
+    const initial = Array.from({ length: 20 }, (_, index) => make(index * 2 + 2));
+    const renewed = initial.map(candle => ({ ...candle }));
+    const corrected = renewed.map((candle, index) => index === 3 || index === renewed.length - 1
+      ? { ...candle, close: candle.high, volume: '0.025000' } : candle);
+    const appended = [...corrected, make(42)];
+    const filled = [...appended.slice(0, 1), make(3), ...appended.slice(1)];
+    const prepended = [make(0), ...filled];
+    const truncated = prepended.slice(0, 11);
+    const recolored = truncated.map(candle => ({ ...candle }));
+    const pages = [initial, renewed, corrected, appended, filled, prepended, truncated, recolored];
+    let previous: PriceSeriesData | undefined;
+    for (const candles of pages) {
+      const palette = candles === recolored ? { up: '#22ff22', down: '#ff2222' } : colors;
+      const data = priceSeriesData(candles, { ...palette, previous });
+      const expectedPrices: PriceSeriesData['prices'] = [];
+      const expectedVolumes: PriceSeriesData['volumes'] = [];
+      const coordinate = (value: string, scale: ExactPlotScale) => Number(oracleUnits(value, scale.places) - scale.origin) / 10 ** scale.exponent;
+      for (let index = 0; index < candles.length; index++) {
+        const candle = candles[index]!;
+        const preceding = candles[index - 1];
+        if (preceding && BigInt(preceding.end_ns) < BigInt(candle.start_ns)) {
+          const time = Number(BigInt(preceding.end_ns) / 1_000_000_000n) as UTCTimestamp;
+          expectedPrices.push({ time }); expectedVolumes.push({ time });
+        }
+        const time = Number(BigInt(candle.start_ns) / 1_000_000_000n) as UTCTimestamp;
+        const open = coordinate(candle.open, data.priceScale); const close = coordinate(candle.close, data.priceScale);
+        expectedPrices.push({ time, open, high: coordinate(candle.high, data.priceScale), low: coordinate(candle.low, data.priceScale), close });
+        expectedVolumes.push({ time, value: coordinate(candle.volume, data.volumeScale), color: close >= open ? palette.up : palette.down });
+        assert.equal(data.exact.get(time), candle);
+        assert.equal(data.priceScale.format(data.priceScale.coordinate(candle.close)), candle.close);
+      }
+      assert.deepEqual(data.prices, expectedPrices);
+      assert.deepEqual(data.volumes, expectedVolumes);
+      assert.deepEqual(data.times, expectedPrices.map(point => point.time));
+      assert.equal(data.exact.size, candles.length);
+      if (previous) {
+        assert.deepEqual(seriesUpdate(previous.prices, data.prices), oracleUpdate(previous.prices, expectedPrices));
+        assert.deepEqual(seriesUpdate(previous.volumes, data.volumes), oracleUpdate(previous.volumes, expectedVolumes));
+        if (candles === renewed) {
+          data.prices.forEach((point, index) => assert.equal(point, previous!.prices[index]));
+          data.volumes.forEach((point, index) => assert.equal(point, previous!.volumes[index]));
+        }
+      }
+      previous = data;
+    }
+  }
+});
+
+test('series updates preserve whitespace, enumerable extensions and historical classification', () => {
+  const before = [{ time: 1, value: 2, color: 'green' }, { time: 2 }];
+  const next = [{ time: 1, value: 2, color: 'red' }, { time: 2, value: 3 }, { time: 3 }];
+  assert.deepEqual(seriesUpdate(before, next), oracleUpdate(before, next));
+  assert.deepEqual(seriesUpdate(next, [{ time: 1 }, ...next.slice(1)]), oracleUpdate(next, [{ time: 1 }, ...next.slice(1)]));
+  const extended = [{ time: 1, custom: undefined }];
+  assert.deepEqual(seriesUpdate([{ time: 1 }], extended), oracleUpdate([{ time: 1 }], extended));
+  assert.equal(seriesUpdate(next, [next[1]!, next[0]!, next[2]!]).reset, true);
 });

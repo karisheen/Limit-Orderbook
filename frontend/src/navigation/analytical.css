@@ -4,22 +4,24 @@
   flex-wrap: nowrap;
   gap: 0;
   min-width: 0;
-  min-height: 28px;
+  min-height: 30px;
   overflow-x: auto;
   overflow-y: hidden;
   border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
   scrollbar-width: thin;
 }
 
 .native-chart-area > .native-chart-tabs > button {
   flex: 0 0 auto;
-  min-height: 28px;
-  padding: 4px 10px;
+  min-height: 30px;
+  padding: 4px 12px;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--text-secondary);
   font-size: 11px;
+  font-weight: 500;
   line-height: 20px;
   white-space: nowrap;
 }
@@ -30,9 +32,10 @@
 }
 
 .native-chart-area > .native-chart-tabs > button[aria-selected="true"] {
-  background: var(--bg-active);
+  background: var(--bg-panel-alt);
   color: var(--text-primary);
-  box-shadow: inset 0 -2px var(--text-secondary);
+  font-weight: 600;
+  box-shadow: inset 0 -2px var(--text-primary);
 }
 
 .native-chart-area > .native-chart-tabs > button:focus-visible {
@@ -69,6 +72,7 @@
 .native-chart-area[data-native-view="orderflow"][data-focused-lens="true"] .native-chart-workspace[data-maximized=""] > .native-linked-charts { grid-template-rows: minmax(min-content, 1fr); }
 .native-chart-area[data-focused-lens="true"] .chart-splitter { display: none; }
 .native-chart-area > .native-chart-tabs > button:nth-of-type(5) { margin-left: auto; border-left: 1px solid var(--border); }
+.native-chart-area > .native-chart-tabs > button:nth-of-type(n+5) { font-size: 10px; }
 @media (max-width: 965px) {
   .analytical-side-slot { min-height: 240px; }
   .native-chart-area > .native-chart-tabs > button { padding-inline: 8px; }
@@ -83,11 +87,14 @@
   }
   .native-chart-area[data-native-view="orderflow"] .native-linked-charts > .chart-splitter { display: none; }
 }
-/* Four lenses, then the two wider native routes: no hidden active tab at touch widths. */
+.native-chart-tab-short { display: none; }
+/* Keep all six routes on one line; only the tab strip scrolls when necessary. */
 @media (max-width: 700px) {
-  .native-chart-area > .native-chart-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: visible; }
-  .native-chart-area > .native-chart-tabs > button { min-width: 0; padding-inline: 4px; white-space: normal; }
-  .native-chart-area > .native-chart-tabs > button:nth-of-type(n+5) { grid-column: span 2; margin-left: 0; border-left: 0; }
+  .native-chart-area > .native-chart-tabs { display: flex; min-height: 28px; }
+  .native-chart-area > .native-chart-tabs > button { min-height: 28px; padding: 3px 4px; line-height: 20px; }
+  .native-chart-area > .native-chart-tabs > button:nth-of-type(n+5) { margin-left: 0; border-left: 0; }
+  .native-chart-tab-long { display: none; }
+  .native-chart-tab-short { display: inline; }
 }
 .native-stage-slot,
 .native-evidence-slot,
@@ -112,13 +119,13 @@
 .analytical-side-choice select { width: 156px; font-size: 11px; }
 .analytical-evidence-controls:empty { display: none; }
 @media (max-width: 965px) {
-  .command-header .analytical-layout-row { grid-column: 1 / -1; grid-row: 2; margin-left: 0; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+  .command-header .analytical-layout-row { grid-column: 1 / -1; grid-row: 3; margin-left: 0; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
   .analytical-layout-row .command-layout-host { margin-left: 0; }
   .analytical-layout-row .grid-toolbar { gap: 4px; }
   .analytical-layout-row .grid-toolbar:not([data-editing="true"]) { flex-wrap: wrap; }
   .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label { font-size: 0; gap: 0; }
   .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label select { width: 116px; min-width: 0; }
-  .analytical-presentation-controls { gap: 6px; }
+  .analytical-presentation-controls { flex-wrap: wrap; gap: 4px 6px; }
   .analytical-layout-row :is(button, summary, select) { font-size: 11px; padding-inline: 4px; }
   .analytical-layout-row .grid-saved > summary { white-space: nowrap; }
 }
@@ -127,23 +134,46 @@
   .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label { flex: 1; }
   .analytical-layout-row .grid-toolbar:not([data-editing="true"]) > label select { width: 100%; }
   .analytical-presentation-controls { justify-content: space-between; }
+  .analytical-side-choice { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .analytical-side-choice select { max-width: 100%; }
   .command-header .analytical-precision__options { left: 0; right: auto; box-sizing: border-box; max-width: calc(100vw - 32px); }
+}
+@media (min-width: 360px) and (max-width: 700px) {
+  /* One command row for inspector, precision and side evidence. Micro's
+     additional qualified actions retain their own wrapping row. */
+  .terminal-shell .command-header { grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: 4px; }
+  .terminal-shell .command-header .command-brand { grid-column: 1 / 6; }
+  .terminal-shell .command-header .function-directory-trigger { grid-column: 6 / 8; padding-inline: 4px; }
+  .terminal-shell .command-header .global-display-controls { grid-column: 8 / -1; }
+  .terminal-shell .command-header .command-inspector-host { grid-column: 1 / 6; }
+  .terminal-shell .command-header .workflow-inspector-trigger { padding-inline: 4px; }
+  .terminal-shell .command-header :is(.analytical-layout-row, .analytical-presentation-controls) { display: contents; }
+  .terminal-shell .command-header .command-layout-host { grid-column: 1 / -1; grid-row: 3; }
+  .terminal-shell .command-header .analytical-precision { grid-column: 6 / 8; grid-row: 2; }
+  .terminal-shell .command-header .analytical-precision > summary { padding-inline: 3px; font-size: 11px; }
+  .terminal-shell .command-header .analytical-side-choice { grid-column: 8 / -1; grid-row: 2; flex-wrap: nowrap; gap: 3px; }
+  .terminal-shell .command-header .analytical-side-choice > span { flex: 0 0 40px; font-size: 10px; line-height: 12px; }
+  .terminal-shell[data-destination="market"] .command-header .analytical-side-choice > span { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+  .terminal-shell .command-header .analytical-side-choice select { flex: 1; width: 0; min-width: 0; padding-inline: 3px; font-size: 11px; }
+  .terminal-shell[data-destination="microstructure"] .command-header .command-inspector-host { grid-column: 1 / -1; }
+  .terminal-shell[data-destination="microstructure"] .command-header .analytical-precision { grid-column: 1 / 3; grid-row: 3; }
+  .terminal-shell[data-destination="microstructure"] .command-header .analytical-side-choice { grid-column: 3 / -1; grid-row: 3; }
+  .terminal-shell[data-destination="microstructure"] .command-header .command-layout-host { grid-row: 4; }
 }
 .analytical-local-side-slot .dom-pane,
 .analytical-local-side-slot .tape-pane { flex: 1; }
 
-/* Desktop command clusters share one line when they fit. The intermediate
-   width gets a layout row rather than truncated preset and evidence choices. */
+/* Wrap whole command clusters, never crop a qualified control or its value.
+   Layout editing may grow a second row without displacing the native owners. */
 @media (min-width: 966px) {
-  .terminal-shell .command-header { flex-wrap: nowrap; gap: 4px; padding-inline: 6px; }
+  .terminal-shell .command-header { flex-wrap: wrap; gap: 4px 8px; }
   .terminal-shell .command-header :is(button, select, .grid-saved summary, .analytical-precision > summary) { font-size: 11px; padding-inline: 5px; }
-  .terminal-shell .command-header .command-brand { font-size: 11px; }
-  .terminal-shell .command-header .analytical-layout-row { flex: none; gap: 4px; }
-  .terminal-shell .command-header .analytical-presentation-controls { gap: 4px; }
-  .terminal-shell .command-header .grid-toolbar[data-editing="false"] { flex-wrap: nowrap; gap: 4px; white-space: nowrap; font-size: 11px; }
+  .terminal-shell .command-header .analytical-layout-row { flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 4px 8px; }
+  .terminal-shell .command-header .analytical-presentation-controls { gap: 6px; }
+  .terminal-shell .command-header .grid-toolbar[data-editing="false"] { flex-wrap: wrap; gap: 4px; white-space: nowrap; font-size: 11px; }
   .terminal-shell .command-header .grid-toolbar > label { gap: 3px; }
   .terminal-shell .command-header select[aria-label="Layout preset"] { width: 120px; }
-  .terminal-shell .command-header .analytical-side-choice { gap: 3px; font-size: 11px; white-space: nowrap; }
+  .terminal-shell .command-header .analytical-side-choice { gap: 4px; font-size: 11px; white-space: nowrap; }
   .terminal-shell .command-header .analytical-side-choice select { width: 156px; }
   .terminal-shell .command-header .function-directory-trigger { min-width: 0; gap: 4px; white-space: nowrap; }
   .terminal-shell .command-header .theme-select { width: 100px; min-width: 100px; }

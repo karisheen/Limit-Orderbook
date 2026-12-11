@@ -30,6 +30,14 @@ export type GridPresetId = keyof typeof GRID_PRESETS;
 export function gridPreset(id: GridPresetId): GridLayout {
   return { cells: GRID_PRESETS[id].cells.map(item => ({ ...item })) };
 }
+/** First-run composition only; saved grids and explicit presets keep their geometry. */
+export function auctionDeskGrid(): GridLayout {
+  return { cells: [
+    cell('chart', 0, 0, 9, 9), cell('orderBook', 9, 0, 3, 6),
+    cell('timeSales', 9, 6, 3, 4), cell('cvd', 0, 9, 4, 3),
+    cell('volumeZ', 4, 9, 5, 3), cell('obi', 9, 10, 3, 2),
+  ] };
+}
 export function overlaps(a: GridCell, b: GridCell): boolean {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }

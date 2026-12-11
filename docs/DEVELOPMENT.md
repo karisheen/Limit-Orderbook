@@ -366,11 +366,12 @@ See [Architecture](ARCHITECTURE.md) and the scoped measurements in
 
 ### Market evidence and live access
 
-Lag subtracts exact native exchange-event wall nanoseconds from receive-wall
-nanoseconds before projecting milliseconds. Missing timestamps, subscription
-history, negative/skewed differences and nonfinite projections are unavailable,
-not zero. Positive values still include clock skew. Replay labels capture-time
-receipt **Recorded lag**, not playback latency; demo labels **Synthetic lag**.
+The footer does not turn exchange-to-collector wall-clock differences into
+latency or severity. **Coverage** uses a retained primary print from the same
+native frame; it subtracts exact wall-clock nanoseconds before converting the
+signed difference to display milliseconds. Missing timestamps remain missing.
+Synthetic and recorded clocks are labeled, not calibrated. Same-clock pane
+freshness and browser residency remain separate observations.
 
 No frontend environment settings or exchange API keys are required. Public
 crypto collection is enabled on the server, not through browser credentials.

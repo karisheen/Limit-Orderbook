@@ -248,7 +248,6 @@ print(json.dumps({"original": original, "restored": restored}))
   },
 });
 
-test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 export async function frameNow(controlled: Controlled, id: string): Promise<Frame> {
   const response = await controlled.api.get(`/api/v1/sessions/${id}`);
   expect(response.ok()).toBe(true);

@@ -91,9 +91,9 @@ See [market controls](TERMINAL.md#market-and-display-controls) and [COSTS](COSTS
 
 In **Market** or **Microstructure**, use the command header's **Layout preset**:
 **Order flow**, **Price focus**, **Liquidity**, **Volatility** or **Execution**.
-**Theme** in the header's display controls offers six choices. A fresh profile starts in neutral
-Graphite; your saved theme still wins. Paper is its light counterpart. Changing
-theme changes the shell and plots, not the session, chart view or layout.
+**Theme** offers six choices. A fresh profile starts in **Midnight**; a saved
+theme, including Graphite or Paper, stays selected. Changing theme changes
+the shell and plots, not the session, chart view or layout.
 **Edit layout** moves its toolbar into the workspace, adds/removes panels and
 exposes Move/Resize; desktop handles drag, or focused controls accept arrow
 keys. Escape cancels a drag; **Finish editing** exits. Narrow screens stack
@@ -297,9 +297,11 @@ a reconnect, source change or repair.
 | Mutation times out/disconnects | Selection/replay/paper-resume response ownership is bounded to 15 seconds. The server may already have committed. Inspect current/persisted state before a deliberate repeat; mutations never auto-retry. Other workflows also require this ambiguity discipline. |
 | Canvas error | Treat that panel as failed, not valid stale evidence. Other panels may remain usable. Retain the visible error and source details; do not infer market failure solely from a paint failure. |
 
-**Feed lag** is exchange-event-to-receive time (including skew), not browser paint
-latency. Recorded/Synthetic lag is explicitly labeled. Observer duration measures
-a **batch**, not a single event. Busy live turns service up to 128 already-admitted
+The footer labels timing by source, not by an assumed feed latency. **Coverage**
+shows the primary print's exchange and receive timestamps. Without verified clock
+synchronization, their difference does not measure transmission time. Use each
+lane's same-clock freshness and gap warnings to judge its data. Observer duration measures a
+**batch**, not a single event. Busy live turns service up to 128 already-admitted
 deliveries; bootstrap uses up to 32. Neither figure is queue capacity.
 
 ## 9. Practical use on two cores / 8 GiB

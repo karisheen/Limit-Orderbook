@@ -5,10 +5,11 @@ import { useSessionStore } from "@/lib/session/SessionContext";
 import { formatDuration } from "@/lib/format";
 import { venueLabel } from "../../format";
 import { useNativeTerminal } from "../../integration/NativeContext";
-import { terminalSourceLabel } from "../../terminal-incident";
+import { terminalClockDisclosure, terminalSourceLabel, terminalTimingLabel } from "../../terminal-incident";
+import type { Frame } from "../../api";
 
 // ─── Status bar ──────────────────────────────────────────────────
-// Native book observations and independent retained prints, lag and UTC clock.
+// Native book observations, independent retained prints and UTC clock.
 
 function useNow(intervalMs = 1000) {
   const [now, setNow] = useState<number | null>(null);
@@ -21,16 +22,35 @@ function useNow(intervalMs = 1000) {
   return now;
 }
 
+function ClockDisclosure({ frame, current }: { frame: Frame | null; current: boolean }) {
+  const clock = terminalClockDisclosure(frame, current);
+  const source = frame?.source;
+  return <>
+    <strong>Primary clock observation · {terminalSourceLabel(source)}</strong>
+    <span>Latency unavailable. {clock.latencyReason}</span>
+    <span>{clock.recorded ? "Capture-time observed wall delta" : "Observed wall delta"}: {clock.deltaMs === null ? "unavailable" : `${clock.deltaMs} ms`}{clock.reason ? ` · ${clock.reason}` : ""}</span>
+    <span>Signed receive wall time minus exchange event wall time, including any clock skew. This is not one-way latency, a freshness age or an SLA. Clock synchronization is unverified even when the delta is zero or positive; negative values are not zero. Same-clock lane freshness remains independent.</span>
+    <span>Source: {source?.label ?? "unavailable"} · ID: {source?.id ?? "unavailable"} · session: {frame?.session_id ?? "unavailable"} · generation: {frame?.generation ?? "unavailable"} · primary: {frame?.selection.instrument_id ?? "not selected"}</span>
+    {clock.sample && <>
+      <span>Latest retained non-history primary print · stream: {clock.sample.stream_id} · trade: {clock.sample.trade.trade_id ?? clock.sample.trade.dedup_key}</span>
+      <span>Receive wall: {clock.sample.asof.receive_wall_ns} ns · exchange event wall: {clock.sample.asof.exchange_event_wall_ns === null ? "unavailable" : `${clock.sample.asof.exchange_event_wall_ns} ns`}</span>
+      <span>Native reference session: {clock.sample.asof.session_id} · clock: {clock.sample.asof.clock_id} · receive monotonic: {clock.sample.asof.receive_mono_ns} ns · ordinal: {clock.sample.asof.ingest_ordinal} · event: {clock.sample.asof.event_index}</span>
+    </>}
+  </>;
+}
+
 export default function StatusBar() {
   const connections = useSessionStore((s) => s.connections);
   const selectedVenues = useSessionStore((s) => s.selectedVenues);
   const displayStatus = useSessionStore((s) => s.displayStatus);
+  const nativeAdmission = useSessionStore((s) => s.nativeAdmission);
   const { terminal, usable, instruments } = useNativeTerminal();
   const session = useSessionStore((s) => s.session);
   const candles = useSessionStore((s) => s.candles.length);
   const hasCurrentCandle = useSessionStore((s) => s.currentCandle !== null);
   const now = useNow();
   const footer = useRef<HTMLElement | null>(null);
+  const [coverageOpen, setCoverageOpen] = useState(false);
   useEffect(() => {
     const root = footer.current;
     if (!root) return;
@@ -53,14 +73,12 @@ export default function StatusBar() {
   }, []);
 
   const venues = selectedVenues.length ? selectedVenues : Object.keys(connections);
-  const cohortCurrent = !!terminal.frame?.selection.instrument_id &&
-    displayStatus.primaryInstrumentId === terminal.frame.selection.instrument_id;
-  const observedBooks = cohortCurrent ? venues.filter((v) => connections[v]?.status === "live").length : 0;
-  const lag = session?.lastTradeLagMs ?? null;
-  const lagTone = lag === null || lag < 250 ? "" : lag < 1000 ? "tone-warn" : "tone-critical";
-  const lagLabel = displayStatus.lagObservation === "recorded" ? "Recorded lag" :
-    displayStatus.lagObservation === "synthetic" ? "Synthetic lag" : "Feed lag";
   const frame = terminal.frame;
+  const cohortCurrent = !terminal.selectionPending && !!frame?.selection.instrument_id &&
+    displayStatus.primaryInstrumentId === frame.selection.instrument_id &&
+    nativeAdmission?.sessionId === frame.session_id && nativeAdmission.generation === frame.generation &&
+    nativeAdmission.sourceId === frame.source.id;
+  const observedBooks = cohortCurrent ? venues.filter((v) => connections[v]?.status === "live").length : 0;
   const source = frame?.source;
   const sourceLabel = terminalSourceLabel(source);
   const replay = frame?.replay;
@@ -79,14 +97,15 @@ export default function StatusBar() {
     }}>
       <div className="statusbar-overview">
         <span className="statusbar-source" title={source ? `${source.label} · ${source.id}` : undefined}>{sourceLabel}</span>
-        <details className="display-status">
+        <details className="display-status" onToggle={event => setCoverageOpen(event.currentTarget.open)}>
           <summary className={displayStatus.gap || displayStatus.reasons.length ? "tone-warn" : ""}>Coverage{displayStatus.gap ? " · gap" : ""}</summary>
-          <div className="display-status-content">
-            <strong>Primary: {displayStatus.primaryInstrumentId ?? "not selected"}</strong>
+          {coverageOpen && <div className="display-status-content">
+            <strong>{cohortCurrent ? "Primary" : "Last display scope (not current)"}: {displayStatus.primaryInstrumentId ?? "not selected"}</strong>
             <span>{displayStatus.instrumentIds.length} instruments · {displayStatus.unknownSideTrades} unknown-side prints · {displayStatus.historyTrades} history prints</span>
             <span>Book and retained print observations are independent; neither establishes freshness, continuous coverage or financial support. Subscription history is not ordered trade-stream evidence.</span>
             {displayStatus.reasons.map((reason) => <span key={reason}>{reason}</span>)}
-          </div>
+            <ClockDisclosure frame={frame} current={usable} />
+          </div>}
         </details>
         <details className="statusbar-native-session">
           <summary title={`Native ${nativeStatus} · ${nativeProgress}`} aria-label={`Native session: ${nativeStatus} · ${replay ? "Delivery " : ""}${nativeProgress}. Show exact session context`}>
@@ -133,10 +152,10 @@ export default function StatusBar() {
         </>}
       </div></details>
       <div className="statusbar-meta">
-        <span title="Native exchange-to-receive wall-clock difference for the latest ordered print; includes clock skew. Missing or negative differences are unavailable. Recorded lag describes capture-time receipt, not replay delivery.">
-          {lagLabel} <b className={lagTone}>{lag === null ? "—" : `${lag.toFixed(0)} ms`}</b>
+        <span data-testid="primary-timing" title="Exchange latency is unavailable. Inspect Coverage for timing provenance, the observed wall delta and original native timestamps.">
+          {terminalTimingLabel(usable ? source : null)}
         </span>
-        <span title="Elapsed projected source time; paused playback does not advance the session.">Session <b>{session && displayStatus.displayTimeMs !== null
+        <span title="Elapsed projected source time; paused playback does not advance the session.">Session <b>{cohortCurrent && session && displayStatus.displayTimeMs !== null
           ? formatDuration(Math.max(0, displayStatus.displayTimeMs - session.startTime)) : "—"}</b></span>
         <span>Candles <b>{candles + (hasCurrentCandle ? 1 : 0)}</b></span>
         <span className="statusbar-clock">

@@ -6,10 +6,15 @@ Python-backed session; exchange feeds may be shared. React renders the charts an
 controls, while the native backend owns financial calculations and evidence.
 No exchange order is sent.
 
-**Start here: [PR10 offline operator entry](docs/live-market-reliability-pr10/README.md)** —
-production local build/serve, exact-market readiness and short inspection path.
-The PR10 candidate covers the desk and replay reliability changes; it does not include the PR10.1 streaming-only experiment or claim live-market qualification.
-The [full operating manual](docs/QUICKSTART.md) covers recording/replay and paper safety.
+**Start here: [Read the auction — owner guide](docs/trader-first-terminal/README.md)** ·
+**[Offline interactive step-through](docs/trader-first-terminal/walkthrough.html)**.
+Four questions connect exact market selection, price/studies, native book/tape and
+explicit comparison. The guide includes controlled PR10 and generated PR9.1 replay
+launches; every authored scene remains plainly synthetic.
+The [PR10 offline operator entry](docs/live-market-reliability-pr10/README.md)
+retains the reliability procedure and limits. Neither guide includes PR10.1 or
+claims live-market qualification. The [full operating manual](docs/QUICKSTART.md)
+covers recording/replay and paper safety.
 The [stabilization review](docs/STABILITY_REVIEW.md) records measured problems,
 repairs, local verification and operating limits; it is not live-execution certification.
 
@@ -43,6 +48,14 @@ open in the inspector gutter. Simulation opens full-page **Paper**, with costs/r
 and Journal tabs; Research opens full-page read-only reports, with analytics,
 Alerts and Context tabs. Navigation does not create a session or apply a layout.
 See the [B.2 navigation and control migration packet](docs/terminal-b2-pr2/README.md).
+
+The auction desk gives price and compatible studies the main field, with native
+book/tape beside it. **Browse markets** opens discovery on demand;
+**Compare markets** opens the read-only Context inspector without changing primary
+or subscribing. **Add comparison / Add context** remain separate explicit actions.
+All six themes, five presets and existing saved layouts keep their ownership
+boundaries. The [design decision and source credits](docs/trader-first-terminal/README.md#why-this-composition)
+explain why an always-open scanner or pair ledger is not the home screen.
 
 **Research → Market intelligence** adds bounded, read-only dataset/coverage,
 cross-market CVD, cohort positioning, reported liquidation and conditional-zone
@@ -122,8 +135,8 @@ the bounded grant and is not an authorized next step. See
 Offline demo is initially paused and explicitly synthetic; **Play** advances
 fixtures. Existing verified captures can be registered with `serve --capture`
 and selected by their catalog ID. Unavailable requested sources never become demo.
-In demo and replay, venue OHLCV is refused before provider I/O. Use **Observed
-flow** for price candles built from the admitted session prefix.
+In demo and replay, venue OHLCV is refused before provider I/O. Use **Session
+trades** for observed-flow price candles built from the admitted session prefix.
 
 For development, keep the Python server running and start
 `npm --prefix frontend run dev`; open `http://127.0.0.1:5173/`. Vite proxies the
@@ -138,8 +151,8 @@ See [terminal controls](docs/TERMINAL.md), [development](docs/DEVELOPMENT.md),
 
 Price action uses a hybrid renderer: Lightweight Charts **5.3.0** for candles,
 volume and compatible optional panes; specialized footprint/liquidity charts
-retain their native rendering and exact inspectors. **Auto** source selects
-**Ticker history** for live sessions and **Observed flow** for demo/replay.
+retain their native rendering and exact inspectors. **Auto source** selects
+venue history for live sessions and session trades for demo/replay.
 Ticker history is one exact primary instrument on exchange time; observed flow
 uses the selected native cohort on projected receive time. They are never
 stitched together or silently substituted.
@@ -157,6 +170,12 @@ Replay cannot fetch today's ticker to fill a historical gap.
 Observed OI/funding remains opt-in and receive-clock compatible,
 with its actual supplying instrument and units; absent data does
 not reserve blank panes.
+
+Optional **Trade delta** uses attributed base volume from session-trade bars only,
+never venue OHLCV or candle direction. Buy/sell/unknown remain distinct; unknown
+mass withholds delta, and absent attribution is not zero. Compatible studies share
+the price time axis, not an invented time join to independent evidence. Partial
+retention and gaps remain explicit, including in controlled synthetic replay.
 
 Exact original decimal strings drive inspection. The renderer receives an
 explicit decimal-power `base` and `minMove`; bounded plotting conversions reject

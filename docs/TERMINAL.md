@@ -306,13 +306,14 @@ unavailable conversions remain null. Replay pages stop at the actual delivery
 cursor and use source time, not today's wall clock. See the
 [market-data contract](API.md#native-market-data-delivery).
 
-The status strip's **Feed lag** is the latest ordered print's native
-exchange-event-to-receive wall-clock difference, including clock skew, not
-browser rendering latency. Missing exchange timestamps, subscription-history
-prints, negative differences or unusable projections yield **—**, never zero.
-Replay labels the original capture-time observation **Recorded lag**, not
-playback latency; demo labels it **Synthetic lag**. Timestamp subtraction is
-exact before conversion to display milliseconds.
+**Coverage** distinguishes a primary trade's clock observation from latency.
+The observed wall delta is the collector receive timestamp minus the venue's
+event timestamp, using the latest retained non-history print for that primary.
+Its sign and original nanosecond timestamps are inspectable. A negative
+difference can reflect skew; zero or a positive value does not establish clock
+synchronization either. Missing evidence is unavailable, not zero. In a replay
+this describes capture time, never playback delay. Synthetic timestamps do not
+measure a provider. Book and tape freshness use separate same-clock evidence.
 
 ## Source, workspace and recordings
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Frame, Reference, VisualGrid } from './api';
 import { browserResidencyMs, chartEvidence, chartLag, evidenceIdentity, referenceLag } from './data-freshness';
 import type { ChartEvidenceLayers, EvidenceLag } from './data-freshness';
+import { terminalSourceLabel } from './terminal-incident';
 
 function useEvidenceResidence(identity: string | null) {
   const [, tick] = useState(0);
@@ -38,7 +39,7 @@ interface BadgeProps {
 
 function FreshnessBadge({ frame, lag, residentMs, responseMs, label, frozen, testId, viewId, paintedMode, paintedRows }: BadgeProps) {
   const mode = frame?.source.mode;
-  const identity = mode === 'replay' ? 'Replay' : mode === 'live' ? 'Live' : mode === 'demo' ? 'Demo' : 'No source';
+  const identity = terminalSourceLabel(frame?.source);
   const explanation = `${label}: ${identity}${frozen ? ', frozen' : ''}. Source-clock lag compares the displayed evidence receive timestamp with the latest observed same-clock source/evaluation highwater. It is not exchange latency, transport latency, or wall-clock age; a silent source can stop its clock frontier. Replay uses recording time, never the recording’s wall date. Resident is browser elapsed time since this evidence was first displayed here; new frames with unchanged evidence do not reset it.${responseMs !== undefined ? ` Response resident: ${duration(responseMs)} since this displayed query response arrived, separate from draw/paint/ACK timing.` : ''}${lag.reason ? ` Source lag unavailable: ${lag.reason}.` : ` Clock: ${lag.clockId}; evidence: ${lag.evidenceNs} ns; highwater: ${lag.highwaterNs} ns.`}`;
   return <span className={`freshness freshness--${lag.ms === null ? 'unavailable' : 'available'}${frozen ? ' freshness--frozen' : ''}`}
     title={explanation} aria-label={`${label}: ${identity}, ${frozen ? 'frozen, ' : ''}source-clock lag ${duration(lag.ms)}${lag.reason ? ` (${lag.reason})` : ''}, evidence resident ${duration(residentMs)}`}

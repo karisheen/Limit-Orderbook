@@ -135,7 +135,7 @@ async function pinnedDemo(page: Page) {
   // Native side recommendations require confirmed singleton-primary display scope.
   // Fresh selection already resolves Coinbase; do not manufacture a side override.
   await expect(page.getByRole('button', { name: /^Venue:/ })).toHaveAttribute('aria-label', 'Venue: BTC/USD · Coinbase · BTC-USD');
-  await expect(page.getByRole('button', { name: 'Venue: BTC/USD · Coinbase · BTC-USD', exact: true }).locator('.picker-label')).toHaveText('Coinbase');
+  await expect(page.getByRole('button', { name: 'Venue: BTC/USD · Coinbase · BTC-USD', exact: true })).toHaveText('Coinbase');
   expect(frame.selection.instrument_id).toBe(coinbase);
   expect(frame.replay?.total_deliveries).toBe('6970');
   return await seek(page, '3485');

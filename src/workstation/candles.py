@@ -8,7 +8,7 @@ Venue history preserves its own exchange-time boundaries and is never merged.
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from decimal import Decimal, localcontext
+from decimal import Decimal, Inexact, localcontext
 import asyncio
 from hashlib import sha256
 import json
@@ -923,9 +923,10 @@ def session_candles(
     if interval not in LOCAL_INTERVALS:
         reasons.add("unsupported_interval")
     buckets, coverage = {}, {}
+    flows: dict[int, list[Decimal] | None] = {}
     seen = set()
     if now is not None and interval in LOCAL_INTERVALS:
-        with localcontext(DECIMAL_CONTEXT):
+        with localcontext(DECIMAL_CONTEXT) as context:
             for item in history.trades:
                 event = item.event
                 identity = str(event.key.instrument_id)
@@ -943,6 +944,7 @@ def session_candles(
                 if item.base_quantity is None:
                     reasons.add("unknown_trade_quantity")
                     continue
+                context.clear_flags()
                 stamp = item.display_time_ns
                 start, end = session_bucket(stamp, interval)
                 seen.add(identity)
@@ -950,6 +952,7 @@ def session_candles(
                 if start not in buckets:
                     buckets[start] = [price, price, price, price, item.base_quantity]
                     coverage[start] = [stamp, stamp, end]
+                    flows[start] = [Decimal(0), Decimal(0), Decimal(0)]
                 else:
                     values = buckets[start]
                     values[1] = max(values[1], price)
@@ -958,6 +961,18 @@ def session_candles(
                     values[4] += item.base_quantity
                     coverage[start][0] = min(coverage[start][0], stamp)
                     coverage[start][1] = max(coverage[start][1], stamp)
+                side_totals = flows[start]
+                if side_totals is not None:
+                    # Adapters establish canonical taker semantics (including
+                    # maker inversion); never infer a side from price movement.
+                    side = event.payload.taker_side
+                    side_totals[0 if side == "buy" else 1 if side == "sell" else 2] += (
+                        item.base_quantity
+                    )
+                    if context.flags[Inexact]:
+                        # Preserve the original OHLCV policy. In particular,
+                        # inverse-contract base quotients can exhaust it.
+                        flows[start] = None
     starts = sorted(buckets)[-limit:]
     bars = tuple(Candle(start, coverage[start][2], *buckets[start]) for start in starts)
     actual = (
@@ -982,6 +997,37 @@ def session_candles(
         coverage=actual,
         unavailable=now is None or interval not in LOCAL_INTERVALS,
     )
+    with localcontext(DECIMAL_CONTEXT) as context:
+        for start, bar in zip(starts, result["candles"]):
+            masses = flows[start]
+            flow_wire: dict[str, str | None] | None = None
+            if masses is not None:
+                context.clear_flags()
+                buy, sell, unknown = masses
+                delta = buy - sell if not unknown else None
+                if not context.flags[Inexact]:
+                    try:
+                        flow_wire = {
+                            name: canonical_decimal(
+                                value, policy=DERIVED_DECIMAL_POLICY
+                            )
+                            for name, value in zip(
+                                ("buy_base", "sell_base", "unknown_base"), masses
+                            )
+                        }
+                        flow_wire["delta_base"] = (
+                            canonical_decimal(delta, policy=DERIVED_DECIMAL_POLICY)
+                            if delta is not None
+                            else None
+                        )
+                    except ValueError:
+                        # Optional attribution cannot widen the economic wire
+                        # bounds or turn otherwise valid OHLCV into a failure.
+                        flow_wire = None
+            if flow_wire is None:
+                result["reasons"].append(f"flow_exact_precision_unavailable:{start}")
+            else:
+                bar["flow"] = flow_wire
     aggregate = len(instruments) > 1
     result["quote_asset_ids"] = sorted({item.quote.asset_id for item in instruments})
     result.update(

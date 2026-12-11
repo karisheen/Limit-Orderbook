@@ -1,6 +1,6 @@
 // Adapted from zadescoxp/order-flow-screener (Apache-2.0), revision 2b451b5. Modified for Limit Orderbook: Vite integration, strict typing and local workspace.
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useSessionStore } from "@/lib/session/SessionContext";
 import { resampleBars, rollingRealizedVolatility, rollingVolumeZScores, secondsPerYear } from "@/lib/engine/analytics";
 import { formatCompact, formatPercent, formatPriceValue, formatSigned, priceDecimals } from "@/lib/format";
@@ -15,12 +15,10 @@ import { venueLabel } from "../../format";
 // that drives the charts.
 
 export default function MarketStatsBar() {
+  const [statsOpen, setStatsOpen] = useState(false);
   const session = useSessionStore((s) => s.session);
   const ticker = useSessionStore((s) => s.ticker);
   const tickSize = useSessionStore((s) => s.tickSize);
-  const flowBars = useSessionStore((s) => s.flowBars);
-  const liveBar = useSessionStore((s) => s.liveBar);
-  const profile = useSessionStore((s) => s.volumeProfile);
   const symbol = useSessionStore((s) => s.symbol);
   const venue = useSessionStore((s) => s.venue);
   const marketType = useSessionStore((s) => s.marketType);
@@ -53,6 +51,51 @@ export default function MarketStatsBar() {
   const bid = nativeTouch("best_bid");
   const ask = nativeTouch("best_ask");
 
+  const last = usable && !terminal.busy && primaryMatches ? ticker?.price ?? session?.last ?? 0 : 0;
+  const decimals = priceDecimals(tickSize, last);
+  const px = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? "—" : formatPriceValue(v, decimals));
+  const change = session ? last - session.open : 0;
+  const changePct = session && session.open ? (change / session.open) * 100 : 0;
+  const hasSessionChange = !!session && Number.isFinite(last) && last > 0;
+  const quote = instrument?.quote.ticker ?? symbol.split("/")[1] ?? "";
+
+  return (
+    <section className="hero" aria-label="Session statistics" tabIndex={0}>
+      <div className="hero-main" tabIndex={0} role="group" aria-label={`Indicative ${aggregate ? "aggregate" : "primary display"} last price and session change`} title={`Indicative ${aggregate ? "displayed-cohort" : "primary display-stream"} Last; not native touch.${hasSessionChange ? ` ${formatSigned(change, 2)} since session open.` : ""}`}>
+        <span className="hero-last-label">Display Last</span>
+        <span className="hero-price-value">{px(last || undefined)} <small>{quote}</small></span>
+        <span className={`change-pill ${!hasSessionChange || change === 0 ? "" : change > 0 ? "up" : "down"}`}>
+          {hasSessionChange ? `${change > 0 ? "▲ " : change < 0 ? "▼ " : ""}${formatPercent(Math.abs(changePct), 2, false)}` : "—"}
+        </span>
+      </div>
+      <div className="hero-touch" tabIndex={0} role="group" aria-label={`Native primary touch${instrument ? `: ${venueLabel(instrument.venue)} ${instrument.native_symbol}` : ""}${bid === null || ask === null ? "; touch unavailable" : ""}`}>
+        <span className="hero-touch-label">Native</span>
+        <span className="hero-touch-side" data-side="bid"><span>Bid</span><strong>{bid ?? "—"}</strong></span>
+        <span className="hero-touch-side" data-side="ask"><span>Ask</span><strong>{ask ?? "—"}</strong></span>
+        <small>{instrument?.quote.ticker ?? "Unknown unit"}</small>
+      </div>
+      <details className="hero-session-details" onToggle={(event) => setStatsOpen(event.currentTarget.open)}>
+        <summary>Session stats</summary>
+        {statsOpen && <SessionMetrics />}
+      </details>
+    </section>
+  );
+}
+
+// The bridge keeps evidence warm; a closed disclosure does not subscribe to or
+// allocate rolling study projections and formatted metric elements.
+function SessionMetrics() {
+  const session = useSessionStore((s) => s.session);
+  const ticker = useSessionStore((s) => s.ticker);
+  const tickSize = useSessionStore((s) => s.tickSize);
+  const flowBars = useSessionStore((s) => s.flowBars);
+  const liveBar = useSessionStore((s) => s.liveBar);
+  const profile = useSessionStore((s) => s.volumeProfile);
+  const symbol = useSessionStore((s) => s.symbol);
+  const last = ticker?.price ?? session?.last ?? 0;
+  const decimals = priceDecimals(tickSize, last);
+  const px = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? "—" : formatPriceValue(v, decimals));
+  const quote = symbol.split("/")[1] ?? "";
   const studies = useMemo(() => {
     const bars = liveBar ? [...flowBars, liveBar] : flowBars;
     const last10 = bars.slice(-11, -1);
@@ -63,37 +106,12 @@ export default function MarketStatsBar() {
     return { tradesPerSec, rv, z };
   }, [flowBars, liveBar]);
 
-  const last = ticker?.price ?? session?.last ?? 0;
-  const decimals = priceDecimals(tickSize, last);
-  const px = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? "—" : formatPriceValue(v, decimals));
-  const change = session ? last - session.open : 0;
-  const changePct = session && session.open ? (change / session.open) * 100 : 0;
-  const hasSessionChange = !!session && Number.isFinite(last) && last > 0;
   const rangeBp = session && session.low ? ((session.high - session.low) / session.low) * 10_000 : 0;
   const vwapDist = session && session.vwap ? ((last - session.vwap) / session.vwap) * 100 : 0;
   const vwapSigma = session && session.vwapStd > 0 ? (last - session.vwap) / session.vwapStd : 0;
   const delta = session ? session.buyVolume - session.sellVolume : 0;
   const buyShare = session && session.volume ? (session.buyVolume / session.volume) * 100 : 50;
-  const quote = symbol.split("/")[1] ?? "";
-
   return (
-    <section className="hero" aria-label="Session statistics" tabIndex={0}>
-      <div className="hero-touch" tabIndex={0} role="group" aria-label={`Native primary touch${instrument ? `: ${venueLabel(instrument.venue)} ${instrument.native_symbol}` : ""}`}>
-        <span className="hero-touch-label">Primary</span>
-        <span className="hero-touch-side" data-side="bid"><span>Bid</span><strong>{bid ?? "—"}</strong></span>
-        <span className="hero-touch-side" data-side="ask"><span>Ask</span><strong>{ask ?? "—"}</strong></span>
-        <small>{instrument?.quote.ticker ?? "Unknown unit"} price</small>
-        {(bid === null || ask === null) && <span className="hero-touch-unavailable">Touch unavailable</span>}
-      </div>
-      <div className="hero-main" tabIndex={0} role="group" aria-label={`${aggregate ? "Indicative cohort" : "Display"} last price and session change`} title={hasSessionChange ? `${formatSigned(change, 2)} since session open` : undefined}>
-        <span className="hero-last-label">{aggregate ? "Indicative cohort Last" : "Display Last"}</span>
-        <span className="hero-price-value">{px(last || undefined)} <small>{quote}</small></span>
-        <span className={`change-pill ${!hasSessionChange || change === 0 ? "" : change > 0 ? "up" : "down"}`}>
-          {hasSessionChange ? `${change > 0 ? "▲ " : change < 0 ? "▼ " : ""}${formatPercent(Math.abs(changePct), 2, false)}` : "—"}
-        </span>
-      </div>
-      <details className="hero-session-details">
-        <summary>Session stats</summary>
       <div className="hero-stats" tabIndex={0} role="group" aria-label="Session metrics">
         <Stat label="Session H / L" value={session ? `${px(session.high)} / ${px(session.low)}` : "—"} sub={session ? `${rangeBp.toFixed(0)} bp range` : undefined} />
         <Stat
@@ -129,7 +147,5 @@ export default function MarketStatsBar() {
           title="Volume in the current 5-second bar versus the previous 20 bars"
         />
       </div>
-      </details>
-    </section>
   );
 }

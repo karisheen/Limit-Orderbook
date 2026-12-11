@@ -39,6 +39,9 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
     lane: IntelligenceHandoff['lane']; revision: number; arrival?: IntelligenceHandoff;
   }>({ lane: 'flow', revision: 0 });
   const inspectorButton = useRef<HTMLButtonElement>(null);
+  const compareButton = useRef<HTMLButtonElement>(null);
+  const focusContext = useRef(false);
+  const inspectorOrigin = useRef<'inspector' | 'comparison'>('inspector');
   const tabButtons = useRef<Partial<Record<WorkflowTab, HTMLButtonElement | null>>>({});
   const intelligencePanel = useRef<HTMLDivElement>(null);
   const focusIntelligence = useRef(false);
@@ -62,6 +65,20 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
     if (!analytical && !fullPage) return;
     setSelectedTabs(current => ({ ...current, [destination]: tab }));
   };
+  const toggleInspector = () => {
+    inspectorOrigin.current = 'inspector';
+    setDrawerOpen(!drawerOpen);
+  };
+  const openComparison = () => {
+    inspectorOrigin.current = 'comparison';
+    focusContext.current = true;
+    setSelectedTabs(current => ({ ...current, market: 'context' }));
+    update({ bottomOpen: true });
+    if (drawerOpen && bottomTab === 'context') {
+      focusContext.current = false;
+      tabButtons.current.context?.focus();
+    }
+  };
   const openIntelligence = (lane: 'flow' | 'zones') => {
     focusIntelligence.current = true;
     setIntelligenceEntry(current => ({ lane, revision: current.revision + 1 }));
@@ -79,8 +96,14 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
   };
   const collapse = () => {
     setDrawerOpen(false);
-    inspectorButton.current?.focus();
+    (inspectorOrigin.current === 'comparison' && destination === 'market' ? compareButton : inspectorButton).current?.focus();
   };
+  useLayoutEffect(() => {
+    if (focusContext.current && destination === 'market' && visible && bottomTab === 'context') {
+      focusContext.current = false;
+      tabButtons.current.context?.focus();
+    }
+  }, [destination, visible, bottomTab]);
   useLayoutEffect(() => {
     if (!focusIntelligence.current) return;
     focusIntelligence.current = false;
@@ -95,9 +118,14 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
     {actionHost && analytical && createPortal(
       <>
         <button ref={inspectorButton} className="workflow-inspector-trigger" aria-label="Workflow inspector"
-          title="Workflow inspector" aria-expanded={drawerOpen} aria-controls="workflow-inspector" onClick={() => setDrawerOpen(!drawerOpen)}>
+          title="Workflow inspector" aria-expanded={drawerOpen} aria-controls="workflow-inspector" onClick={toggleInspector}>
           <span className="workflow-inspector-long">Workflow </span><span className="workflow-inspector-label">inspector</span>
         </button>
+        {destination === 'market' && <button ref={compareButton} type="button"
+          className="workflow-inspector-trigger workflow-compare-trigger"
+          aria-label="Compare markets" title="Compare markets"
+          aria-expanded={drawerOpen && bottomTab === 'context'} aria-controls="workflow-panel-context"
+          onClick={openComparison}>Compare<span className="workflow-compare-long"> markets</span></button>}
         {destination === 'microstructure' && <>
           <button className="workflow-inspector-trigger intelligence-direct-action" aria-controls="workflow-panel-intelligence"
             onClick={() => openIntelligence('flow')}>Cross-market CVD</button>

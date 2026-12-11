@@ -2,7 +2,7 @@
 // Modified for Limit Orderbook: Vite integration, strict typing and local workspace.
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import { applyTheme, type Theme } from "@/lib/theme";
+import { applyTheme, DEFAULT_THEME, type Theme } from "@/lib/theme";
 import type { HeatmapSettings, PanelVisibility } from "@/lib/types/market";
 
 
@@ -74,7 +74,7 @@ export const useUIStore = create<UIStore>()(
   persist(
     (set) => ({
       panels: { volumeProfile: true, heatmap: false },
-      theme: "dark-dull",
+      theme: DEFAULT_THEME,
       heatmap: { tradedVolume: false },
       footprintMode: "bidask",
       indicators: DEFAULT_INDICATORS,
