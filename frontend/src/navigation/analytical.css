@@ -31,10 +31,10 @@
   color: var(--text-primary);
 }
 
+/* Keep tab widths and neighboring pointer targets fixed when selection moves. */
 .native-chart-area > .native-chart-tabs > button[aria-selected="true"] {
   background: var(--bg-panel-alt);
   color: var(--text-primary);
-  font-weight: 600;
   box-shadow: inset 0 -2px var(--text-primary);
 }
 

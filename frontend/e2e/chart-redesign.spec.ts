@@ -311,7 +311,7 @@ async function editNamedGrid(page: Page, width: number, theme: 'Graphite' | 'Pap
   await page.setViewportSize({ width, height: 900 });
   const { frame, catalog, sessionCount } = await openDemo(page);
   const themePicker = page.getByRole('combobox', { name: 'Theme', exact: true });
-  if (theme === 'Paper') await themePicker.selectOption({ label: theme });
+  await themePicker.selectOption({ label: theme });
   await expect(themePicker.locator('option:checked')).toHaveText(theme);
   const toolbar = page.getByRole('navigation', { name: 'Workspace layout', exact: true });
   await toolbar.getByRole('combobox', { name: 'Layout preset', exact: true }).selectOption('price');
