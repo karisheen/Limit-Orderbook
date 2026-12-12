@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page, Request, Response } from '@playwright/test';
 import type { Catalog, Frame, Instrument } from '../src/api';
 import type { PaperResponse } from '../src/workflow-api';
+import { drainRoutes, trackedRoute } from './route-lifecycle';
 
 // Actual paused offline demo and native accounting only. Transport-failure tests
 // forward real commands before hiding their receipts; no financial responses,
@@ -64,6 +65,7 @@ test.afterEach(async ({ page, request }) => {
   const ledger = ledgers.get(page)!;
   const errors: unknown[] = [];
   for (const creation of ledger.creates.values()) await creation.result;
+  try { await drainRoutes(page); } catch (error) { errors.push(error); }
   try { await page.close(); } catch (error) { errors.push(error); }
   const owned = new Set<string>();
   for (const creation of ledger.creates.values()) {
@@ -255,7 +257,7 @@ test('a committed order with an ambiguous transport receipt is reconciled withou
     recordCommit = resolve;
     rejectCommit = reject;
   });
-  await page.route('**/api/v1/paper/orders', async route => {
+  await trackedRoute(page, '**/api/v1/paper/orders', async route => {
     try {
       const response = await route.fetch();
       expect(response.ok(), await response.text()).toBe(true);
@@ -268,7 +270,7 @@ test('a committed order with an ambiguous transport receipt is reconciled withou
   expect(actual.snapshot.orders).toHaveLength(1);
   await expect(paper.getByRole('status').filter({ hasText: 'no automatic retry was made' })).toBeVisible();
   await cannotConfirm(page);
-  await page.unroute('**/api/v1/paper/orders');
+  await drainRoutes(page);
   const reconciled = await refresh(page);
   expect(reconciled.snapshot.orders).toEqual(actual.snapshot.orders);
   expect(reconciled.snapshot.fills).toEqual(actual.snapshot.fills);

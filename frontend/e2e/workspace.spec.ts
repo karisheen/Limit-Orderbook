@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page, Request, Response } from '@playwright/test';
 import type { Catalog, Costs, Frame, GroupedLadder, ProposalRisk, VisualGrid } from '../src/api';
 import { plotArea, priceRowProjector } from '../src/market-charts-model';
+import { observeControlledBodies } from './pr10-response-bodies';
 
 // These scenarios use the actual server's explicitly synthetic demo and replay
 // controls. Transport fault tests delay/block requests, never substitute frames
@@ -211,10 +212,10 @@ test('latest visibility in a batched notification resumes actual canvas painting
     };
   });
   const views = new Map<string, VisualGrid>();
-  page.on('response', async response => {
-    if (!response.url().endsWith('/api/v1/visualization') || !response.ok()
-      || response.request().method() !== 'POST' || response.request().postDataJSON().rows !== 128) return;
-    const view = await response.json() as VisualGrid;
+  const errors: string[] = [];
+  await observeControlledBodies(page, false, errors, receipt => {
+    if (receipt.path !== '/api/v1/visualization' || JSON.parse(receipt.requestBody ?? '').rows !== 128) return;
+    const view = JSON.parse(receipt.text) as VisualGrid;
     views.set(view.view_id, view);
   });
   const { frame, catalog } = await openDemo(page);
@@ -240,6 +241,8 @@ test('latest visibility in a batched notification resumes actual canvas painting
   const selected = await selectEther(page, catalog);
   await expectNativePaint(selected);
   expect(await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL())).not.toBe(before);
+  await page.close();
+  expect(errors).toEqual([]);
 });
 
 test('one-sided native liquidity marks the sampled boundary without painting through silence', async ({ page }) => {

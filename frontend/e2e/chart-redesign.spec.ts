@@ -3,6 +3,7 @@ import type { Page, Request } from '@playwright/test';
 import type { Catalog, Frame, NativeMarketData } from '../src/api';
 import type { CandleHistory } from '../src/candle-model';
 import type { PositioningHistory } from '../src/positioning-model';
+import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 // Native demo evidence is unchanged except for the explicitly authored ticker
 // race fixture below, which is independent of replay flow. Transport faults are
@@ -17,10 +18,12 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterEach(async ({ page, request }) => {
   const created = await Promise.all(sessions.get(page) ?? []);
-  await page.close();
-  for (const id of new Set(created.map(frame => frame.session_id))) {
-    const response = await request.delete(`/api/v1/sessions/${id}`);
-    expect(response.ok() || response.status() === 404).toBe(true);
+  try { await drainRoutes(page); } finally {
+    await page.close();
+    for (const id of new Set(created.map(frame => frame.session_id))) {
+      const response = await request.delete(`/api/v1/sessions/${id}`);
+      expect(response.ok() || response.status() === 404).toBe(true);
+    }
   }
 });
 
@@ -158,9 +161,9 @@ test('a delayed old ticker response cannot leak into the newly selected native i
   const target = catalog.instruments.find(item => item.market_type === initial.market_type && item.venue === initial.venue && item.base.asset_id !== initial.base.asset_id);
   if (!target) throw new Error('The native demo must offer another instrument on the selected venue');
   const { promise: held, resolve: intercepted } = Promise.withResolvers<void>();
-  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  const { promise: gate, resolve: release } = routeGate(page);
   const { promise: delivered, resolve: completed } = Promise.withResolvers<void>();
-  await page.route('**/api/v1/candles', async route => {
+  await trackedRoute(page, '**/api/v1/candles', async route => {
     const input = route.request().postDataJSON();
     if (input.source !== 'venue_ohlcv' || input.interval !== '3m') { await route.continue(); return; }
     // Authored external ticker bars, never provider traffic or replay evidence.
@@ -188,8 +191,7 @@ test('a delayed old ticker response cannot leak into the newly selected native i
         pagination: 'time', max_bars: 300, update_mode: 'poll', poll_interval_ms: 5000 },
     };
     if (old) { intercepted(); await gate; }
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fixture) })
-      .catch(() => { /* Superseded ticker request may be canceled. */ });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fixture) });
     if (old) completed();
   });
   try {
@@ -222,7 +224,7 @@ test('a delayed old ticker response cannot leak into the newly selected native i
     await expect(provenance).not.toContainText(initial.instrument_id);
   } finally {
     release();
-    await page.unroute('**/api/v1/candles');
+    await drainRoutes(page);
   }
 });
 
@@ -774,7 +776,7 @@ test('long exact OHLC and OI readouts scroll without changing narrow plot geomet
   // Precision representation stress: trailing zeroes preserve every native value,
   // timestamp and observation. They are not invented market/accounting evidence.
   const padded = (value: string, index: number) => `${value}${value.includes('.') ? '' : '.'}${'0'.repeat(index % 2 ? 32 : 24)}`;
-  await page.route('**/api/v1/candles', async route => {
+  await trackedRoute(page, '**/api/v1/candles', async route => {
     const response = await route.fetch();
     if (!response.ok()) { await route.fulfill({ response }); return; }
     const data = await response.json() as CandleHistory;
@@ -783,7 +785,7 @@ test('long exact OHLC and OI readouts scroll without changing narrow plot geomet
     });
     await route.fulfill({ response, json: data });
   });
-  await page.route('**/api/v1/positioning', async route => {
+  await trackedRoute(page, '**/api/v1/positioning', async route => {
     const response = await route.fetch();
     if (!response.ok()) { await route.fulfill({ response }); return; }
     const data = await response.json() as PositioningHistory;

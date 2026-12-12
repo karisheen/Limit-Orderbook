@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
 import type { Catalog, Frame, NativeMarketData } from '../src/api';
 import { venueLabel } from '../src/format';
+import { drainRoutes, trackedRoute } from './route-lifecycle';
+
+test.afterEach(async ({ page }) => { await drainRoutes(page); });
 
 // Real offline demo sessions and native books. Fault overlays remove eligibility
 // or truncate delivered rows; no prices, sizes, identities or duplicate books
@@ -35,7 +38,7 @@ for (const fault of ['missing', 'ineligible'] as const) {
     let peerAskPrices: number[] = [];
     let omittedBids = 0;
     let omittedAsks = 0;
-    await page.route('**/api/v1/market-data', async route => {
+    await trackedRoute(page, '**/api/v1/market-data', async route => {
       const response = await route.fetch();
       if (!response.ok()) return route.fulfill({ response });
       const data = await response.json() as NativeMarketData;

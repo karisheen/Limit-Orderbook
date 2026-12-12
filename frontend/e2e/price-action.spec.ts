@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page, Request } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
 import type { CandleHistory } from '../src/candle-model';
+import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 const candleIntervals = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M'];
 
@@ -37,6 +38,7 @@ test.afterEach(async ({ page, request }) => {
   // A Map iterator also visits requests registered while an earlier read is pending.
   for (const read of creates.values()) await read;
   const errors: unknown[] = [];
+  try { await drainRoutes(page); } catch (error) { errors.push(error); }
   try { await page.close(); } catch (error) { errors.push(error); }
   const owned = new Set<string>();
   for (const read of creates.values()) { // Includes any starts observed during close.
@@ -188,15 +190,15 @@ test('hour candles, interval persistence and independent live book during replay
 
 test('a delayed obsolete interval response cannot replace the newly selected candles', async ({ page }) => {
   await openObservedDemo(page);
-  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  const { promise: gate, resolve: release } = routeGate(page);
   const { promise: requested, resolve: intercepted } = Promise.withResolvers<void>();
   const { promise: delivered, resolve: deliveryDone } = Promise.withResolvers<void>();
-  await page.route('**/api/v1/candles', async route => {
+  await trackedRoute(page, '**/api/v1/candles', async route => {
     if (route.request().postDataJSON().interval !== '1m') { await route.continue(); return; }
     const response = await route.fetch();
     intercepted();
     await gate;
-    await route.fulfill({ response }).catch(() => { /* Superseded fetches may already be aborted. */ });
+    await route.fulfill({ response });
     deliveryDone();
   });
   try {
@@ -218,13 +220,13 @@ test('a delayed obsolete interval response cannot replace the newly selected can
     await expect(chart(page).getByRole('alert')).toHaveCount(0);
   } finally {
     release();
-    await page.unroute('**/api/v1/candles');
+    await drainRoutes(page);
   }
 });
 
 test('an unavailable refresh retains known candles as stale and explicit retry recovers', async ({ page }) => {
   let unavailable = false;
-  await page.route('**/api/v1/candles', async route => {
+  await trackedRoute(page, '**/api/v1/candles', async route => {
     const response = await route.fetch();
     if (!unavailable || !response.ok()) { await route.fulfill({ response }); return; }
     await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ detail: 'Injected candle transport unavailable' }) });

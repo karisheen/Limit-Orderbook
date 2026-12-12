@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page, type Request, type Response } from '@playwright/test';
 import { MUTATION_TIMEOUT_MS, type Catalog, type Frame, type Instrument, type NativeMarketData } from '../src/api';
 import type { PaperResponse, RecordingsResponse } from '../src/workflow-api';
+import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 // Ordinary offline production demo. Only transport receipts and document visibility
 // are controlled: all displayed market/accounting bodies come from the native owner.
@@ -132,6 +133,7 @@ test.afterEach(async ({ page, request }) => {
     });
   }
   for (const document of pages) {
+    try { await drainRoutes(document); } catch (error) { errors.push(error); }
     try { if (!document.isClosed()) await document.close(); } catch (error) { errors.push(error); }
   }
   const ids = new Set<string>();
@@ -600,18 +602,18 @@ for (const change of ['hidden', 'seek', 'selection'] as const) {
     const { frame, catalog, account } = await configureSpot(page);
     const first = await readWorkflow(page);
     await accountingMatches(page, first.account);
-    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    const { promise: held, resolve: release } = routeGate(page);
     const { promise: captured, resolve: capture } = Promise.withResolvers<PaperResponse>();
     const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
     let hold = true;
-    await page.route('**/api/v1/paper/query', async route => {
+    await trackedRoute(page, '**/api/v1/paper/query', async route => {
       if (!hold) { await route.continue(); return; }
       hold = false;
       const response = await route.fetch();
       capture(await response.json() as PaperResponse);
       await held;
-      // Cancellation is expected; this is the real native receipt, never a DTO fixture.
-      await route.fulfill({ response }).catch(() => undefined);
+      // The real native receipt, never a DTO fixture.
+      await route.fulfill({ response });
       finish();
     });
     try {
@@ -686,14 +688,14 @@ for (const change of ['hidden', 'seek', 'selection'] as const) {
 test('a real committed seek held past the existing deadline stays ambiguous without retry, replacement or reconnect advice', async ({ page }) => {
   const { frame } = await openDemo(page);
   await navigate(page, 'System');
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  const { promise: held, resolve: release } = routeGate(page);
   const { promise: captured, resolve: capture } = Promise.withResolvers<Frame>();
   const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
-  await page.route('**/api/v1/replay', async route => {
+  await trackedRoute(page, '**/api/v1/replay', async route => {
     const response = await route.fetch();
     capture(await response.json() as Frame);
     await held;
-    await route.fulfill({ response }).catch(() => undefined);
+    await route.fulfill({ response });
     finish();
   });
   const writes = mutations(page).length;

@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
+import { drainRoutes, trackedRoute } from './route-lifecycle';
+
+test.afterEach(async () => { await drainRoutes(); });
 
 // Real server sessions only: these checks do not substitute live frames or trades.
 const preferenceKey = 'limit-orderbook.workspace.v1';
@@ -32,7 +35,7 @@ test('startup loads only the source directory and selected metadata; status refr
   page.on('response', response => {
     if (new URL(response.url()).pathname === '/api/v1/instruments') metadataStatuses.push(response.status());
   });
-  await page.route('**/api/v1/sources', async route => {
+  await trackedRoute(page, '**/api/v1/sources', async route => {
     const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
     const directory = await response.json() as Catalog;
     expect(directory.instruments).toEqual([]);
@@ -230,7 +233,7 @@ test('explicit source refusal persists no departed product, including reload bef
   const { catalog, demo } = await demoCatalog(page);
   const refusedSource = { ...demo, id: 'refused-source-regression', label: 'Refused source regression' };
   const creations: { source_id?: string; instrument_id?: string }[] = [];
-  await page.route('**/api/v1/sources', async route => {
+  await trackedRoute(page, '**/api/v1/sources', async route => {
     const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
     const directory = await response.json() as Catalog;
     await route.fulfill({ response, json: { ...directory, sources: [...directory.sources, refusedSource] } });

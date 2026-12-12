@@ -5,6 +5,7 @@ import type {
   AlertEvidenceResponse, AlertsResponse, ContextResponse, JournalPutResponse, JournalResponse,
   PaperResponse, PaperRunsResponse, ResearchResponse,
 } from '../src/workflow-api';
+import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 // Real synthetic-demo v3, native persistence and economics only. Explicit starting
 // funds/fees below are simulation inputs, not fabricated API balances or venue fees.
@@ -22,13 +23,16 @@ const test = base.extend<{ cleanWorkflow: void }>({
     await page.addInitScript(() => localStorage.removeItem('limit-orderbook.workspace.v1'));
     try { await use(); }
     finally {
-      // Stop the document before deleting sessions so its reconnect loop cannot
-      // create a replacement during cleanup. Pagehide may already have deleted one.
-      await page.close();
-      await Promise.all(creations);
-      for (const id of sessions) {
-        const response = await request.delete(`/api/v1/sessions/${id}`);
-        expect(response.ok() || response.status() === 404).toBe(true);
+      try { await drainRoutes(page); }
+      finally {
+        // Stop the document before deleting sessions so its reconnect loop cannot
+        // create a replacement during cleanup. Pagehide may already have deleted one.
+        await page.close();
+        await Promise.all(creations);
+        for (const id of sessions) {
+          const response = await request.delete(`/api/v1/sessions/${id}`);
+          expect(response.ok() || response.status() === 404).toBe(true);
+        }
       }
     }
   }, { auto: true }],
@@ -293,8 +297,8 @@ test('native alert support, explicit spot IOC and linked journal survive rewind 
   expect(unconfigured.snapshot.run).toBeNull();
   // Hold the actual successful HTTP response until the same backend has
   // published its new generation over WS. That ordering must not abort resume.
-  const { promise: heldResume, resolve: releaseResume } = Promise.withResolvers<void>();
-  await page.route('**/api/v1/paper/resume', async route => {
+  const { promise: heldResume, resolve: releaseResume } = routeGate(page);
+  await trackedRoute(page, '**/api/v1/paper/resume', async route => {
     const response = await route.fetch();
     await heldResume;
     await route.fulfill({ response });
@@ -312,7 +316,7 @@ test('native alert support, explicit spot IOC and linked journal survive rewind 
     releaseResume();
   }
   const resumedFrame = await body<Frame>(resumeResponse);
-  await page.unroute('**/api/v1/paper/resume');
+  await drainRoutes(page);
   expect(resumedFrame.session_id).toBe(replacement.session_id);
   expect(BigInt(resumedFrame.generation)).toBeGreaterThan(BigInt(replacement.generation));
   expect(resumedFrame.replay?.cursor.delivery_index).toBe(executed.delivery_index);
@@ -405,13 +409,12 @@ test('failed and pane-aborted resume never claim success or retry; explicit retr
   // must cancel the action and release the terminal lock, without inventing a
   // successful response or assuming an interrupted server mutation rolled back.
   const { promise: intercepted, resolve: captured } = Promise.withResolvers<void>();
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
-  const { promise: finished, resolve: routed } = Promise.withResolvers<void>();
-  await page.route(resumePath, async route => {
+  const { promise: held, resolve: release } = routeGate(page);
+  await trackedRoute(page, resumePath, async route => {
     attempts++;
     captured();
     await held;
-    try { await route.abort('aborted'); } finally { routed(); }
+    await route.abort('aborted');
   });
   try {
     await runRow(paper, run.run_id).getByRole('button', { name: 'Resume this run at cursor', exact: true }).click();
@@ -422,8 +425,7 @@ test('failed and pane-aborted resume never claim success or retry; explicit retr
     expect(context.generation).toBe(frame.generation);
   } finally {
     release();
-    await finished;
-    await page.unroute(resumePath);
+    await drainRoutes(page);
   }
   await panel(page, 'Paper');
   const afterAbort = await readPaper(page, paper, frame.generation);
