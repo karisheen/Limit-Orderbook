@@ -376,18 +376,32 @@ class ReplaySession:
             batch.delivery_index, last.ingest_ordinal, last.event_index
         )
         self._pending = None
+        books: tuple[Book, ...] | None = None
         for observer in self.observers:
+            if isinstance(observer, PaperEngine) and observer.frozen_reason is not None:
+                continue
+            if books is None:
+                books = self.projection.books()
             if isinstance(observer, PaperEngine):
-                if observer.frozen_reason is not None:
-                    continue
                 try:
-                    observer.on_batch(delivered, self.projection.books(), self.clock)
+                    reducer = self.projection.reducers[first.stream_id]
+                    if (
+                        reducer.book is None
+                        and reducer.quality.integrity == "invalid"
+                        and reducer.epoch == first.connection_epoch
+                        and reducer.segment_id == first.segment_id
+                    ):
+                        observer.on_batch(
+                            delivered, books, self.clock, bookless_invalid=True
+                        )
+                    else:
+                        observer.on_batch(delivered, books, self.clock)
                 except PaperError as error:
                     if str(error) != "funding_catchup_limit":
                         raise
                     observer.freeze(str(error))
             else:
-                observer.on_batch(delivered, self.projection.books(), self.clock)
+                observer.on_batch(delivered, books, self.clock)
         return delivered
 
     def step(self, count: int = 1) -> tuple[RecordedBatch, ...]:
@@ -415,6 +429,8 @@ class ReplaySession:
             raise ValueError("invalid delivery index")
         if not delivery_index:
             return self.seek(0)
+        if delivery_index > self.total_deliveries:
+            raise ValueError("seek target beyond recorded deliveries")
         batches = iter(
             self.reader.iter_batches(
                 start_delivery=delivery_index, stop_delivery=delivery_index
@@ -428,8 +444,8 @@ class ReplaySession:
                 close()
         if batch is None or batch.delivery_index != delivery_index:
             raise ValueError("seek target beyond recorded deliveries")
-        last = batch.events[-1]
-        return self.seek(last.ingest_ordinal, last.event_index)
+        self.pause()
+        return self._rebuild_fenced(delivery_index)
 
     async def play(self, speed: Decimal = Decimal("1")) -> None:
         self.require_healthy()
@@ -506,6 +522,9 @@ class ReplaySession:
         target = (
             0 if ordinal == 0 else self.reader.resolve_delivery(ordinal, event_index)
         )
+        return self._rebuild_fenced(target)
+
+    def _rebuild_fenced(self, target: int) -> ReplayCursor:
         try:
             self._rebuild(target)
         except BaseException as error:
@@ -536,6 +555,9 @@ class ReplaySession:
             for delivery, group in groupby(
                 records, key=lambda item: item.delivery_index
             ):
+                # Delivery zero is the empty prefix, never native reducer state.
+                if delivery == 0:
+                    continue
                 saved = tuple(group)
                 if not saved:
                     continue
@@ -544,23 +566,82 @@ class ReplaySession:
                         item.observer_state != saved[0].observer_state for item in saved
                     ):
                         raise ValueError("inconsistent checkpoint auxiliary state")
-                    self.projection.restore(
+                    explicit = (
+                        self.reader._check_checkpoint_prefix(saved)
+                        if isinstance(self.reader, RecordingReader)
+                        else False
+                    )
+                    candidate = self._new_projection()
+                    candidate.restore(
                         (item.checkpoint for item in saved),
                         saved[0].observer_state,
                     )
+                    if explicit:
+                        # Authored state must match an exact production prefix,
+                        # including dedup and streams without a published book.
+                        # Restore first to validate and normalize supported v1.
+                        prefix = self._new_projection()
+                        batches = self.reader.iter_batches(
+                            start_delivery=1, stop_delivery=delivery
+                        )
+                        try:
+                            for batch in batches:
+                                prefix.apply_batch(batch)
+                        finally:
+                            close = getattr(batches, "close", None)
+                            if close is not None:
+                                close()
+                        candidate_state = candidate.checkpoint_state()
+                        if prefix.checkpoint_state() != candidate_state:
+                            # Raw reduction can retain a Trade where normalized
+                            # reduction retains a duplicate_trade diagnostic.
+                            # Only diagnostic differences warrant a second pass.
+                            if prefix.state_hash != candidate.state_hash:
+                                raise ValueError(
+                                    "checkpoint differs from delivery prefix"
+                                )
+                            raw_prefix = ReplaySession(self.reader, mode="raw")
+                            try:
+                                # Step from D0 without checkpoint recursion or
+                                # crossing this session's clock/observer boundary.
+                                # Each transaction validates all delivered bytes.
+                                while raw_prefix.cursor.delivery_index < delivery:
+                                    if not raw_prefix.step():
+                                        raise ValueError(
+                                            "checkpoint delivery is absent"
+                                        )
+                                if (
+                                    raw_prefix.projection.checkpoint_state()
+                                    != candidate_state
+                                ):
+                                    raise ValueError(
+                                        "checkpoint differs from delivery prefix"
+                                    )
+                            finally:
+                                raw_prefix.close()
                 except (ValueError, KeyError, TypeError) as exc:
                     self.checkpoint_status = "incompatible:" + str(exc)
                     if self.checkpoint_policy == "reject":
                         raise ValueError(self.checkpoint_status) from exc
-                    # Explicit fallback, retaining no partially restored state.
-                    self.projection = self._new_projection()
+                    # Keep the untouched reset projection for linear fallback.
                     return
+                self.projection = candidate
                 self._close_iterator()
-                # Pacing frontiers are history-derived too. Scan bounded batches
-                # without reducing them; never restore a future clock on seek.
-                for batch in self.reader.iter_batches(
-                    start_delivery=1, stop_delivery=delivery
-                ):
+                # Only a verified warm single-clock disk prefix can supply exact
+                # witnesses. Generic sources and cold prefixes retain the scan.
+                witnesses = (
+                    self.reader._clock_witnesses(stop_delivery=delivery)
+                    if type(self.reader) is RecordingReader
+                    else None
+                )
+                history = (
+                    witnesses
+                    if witnesses is not None
+                    else self.reader.iter_batches(
+                        start_delivery=1, stop_delivery=delivery
+                    )
+                )
+                for batch in history:
                     self.clock.advance(batch.events[0])
                     last = batch.events[-1]
                     self.cursor = ReplayCursor(

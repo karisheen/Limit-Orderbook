@@ -3852,6 +3852,300 @@ def test_frozen_replay_resume_is_atomic_and_archive_survives_restart(
     asyncio.run(scenario())
 
 
+def test_empty_creation_baseline_survives_runtime_resume_and_real_continuation(
+    tmp_path, memory_source
+):
+    from decimal import Decimal
+
+    from src.workstation.api import (
+        PaperConfigureRequest,
+        PaperOrderInput,
+        PaperRunRequest,
+    )
+    from src.workstation.events import BookUpdate
+
+    async def scenario():
+        instrument = next(
+            spec.instrument
+            for spec in memory_source.descriptor.streams
+            if spec.instrument.venue == "hyperliquid"
+            and spec.instrument.base.ticker == "BTC"
+        )
+        runtime = offline_runtime(memory_source, state_dir=tmp_path)
+        try:
+            session = await runtime.create(
+                "demo", instrument_id=instrument.instrument_id
+            )
+            identity = {"session_id": session.id, "generation": str(session.generation)}
+            await session.work(
+                session._paper_configure,
+                PaperConfigureRequest(
+                    **identity, **_perpetual_api_configuration(instrument)
+                ),
+            )
+            # The runtime's explicit current books are genuinely executable.
+            control = await session.work(
+                session._paper_order,
+                PaperOrderInput(**identity, side="buy", quantity="0.1"),
+            )
+            assert control["snapshot"]["perpetual_positions"][0]["quantity"] == "0.1"
+            parent_id = control["snapshot"]["run"]["run_id"]
+
+            def configure_empty():
+                previous = session.paper.snapshot(None)
+                retained = session.replay.books()
+                assert any(
+                    book.instrument_id == instrument.instrument_id for book in retained
+                )
+                assert session.replay.cursor.delivery_index > 0
+                run_id = session.paper.configure(
+                    previous.run.config,
+                    now=session._command_now(),
+                    delivery_index=session.replay.cursor.delivery_index,
+                    books=(),
+                    streams=session.streams,
+                )
+                assert session.replay.books() == retained
+                return run_id
+
+            run_id = await session.work(configure_empty)
+            rejected = await session.work(
+                session._paper_order,
+                PaperOrderInput(**identity, side="buy", quantity="0.1"),
+            )
+            assert rejected["snapshot"]["fills"] == []
+            assert rejected["snapshot"]["orders"][0]["status"] == "cancelled"
+            assert (
+                "instrument_not_observed"
+                in rejected["snapshot"]["orders"][0]["reasons"]
+            )
+            original = await session.work(lambda: session.paper.snapshot(None))
+            archived = await session.work(
+                lambda: session.paper_store.archived_snapshot(run_id)
+            )
+            parent_archive = await session.work(
+                lambda: session.paper_store.archived_snapshot(parent_id)
+            )
+            prefix = session.replay.cursor.delivery_index
+        finally:
+            await runtime.close()
+
+        restarted = offline_runtime(memory_source, state_dir=tmp_path)
+        try:
+            session = await restarted.create(
+                "demo", instrument_id=instrument.instrument_id
+            )
+            identity = {"session_id": session.id, "generation": str(session.generation)}
+            await session.work(session.replay.seek_delivery, prefix)
+
+            def fingerprint():
+                return (
+                    session.paper,
+                    session.generation,
+                    session.replay.cursor,
+                    session.replay.state_hash,
+                    session.engine.checkpoint(),
+                    tuple(observer.checkpoint() for observer in session._observers()),
+                    session.paper_store.archived_snapshot(run_id),
+                    session.paper_store.archived_snapshot(parent_id),
+                )
+
+            before = await session.work(fingerprint)
+            assert before[-2:] == (archived, parent_archive)
+            candidate = await session.work(
+                session._paper_candidate, PaperRunRequest(**identity, run_id=run_id)
+            )
+            assert await session.work(fingerprint) == before
+            staged = await session.work(lambda: candidate.snapshot(None))
+            for field in (
+                "run",
+                "delivery_index",
+                "balances",
+                "orders",
+                "fills",
+                "positions",
+                "perpetual_positions",
+                "funding_payments",
+                "liquidations",
+                "reasons",
+            ):
+                assert getattr(staged, field) == getattr(original, field)
+
+            generation = session.generation
+            await session.work(session._resume_paper, candidate)
+            assert session.paper is candidate
+            assert session.generation == generation + 1
+            identity["generation"] = str(session.generation)
+            rejected_again = await session.work(
+                session._paper_order,
+                PaperOrderInput(**identity, side="buy", quantity="0.1"),
+            )
+            assert rejected_again["snapshot"]["fills"] == []
+            assert rejected_again["snapshot"]["orders"][-1]["status"] == "cancelled"
+            assert (
+                "instrument_not_observed"
+                in rejected_again["snapshot"]["orders"][-1]["reasons"]
+            )
+
+            # Only a delivered book update, not retained projection state or
+            # adoption itself, can supply execution evidence to this run.
+            next_update = next(
+                batch.delivery_index
+                for batch in memory_source.iter_batches(start_delivery=prefix + 1)
+                if any(
+                    isinstance(event.payload, BookUpdate)
+                    and event.key.instrument_id == instrument.instrument_id
+                    for event in batch.events
+                )
+            )
+            await session.work(session.replay.seek_delivery, next_update)
+            continued = await session.work(
+                session._paper_order,
+                PaperOrderInput(**identity, side="buy", quantity="0.1"),
+            )
+            assert continued["snapshot"]["run"]["run_id"] == run_id
+            assert continued["snapshot"]["perpetual_positions"][0]["quantity"] == "0.1"
+            assert len(continued["snapshot"]["fills"]) == 1
+            durable = await session.work(
+                lambda: session.paper_store.archived_snapshot(run_id)
+            )
+            assert durable.perpetual_positions[0].quantity == Decimal("0.1")
+            assert durable.fills[0].order_id == durable.orders[-1].order_id
+            assert durable.orders[:1] == original.orders
+            assert (
+                await session.work(
+                    lambda: session.paper_store.archived_snapshot(parent_id)
+                )
+                == parent_archive
+            )
+        finally:
+            await restarted.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("refusal", ("legacy_baseline", "wrong_source"))
+def test_durable_resume_refusal_preserves_owner_and_archives(
+    tmp_path, memory_source, refusal
+):
+    from dataclasses import replace
+    import sqlite3
+
+    import httpx
+
+    from src.workstation.api import (
+        PaperConfigureRequest,
+        PaperOrderInput,
+        PaperRunRequest,
+        create_app,
+    )
+    from src.workstation.paper import PaperError
+
+    async def scenario():
+        instrument = next(
+            spec.instrument
+            for spec in memory_source.descriptor.streams
+            if spec.instrument.venue == "hyperliquid"
+            and spec.instrument.base.ticker == "BTC"
+        )
+        runtime = offline_runtime(memory_source, state_dir=tmp_path)
+        try:
+            session = await runtime.create(
+                "demo", instrument_id=instrument.instrument_id
+            )
+            identity = {"session_id": session.id, "generation": str(session.generation)}
+            await session.work(
+                session._paper_configure,
+                PaperConfigureRequest(
+                    **identity, **_perpetual_api_configuration(instrument)
+                ),
+            )
+            opened = await session.work(
+                session._paper_order,
+                PaperOrderInput(**identity, side="buy", quantity="0.1"),
+            )
+            run_id = opened["snapshot"]["run"]["run_id"]
+            archive = await session.work(
+                lambda: session.paper_store.archived_snapshot(run_id)
+            )
+            assert archive.fills
+        finally:
+            await runtime.close()
+
+        if refusal == "legacy_baseline":
+            # A genuine v2 layout retains all commands and financial archives,
+            # but has no proof of which creation books were accepted.
+            with sqlite3.connect(tmp_path / "paper.sqlite3") as db:
+                db.execute("DROP TABLE run_baselines")
+                db.execute("PRAGMA user_version=2")
+            source = memory_source
+            reason = "paper_run_baseline_unavailable"
+        else:
+            source = replace(
+                memory_source,
+                descriptor=replace(
+                    memory_source.descriptor,
+                    source_id=memory_source.descriptor.source_id + "-different-source",
+                ),
+            )
+            reason = "run_source_mismatch"
+
+        restarted = offline_runtime(source, state_dir=tmp_path)
+        try:
+            session = await restarted.create(
+                "demo", instrument_id=instrument.instrument_id
+            )
+            identity = {"session_id": session.id, "generation": str(session.generation)}
+            await session.work(
+                session._paper_configure,
+                PaperConfigureRequest(
+                    **identity, **_perpetual_api_configuration(instrument)
+                ),
+            )
+            active = await session.work(
+                session._paper_order,
+                PaperOrderInput(**identity, side="sell", quantity="0.1"),
+            )
+            active_id = active["snapshot"]["run"]["run_id"]
+            assert active["snapshot"]["perpetual_positions"][0]["quantity"] == "-0.1"
+
+            def fingerprint():
+                return (
+                    session.paper,
+                    session.generation,
+                    session.status,
+                    session.error,
+                    session.replay.cursor,
+                    session.replay.state_hash,
+                    session.engine.checkpoint(),
+                    tuple(observer.checkpoint() for observer in session._observers()),
+                    session.paper_store.archived_snapshot(run_id),
+                    session.paper_store.archived_snapshot(active_id),
+                )
+
+            before = await session.work(fingerprint)
+            assert before[-2] == archive
+            request = PaperRunRequest(**identity, run_id=run_id)
+            with pytest.raises(PaperError, match=reason):
+                await session.work(session._paper_candidate, request)
+            assert await session.work(fingerprint) == before
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(restarted)),
+                base_url="http://127.0.0.1",
+            ) as client:
+                response = await client.post(
+                    "/api/v1/paper/resume", json={**identity, "run_id": run_id}
+                )
+            assert response.status_code == 422
+            assert response.json() == {"detail": reason}
+            assert await session.work(fingerprint) == before
+        finally:
+            await restarted.close()
+
+    asyncio.run(scenario())
+
+
 def test_replay_observer_does_not_hide_other_paper_errors(memory_source, monkeypatch):
     from src.workstation.paper import PaperError
 

@@ -1,12 +1,70 @@
-# Durable recording (storage schema 2)
+# Durable recording (storage schema 3; schema 2 readable)
 
 `src/workstation/recording.py` is the storage implementation. It uses the existing
 exact wire codec, shared `RecordingProjection`, pinned PyArrow/Parquet and DuckDB,
 and Python's SQLite/gzip libraries. This document describes implementation and
 consumer contracts, not a claim that tests, live capture, or soak checks ran.
 
-Schema 2 is a deliberate physical-format cutover: schema-1 captures are rejected,
-not silently migrated. Public recorder/reader transaction APIs are unchanged.
+New captures write storage schema 3 with wire schema 1. Intact schema-2 archives
+remain readable without migration or session-file rewrites, including their
+historical SQLite checkpoint table. Schema-1 captures remain unsupported.
+Public recorder/reader transaction APIs and logical evidence are unchanged.
+
+### Archive compatibility and operator rollback
+
+Schema 3 adds session-local checkpoint references; it does not share evidence
+between sessions. Preserve the entire session directory, including its manifest,
+index, checkpoint origins and auxiliary files, when archiving it. Relabeling a
+schema-3 manifest as schema 2 is not a downgrade: schema-2 readers accept only
+full checkpoint rows.
+
+**Rollback requires isolated roots, not merely reader rejection.** The qualified
+v2 revision is `c635e64ca0654d689b2f3e10947735610ed7121e`. Fresh captures use
+`.active-v3`, so that revision's normal startup traversal and retention skip
+intact fresh sessions: those paths look for `.active`. This is a narrowly scoped
+protection, not backward readability, an in-place downgrade, or permission to
+share a root. Historical v3 sessions with `.active` remain susceptible to its
+quarantine/retention behavior. Both historical v2 and v3 `.active` archives remain
+readable by the current reader without rewriting their markers.
+
+New code cannot universally police an already-running or arbitrary older binary.
+The shared root catalog and actual-byte budget still couple writers; a durable
+`deleting` catalog intent can be completed even when its marker is absent, and the
+qualified older binary does not lock `.active-v3` when reconciling that intent.
+A process with filesystem access can also bypass advisory locks. Never rely on a
+marker name as an access-control boundary.
+
+Rollback/preservation runbook:
+
+1. Stop capture producers and request finalization with the current version.
+   Stop the server and all other writers/recovery/retention owners of the root
+   before preserving it. A timeout is not a successful stop: its worker retains
+   ownership until it exits. If the process must be terminated, preserve the
+   resulting pending capture as interrupted, even if a complete-looking manifest
+   exists; do not try to promote it.
+2. Preserve the **whole managed root**, including `catalog.sqlite3`, any SQLite
+   sidecars, every session/quarantine directory, `.partial` files and all dotfiles
+   (especially `.active`/`.active-v3`). Preserve the terminal state directory too
+   when rolling back `serve`; managed recordings live below it. Do not copy only
+   declared manifest files or omit hidden files. Preserve an untouched copy before
+   invoking recovery, which can quarantine directories and finish deletion intents.
+3. Give older `record` and `demo` invocations an explicit, distinct, empty `--root`
+   (their default is `data/workstation`). Give older `serve` an explicit, distinct,
+   empty `--state-dir` (default `data/workstation-state`), so its managed recordings
+   cannot reach the preserved tree. These are independent settings; changing one
+   does not redirect the other. Do not attach newer captures via `serve --capture`
+   or point older inspect/replay/recovery operations at them.
+4. Open preserved v3 evidence only with a compatible current reader. If older
+   software needs history, supply separate compatible v2 archives, not the mixed
+   preserved root. For enforceable isolation, run it under a separate OS identity
+   with filesystem permissions/ACLs denying access to the preserved root and
+   parent directories; path configuration alone is operational discipline.
+
+Never rename, replace, delete, truncate or edit an ownership marker to make a
+capture readable, including changing `P` to `C` or `.active-v3` to `.active`.
+See [publication and recovery](#finalization-verification-and-recovery) for pending
+owner loss and power-loss limits, and the
+[managed recording workflow](TERMINAL.md#managed-recording) for terminal scope.
 
 ## Public API
 
@@ -82,8 +140,12 @@ A managed root contains `catalog.sqlite3` and one directory per session. The roo
 catalog has `sessions(session_id,path,state,created_ns,bytes)` and
 `settings(key,value)` tables. Session files are:
 
-- `.active`: advisory lock held exclusively by the writer. Readers hold a shared
-  lock for their lifetime, also protecting open history from retention.
+- `.active-v3`: stable regular ownership/publication file for fresh captures. The
+  writer exclusively locks the same inode from creation through cleanup; its
+  preallocated one-byte status is `P` until publication changes it to `C`.
+  Readers retain a shared lock for their lifetime, protecting open history from
+  retention. Historical `.active` remains supported; exactly one marker is
+  permitted, with no symlink or inode replacement.
 - `session.json`: immutable initialization/provenance journal. It is not the
   completion authority; dynamic stream metadata is sealed in the final manifest.
 - `raw/00000001.jsonl.gz`, etc.: rotated gzip JSONL, one independent gzip member
@@ -101,26 +163,34 @@ catalog has `sessions(session_id,path,state,created_ns,bytes)` and
   The binary payload is the complete exact tuple of envelopes, including rejected,
   staged and local evidence; `payload_kind` lists the contained payload classes.
 - `checkpoints/00000001.jsonl.gz`, etc.: bounded gzip JSONL blocks containing exact
-  wire tuples of delivery position and complete `BookCheckpoint`. Every checkpoint
-  remains a separate indexed row; grouping does not remove source boundaries.
+  wire tuples of delivery position and complete `BookCheckpoint`, or schema-3
+  one-hop references to earlier full rows. Every logical checkpoint remains a
+  separate indexed row; grouping and sharing do not remove source boundaries.
 - `checkpoints/aux-<sha256>.json.gz`: content-addressed exact projection auxiliary
-  bytes stored once and shared by a checkpoint group, rather than copied into every
-  stream checkpoint. `checkpoint_aux` file descriptors and all references are
-  verified. No pickle or executable configuration is loaded.
+  bytes, wire-encoded and gzip-compressed once per distinct state within a session.
+  The filename digest identifies the decoded auxiliary bytes; the manifest
+  descriptor separately hashes the compressed file. Each logical checkpoint
+  retains its own auxiliary-file reference, even when its book body is shared.
+  No pickle or executable configuration is loaded.
 - `index.sqlite3`: immutable per-session metadata/index. `raw` indexes
   `(stream,ordinal)` to path/member offset/member length/payload hash; `batches`
   indexes delivery position to stream/ordinal/event-index range/file/row group/row
   offset, count and receive clocks; `checkpoints` indexes delivery/stream to file,
-  row offset and auxiliary-state file. `files` stores descriptor bytes; `metadata`
-  stores session and clock IDs. Inserts are
-  batched on the writer, not performed synchronously per producer callback.
-- `manifest.json`: completion authority with storage/wire schema, full stream
+  row offset and auxiliary-state file. Schema 3 stores that five-column checkpoint
+  table `WITHOUT ROWID`, with primary key `(delivery, stream DESC)`; schema 2's
+  historical rowid table remains supported unchanged. `files` stores descriptor
+  bytes; `metadata` stores session/clock IDs and, for current v3 writes,
+  delivery-level explicit-checkpoint provenance. Inserts are batched on the writer,
+  not performed synchronously per producer callback.
+- `manifest.json`: sealed capture description, admitted only after publication,
+  with storage/wire schema, full stream
   metadata, config, adapter/code revisions, provenance/license, creation/finalization
   wall clocks, explicit selected-stream capture scope, merge-order declaration,
   immutable gap evidence, sticky incomplete reasons, total counts, limits, and
   every sealed file's SHA256, byte length, row count, ordinal/delivery ranges and
   stream partition. The catalog's own hash is in the manifest, not recursively
-  inside itself. `manifest.complete` is not inferred from file existence.
+  inside itself. `manifest.complete` describes capture completeness, not whether
+  publication committed; neither is inferred from file existence.
 
 Raw ordinals represent session-global receive order. `delivery_index` starts at
 one and increases for each normalized callback offer. It preserves actual
@@ -147,10 +217,12 @@ All persisted envelopes, checkpoints and metadata use `canonical=False`.
 `Decimal("99.00")` stays `"99.00"`; integer timestamps/ordinals and Decimal values
 remain strings on JSON surfaces. Parquet ordinal/time text avoids int64 narrowing.
 The wire allowlist, stable record type hints and immutable field descriptors are
-cached. Each wire conversion also keeps a bounded 8,192-entry Decimal-text memo:
-it validates each retained lexical spelling once without equating `"1.00"` with
-`"1.000"`, and releases the memo after the call. Mutable encoded records are not
-cached. These optimizations change neither allowed schemas nor lexical payloads.
+cached. Each wire conversion also keeps a bounded 65,536-entry Decimal-text memo,
+retaining an entry only when its lexical spelling and encoded text together total
+at most 512 characters. It validates each retained lexical spelling once without
+equating `"1.00"` with `"1.000"`, and releases the memo after the call. Mutable
+encoded records are not cached. These optimizations
+change neither allowed schemas nor lexical payloads.
 
 An advancing source change checkpoints the complete preceding projection at
 `delivery_index - 1` before resetting it. The source-change transaction itself is
@@ -159,7 +231,57 @@ identity and therefore no invented position-bearing checkpoint; seeking applies
 the recorded reset after the preceding checkpoint and exposes no old-epoch book.
 Post-boundary checkpoints are also retained when native states remain indexable,
 including other streams. Gap/reset/disconnect checkpoints retain their existing
-post-transaction position. This preserves schema 2 and existing reducer hashes.
+post-transaction position. These logical checkpoint and reducer-hash semantics
+are unchanged across supported storage versions.
+
+### Exact one-hop checkpoint references
+
+A full row is `wire.dumps((delivery_index, checkpoint), canonical=False)` followed
+by LF. A reference row is the same wire encoding of
+`(delivery_index, origin_delivery, origin_sha256)`, typed as
+`tuple[int, int, bytes]`, followed by LF. The digest is exactly 32 bytes:
+SHA256 of the original full wire row **excluding its trailing LF**, not a
+canonicalized checkpoint or compressed-file digest.
+
+The origin is indexed at an earlier delivery in the same stream and session.
+Both row positions must match their index entries; the origin must exist, be a
+full row, and match the reference digest and checkpoint metadata. Same-position,
+forward, missing, cross-stream, chained and cyclic references are rejected.
+Schema-3 indexed deliveries must be integers within the capture's delivery range.
+A reference cannot cross any normalized batch for its own stream in
+`(origin_delivery, delivery_index]`, even if the book appears unchanged; other
+streams' deliveries may intervene. Full verification rejects duplicate logical
+`(delivery, stream)` or physical `(path, row_offset)` checkpoint identities,
+independently of declared SQLite uniqueness constraints. Sharing a book body never
+permits reusing one physical row for multiple logical entries.
+Schema 2 never accepts reference rows.
+
+Only recorder-owned projection checkpoints are eligible for sharing, and only
+while the exact immutable checkpoint object remains unchanged. Explicit
+`append_checkpoint` offers write full rows. An existing `(delivery, stream)` row
+wins a collision, preserving its first checkpoint and auxiliary state. Equal
+numeric prices alone are not sufficient: Decimal spellings, quality, epoch,
+native state and provenance remain part of the exact checkpoint evidence.
+Current v3 writers record explicit-offer provenance in existing index metadata;
+historical v2/v3 archives lack that authorship evidence. See
+[replay](REPLAY.md) for strict explicit-checkpoint seek policy; a full physical
+row alone does not establish who supplied it.
+
+Both physical rows and their reconstructed logical full rows must fit
+`max_row_bytes`, including LF. For a reference, logical size is the origin row's
+byte length excluding LF, plus one LF byte and the change in delivery-number
+digit count. A short reference cannot bypass that bound. Multi-row schema-3
+blocks also obey the lesser of `checkpoint_group_bytes` and `max_row_bytes`,
+and the checkpoint row-count bound; a single full row may exceed the grouping
+target but not the row bound.
+
+Readers return the current logical delivery, the exact origin checkpoint body
+and the **current row's** auxiliary bytes, not the origin's auxiliary snapshot.
+Auxiliary filename identity is checked against SHA256 of the decoded bytes.
+Logical counts, ordering, checkpoint cadence, source boundaries, raw/normalized
+evidence and consumer replay/restore semantics do not change. Storage checks
+positions, metadata and reference integrity; reducer restore still owns native
+state/hash, strategy and adapter/config compatibility checks.
 
 ## Writer bounds and checkpoint ownership
 
@@ -389,7 +511,8 @@ nor its manifest is relabeled complete.
 | Raw rotation target | 16 MiB compressed |
 | Parquet rows per stream group / global pending rows / serialized bytes | 128 / 4,096 / 16 MiB |
 | Checkpoint rows per block / block target | 64 / 16 MiB |
-| Each reader LRU cache: entries / accounted resident bytes | 8,192 / 32 MiB |
+| Each of five reader evidence LRUs: entries / accounted resident bytes | 8,192 / 32 MiB |
+| Separate reader path-construction cache: entries / accounted resident bytes | 128 / 256 KiB (or lower declared reader limits) |
 | Maximum serialized/decompressed row | 256 MiB |
 | Maximum files / registered streams | 100,000 / 1,024 |
 | Free disk floor | 64 MiB |
@@ -401,12 +524,33 @@ nor its manifest is relabeled complete.
 | Manifest / retained gap evidence | 16 MiB / 1,024 gaps |
 
 Reader caches separately bound raw frames, Parquet row groups, decoded source
-batches, checkpoint row blocks and auxiliary state (five caches, at most 160 MiB
-accounted total with defaults). Oversized individual rows remain readable within
-the decompression bound but are not cached. Key/map overhead is included in cache
-accounting. Every access still checks path components for symlinks, including cache
-hits; explicit `verify()` clears cached evidence before rescanning hashes and
-semantics. `close()` releases caches and the retention lock idempotently.
+batches, checkpoint evidence and auxiliary state (five caches, at most 160 MiB
+accounted total with defaults). Checkpoint row blocks and decoded reference
+origins compete within the same checkpoint budget, not separate allowances;
+a retained decoded origin is keyed per stream and matched to its file/row offset.
+Oversized individual values remain readable within the decompression bound but
+are not cached. Key/map overhead is included in cache accounting.
+
+A separate path-construction cache is capped at the lesser of the declared reader
+limits and 128 entries / 256 KiB. It retains only relative paths of at most 256
+characters and three components, accounting for parsed/rendered path storage.
+Other safe paths remain readable without caching. This cache retains construction,
+never permission to skip safety checks: every access rechecks path components for
+symlinks, including decoded-cache hits and referenced origin files. Explicit
+`verify()` clears all six caches before rescanning hashes and semantics. `close()`
+releases them and the retention lock idempotently.
+
+Gzip reads begin with at most 64 KiB and continue in chunks of at most 256 KiB,
+probing one byte beyond the decompressed bound rather than requesting the whole
+maximum up front. Successful reads reach EOF, including concatenated members and
+their trailers; corrupt CRCs, truncation, invalid trailing members and malformed
+deflate streams (`zlib.error`) become `RecordingError`, including for checkpoint
+and auxiliary reads. Corruption is never treated as missing optional state.
+Indexed raw reads also require exactly the declared compressed length, bounded
+by `max_row_bytes + 1 MiB`. Checkpoint block and raw-row LF bytes count toward
+the decompressed limit. Manifest ingestion uses the same bounded chunking with
+its separate 16 MiB cap. These bounds do not promise constant-space decoding:
+admitted payloads and decoded objects still require memory.
 
 A single atomic source row may exceed the rotation or Parquet batching target; it
 is not split, and is still bounded by the maximum row and input queue limits.
@@ -443,9 +587,14 @@ honors any surviving reader/writer lock, and prunes finalized catalog rows whose
 directories are missing. It neither resurrects a deletion intent as a completed
 capture nor counts a vanished directory toward the session cap. Committing before
 rescanning also prevents transient SQLite rollback journals from causing an
-unnecessary second eviction. Retention never removes an active writer, open reader,
-quarantine directory or arbitrary unregistered path. During an active capture,
-exhausting budget fails capture rather than deleting its data.
+unnecessary second eviction. Normal retention admits only unlocked published
+sessions: exact `C` for `.active-v3`, or the historical `.active` convention.
+A pending marker is not a finalized candidate, even if the catalog says complete.
+Durable `deleting` intents are different: reconciliation completes them while
+honoring any surviving ownership lock, even after the marker was removed.
+Retention never removes an active writer, open reader, quarantine directory or
+arbitrary unregistered path. During an active capture, exhausting budget fails
+capture rather than deleting its data.
 
 ### Terminal-managed capture scope
 
@@ -469,20 +618,42 @@ usable evidence. See [managed recording workflow](TERMINAL.md#managed-recording)
 
 Sealed data files and the manifest are written through `.partial`, flushed,
 fsynced and renamed. The worker finishes the per-session catalog before hashing it,
-then seals the manifest and updates root catalog status. `finalize()` closes offers
-and asynchronously waits for this worker within the configured deadline. It is
-idempotent, and concurrent callers share one immutable result. It does not put an
-unbounded `thread.join` into the default asyncio executor.
+then seals the manifest and commits root catalog status. These steps alone do not
+publish a fresh capture. Its `.active-v3` was preallocated, written as `P` and
+fsynced at initialization; the exclusive lock remains on that same inode.
 
-A timeout returns an incomplete manifest with `finalize_timeout`, leaves the
-writer lock held until that worker actually exits, and does not expose a completed
-readable session. Once the blocked operation returns, the abandoned worker removes
-any completion manifest and releases its lock. The daemon cannot be force-killed
-safely while inside a filesystem/compression call. Restart recovery quarantines
-this interrupted directory. Worker exceptions become `writer_failed:<category>`,
-fail subsequent offers, and prevent a complete manifest. Finalization/storage
-failures are likewise explicit; some incomplete sessions contain unreadable
-partials and are deliberately not presented as replayable histories.
+After manifest/catalog work, publication and deadline abandonment choose one
+outcome under the same arbitration lock. Publication writes `C` through the
+preallocated shared mapping, without filesystem work inside that decision.
+The marker is not renamed or replaced. Readers require its contents to be
+**exactly the single byte `C`** after acquiring and rechecking the stable lock;
+`P`, empty, malformed or extra bytes are not committed. `C` permits admission,
+not a completeness claim: a published manifest can truthfully be incomplete.
+
+`finalize()` closes offers and asynchronously waits within its configured
+deadline. It is idempotent, and concurrent callers share one immutable result.
+It does not put an unbounded `thread.join` into the default asyncio executor.
+If publication wins, later cleanup cannot relabel it a timeout. If abandonment
+wins, `finalize()` returns an incomplete manifest with `finalize_timeout`, the
+marker stays pending, and the writer lock remains held until the worker exits.
+After a blocked operation returns, the abandoned worker removes any completion
+manifest before releasing ownership. The daemon cannot be force-killed safely
+inside a filesystem/compression call.
+
+Owner loss before `C`, whether timeout followed by exit or a crash, leaves an
+unpublished capture. Current readers reject it and current startup recovery
+quarantines it even if `manifest.complete` is true and the root catalog already
+says complete. `allow_incomplete=True` and `verify=False` do not bypass this
+publication fence. Worker exceptions become `writer_failed:<category>`, fail
+subsequent offers, and prevent a complete manifest. Finalization/storage failures
+are explicit; unreadable partials are not replayable histories.
+
+The `C` status is deliberately **not explicitly synced** after the shared-map
+write. Power loss can conservatively leave `P` or invalid status even after a
+successful in-process publication; recovery then quarantines rather than promotes
+the capture. This is not an unconditional power-loss durability guarantee.
+Never repair publication by editing its marker; follow the
+[preservation runbook](#archive-compatibility-and-operator-rollback).
 
 The headless `record` command checks `RecorderHealth.terminal_failure` approximately
 every 250 ms and stops/finalizes a failed required sink instead of spending the
@@ -502,11 +673,23 @@ raw coverage without hidden trailing members or offset gaps/overlap; batch deliv
 continuity, event-index transactions and metadata; raw-reference payload hashes;
 mandatory raw-origin references and indexed raw/normalized connection/receive-clock
 provenance, with only explicitly marked local controls/gaps exempt from raw capture;
-checkpoint payload hashes/provenance/positions; per-file ordinal/delivery ranges;
-manifest totals and gap evidence. Both gzip CRC/truncation and exact payload hashes
-are checked. Local file hashes prove consistency, not third-party authenticity.
-`verify=False` is an explicit trusted-local fast path, not a claim of validated
-capture; individual reads still enforce row, schema, path and identity bounds.
+checkpoint provenance/positions, unique logical/physical checkpoint identities,
+one-hop origin digests, no crossed same-stream batch, and current-row auxiliary
+content identity; per-file ordinal/delivery ranges; manifest totals and gap evidence.
+Duplicate metadata keys, file paths and session-global raw ordinals are also
+rejected even if a rewritten index dropped its uniqueness constraints.
+Both gzip/deflate integrity and exact payload hashes are checked. Local file hashes
+prove consistency, not third-party authenticity. Full storage verification is
+not a replay of every checkpoint through its reducer: native restore validation
+remains the consumer's responsibility.
+
+`verify=False` is an explicit trusted-local fast path, not full validation.
+Construction still decodes and bounds manifest metadata, checks supported
+storage/wire versions, duplicate streams and incomplete policy, and acquires the
+reader lock. Individual reads enforce row, schema, path, metadata and reference
+identity bounds, but do not replace the full catalog/file-hash, coverage and
+cross-evidence scan. Metadata admission alone must not be reported as a verified
+capture.
 
 `allow_incomplete=True` permits inspection/replay only of structurally valid
 incomplete captures; it does not bypass corruption checks. Reader iterators and
@@ -515,15 +698,26 @@ structured filters (no caller SQL), use a single thread and 128 MiB memory limit
 prune partitions/ranges, select delivery positions, and load bounded exact rows.
 Ordinal comparisons use text length plus lexical order, not a lossy numeric cast.
 
-`recover_recordings(root)` reconciles interrupted unlocked directories by verifying
-finished manifests or atomically renaming untrustworthy sessions to
-`quarantine-<session>-<wall-ns>`. It never infers success from `.partial` files or
-silently truncates/repairs evidence. Active locks are skipped. The root catalog is
-updated to `quarantined`; original bytes remain for diagnosis. A capture directory
-with a valid final manifest remains available, and recovery upserts its verified
-complete/incomplete status, path, creation time and actual session byte count into
-the root catalog. This repairs a crash between manifest rename and catalog update.
-Recovery runs at recorder startup and is also public for explicit operator use.
+`recover_recordings(root)` first reconciles durable deletion intents, then
+examines unlocked managed directories. It verifies manifests only for committed
+`.active-v3` or historical `.active` sessions; pending owner loss is quarantined,
+not salvaged from a sealed manifest. Untrustworthy sessions are atomically renamed
+to `quarantine-<session>-<wall-ns>`, and their root catalog status becomes
+`quarantined`; original bytes remain for diagnosis. Active locks are skipped.
+Missing/ambiguous or unsafe markers are not publication proof; no success is
+inferred from `.partial` files and no evidence is silently repaired.
+
+For admitted, verified sessions, recovery upserts complete/incomplete status,
+path, creation time and actual session byte count into the root catalog. Historical
+`.active` sessions can therefore recover a crash between manifest rename and
+catalog update; fresh `.active-v3` sessions require `C` regardless of catalog state.
+Recovery runs at recorder startup **before retention and new-session creation**,
+and is also public for explicit operator use.
+The current reader verifies intact schema-2 sessions, including the historical
+checkpoint table, without rewriting their session files; recovery may repair the
+root catalog but does not migrate the archive. Malformed references or unsupported
+formats remain untrustworthy, not candidates for silent conversion. The rollback
+isolation requirement above also applies to recovery and recorder startup.
 
 ## Measured storage amplification
 
@@ -567,7 +761,12 @@ exceptions, low disk/budget, active/open-reader retention, interrupted recovery,
 grouped-row atomicity, shared checkpoint auxiliary state, warm-cache symlink faults,
 cache limits, schema cutover, rollback-journal retention, idempotent finalization,
 exact shared-field queue-byte boundaries, and fatal diagnostics after the bounded
-reason list fills. CLI regressions distinguish terminal writer failure from a
-nonfatal source capture gap.
+reason list fills. `tests/test_recording_sharing.py` covers exact schema-3 sharing,
+lexical/quality/epoch and current auxiliary-state preservation, explicit full rows,
+collision ownership, resealed malformed references, logical-size bounds, warm
+origin-cache symlink rejection, chunked/concatenated gzip integrity, and unchanged
+historical schema-2 archive reads/recovery. These are synthetic-only contracts,
+not assertions that checks ran. CLI regressions distinguish terminal writer
+failure from a nonfatal source capture gap.
 The integration owner should run these with replay and CLI tests, then real
 fixture/live-capture/corruption smoke. No test-gate result is asserted here.

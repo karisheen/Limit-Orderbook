@@ -732,14 +732,24 @@ frontier even while charts continue. Frozen queries do not advance accounting;
 time/order observation is rejected rather than skipping payments. Explicit
 configuration creates a fresh child run using **current** streams, pinned
 metadata, source time/delivery and books, not stale frozen books or an abandoned
-cohort. It does not repair or mutate the old run.
+cohort. It starts independent accounting from the supplied funds, not archived
+balances, exposure or projections, and does not repair or mutate the old run.
+Runtime Paper commands still require a delivered source clock; configuration
+does not supply one.
 
 Archives are separately queried durable historical accounting transitions,
 including live audit history; 404 means no archived transition. Archive queries
 are bounded presentations, not current replay state or a source of future fills.
 Opening a client does not auto-adopt an old run. Resume is replay/demo-only,
-requires the same native source identity, and rebuilds an independent candidate
-from commands at the current cursor. A valid historical prefix **may resume**
+requires the same native source identity and exact accepted creation data
+(active streams and accepted books, including an empty book set), and rebuilds
+an independent candidate from that baseline and commands at the current cursor.
+Older runs without this data remain queryable where archived transitions exist,
+but cannot resume; archived projections cannot substitute for the baseline.
+Missing or invalid creation data returns HTTP 422 with
+`paper_run_baseline_unavailable` or `paper_run_baseline_invalid`, respectively,
+without disturbing current ownership or accounting.
+A valid historical prefix **may resume**
 even when future commands exist: `future_commands_fork_required` keeps further
 order/cancel mutations fenced until the timeline catches up or configuration
 creates a child run. Genuine frozen/inactive/incomplete candidates are rejected
@@ -747,6 +757,11 @@ atomically with `paper_resume_incomplete_accounting_prefix`; current projection
 and durable historical accounting are not replaced by failed staging. Successful
 publication pauses playback, replaces paper ownership, increments generation and
 clears old presentation/ACK state. Live histories cannot resume across ownership.
+
+Before a writer migrates `paper.sqlite3` to version 3, preserve the complete
+`--state-dir`. Older software must use a distinct state directory, not the
+migrated one. This Paper accounting migration does not change market recording
+formats; a recording alone does not supply missing Paper creation data.
 
 Journal rationale is 1–8192 characters, context up to 16384; optional `entry`
 and `stop` are positive exact strings (up to 128 characters).

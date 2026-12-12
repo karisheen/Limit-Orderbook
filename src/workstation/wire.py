@@ -2,12 +2,13 @@
 
 import base64
 import binascii
+from collections.abc import Hashable
 from dataclasses import fields, is_dataclass
 from decimal import Decimal
 from functools import lru_cache
 import json
 import types
-from typing import Union, get_args, get_origin, get_type_hints
+from typing import Literal, Union, cast, get_args, get_origin, get_type_hints
 
 from .precision import (
     DEFAULT_DECIMAL_POLICY,
@@ -23,6 +24,25 @@ WIRE_SCHEMA_VERSION = 1
 # cap retained text as well, including when a caller supplies a wider policy.
 _DECIMAL_MEMO_LIMIT = 65536
 _DECIMAL_MEMO_ENTRY_CHARS = 512
+
+# Only these complete historical shapes may omit fields.
+_LEGACY_ADDITIONS = {
+    "Instrument": frozenset({"metadata_status"}),
+    "PaperConfig": frozenset({"risk_models", "funding_models"}),
+    "PaperOrderRequest": frozenset({"reduce_only"}),
+    "PaperSnapshot": frozenset(
+        {"perpetual_positions", "funding_payments", "liquidations"}
+    ),
+    "PaperCheckpoint": frozenset(
+        {
+            "perpetual_positions",
+            "funding_payments",
+            "funding_cursors",
+            "liquidations",
+            "frozen_reason",
+        }
+    ),
+}
 
 
 @lru_cache(maxsize=1)
@@ -79,10 +99,22 @@ def _record_hints(record_type):
     return get_type_hints(record_type)
 
 
-@lru_cache(maxsize=128)
-def _record_fields(record_type: type) -> tuple[tuple[str, ...], frozenset[str]]:
+def _record_shape(
+    record_type: type,
+) -> tuple[tuple[str, ...], frozenset[str], frozenset[str] | None]:
     names = tuple(field.name for field in fields(record_type))
-    return names, frozenset((*names, "$type"))
+    allowed = frozenset((*names, "$type"))
+    additions = _LEGACY_ADDITIONS.get(record_type.__name__)
+    legacy = None if additions is None else allowed - additions
+    return names, allowed, legacy
+
+
+@lru_cache(maxsize=128)
+def _record_fields(
+    record_type: type,
+) -> tuple[tuple[str, ...], frozenset[str], frozenset[str] | None]:
+    # Call only for exact registered classes, never caller annotation graphs.
+    return _record_shape(record_type)
 
 
 def to_wire(
@@ -119,35 +151,99 @@ def _to_wire(value, canonical, decimal_memo, decimal_policy):
         return str(value)
     if isinstance(value, bytes):
         return {"$bytes": base64.b64encode(value).decode("ascii")}
-    if (
-        is_dataclass(value)
-        and type(value).__name__ in _registry()
-        and _registry()[type(value).__name__] is type(value)
-    ):
-        return {
-            "$type": type(value).__name__,
-            **{
-                name: _to_wire(
-                    getattr(value, name), canonical, decimal_memo, decimal_policy
-                )
-                for name in _record_fields(_registry()[type(value).__name__])[0]
-                # Keep existing verified capture identities byte-compatible.
-                if not (
-                    type(value).__name__ == "Instrument"
-                    and name == "metadata_status"
-                    and getattr(value, name) == "verified"
-                )
-            },
-        }
     if isinstance(value, (tuple, frozenset)):
         items = sorted(value) if isinstance(value, frozenset) else value
         return [
             _to_wire(item, canonical, decimal_memo, decimal_policy) for item in items
         ]
+    record_type = type(value)
+    record_name = record_type.__name__
+    if (
+        is_dataclass(value)
+        and (registered_type := _registry().get(record_name)) is not None
+        and registered_type is record_type
+    ):
+        result = {"$type": record_name}
+        for name in _record_fields(cast(Hashable, registered_type))[0]:
+            item = getattr(value, name)
+            # Keep existing verified capture identities byte-compatible.
+            if (
+                record_name == "Instrument"
+                and name == "metadata_status"
+                and item == "verified"
+            ):
+                continue
+            result[name] = _to_wire(item, canonical, decimal_memo, decimal_policy)
+        return result
     raise ValueError(f"unsupported wire type: {type(value).__name__}")
 
 
 def _decode(value, expected, decimal_policy):
+    # Scalar annotations dominate book rows; they need no typing reflection.
+    if expected is type(None):
+        if value is not None:
+            raise ValueError("expected null")
+        return None
+    if expected is Decimal:
+        if not isinstance(value, str):
+            raise ValueError("decimal wire value must be text")
+        return decimal(value, policy=decimal_policy)
+    if expected is bytes:
+        if (
+            not isinstance(value, dict)
+            or dict.__len__(value) != 1
+            or not dict.__contains__(value, "$bytes")
+        ):
+            raise ValueError("expected encoded bytes")
+        try:
+            return base64.b64decode(dict.__getitem__(value, "$bytes"), validate=True)
+        except (ValueError, TypeError, binascii.Error) as exc:
+            raise ValueError("invalid bytes") from exc
+    if isinstance(expected, type):
+        if issubclass(expected, bool):
+            if type(value) is not bool:
+                raise ValueError("expected boolean")
+            return value
+        if issubclass(expected, int):
+            if (
+                not isinstance(value, str)
+                or len(value) > 128
+                or not value
+                or (value[0] == "-" and not value[1:].isascii())
+                or not value.lstrip("-").isdigit()
+            ):
+                raise ValueError("integer wire value must be decimal text")
+            return expected(int(value))
+        if issubclass(expected, str):
+            if not isinstance(value, str):
+                raise ValueError("expected text")
+            return expected(value)
+        if is_dataclass(expected):
+            if (
+                not isinstance(value, dict)
+                or dict.get(value, "$type") != expected.__name__
+            ):
+                raise ValueError("incorrect wire record type")
+            registered = _registry().get(expected.__name__) is expected
+            names, allowed, legacy = (
+                _record_fields(expected) if registered else _record_shape(expected)
+            )
+            # Inspect stored fields, not overridable dict-subclass views/accessors.
+            keys = dict.keys(value)
+            if keys != allowed and (legacy is None or keys != legacy):
+                raise ValueError("missing/unknown wire fields")
+            hints = _record_hints(expected) if registered else get_type_hints(expected)
+            return expected(
+                **{
+                    name: _decode(
+                        dict.__getitem__(value, name), hints[name], decimal_policy
+                    )
+                    for name in names
+                    if name in keys
+                }
+            )
+    # Do not cache by annotation equality: int | str == str | int, but the
+    # first successful decoder (and therefore the result type) is different.
     origin, args = get_origin(expected), get_args(expected)
     if origin in (Union, types.UnionType):
         for option in args:
@@ -156,11 +252,7 @@ def _decode(value, expected, decimal_policy):
             except (ValueError, TypeError):
                 continue
         raise ValueError("wire value does not match union")
-    if expected is type(None):
-        if value is not None:
-            raise ValueError("expected null")
-        return None
-    if origin is not None and str(origin) == "typing.Literal":
+    if origin is Literal:
         if value not in args:
             raise ValueError("invalid literal")
         return value
@@ -180,73 +272,6 @@ def _decode(value, expected, decimal_policy):
             _decode(item, kind, decimal_policy)
             for item, kind in zip(value, args, strict=True)
         )
-    if expected is Decimal:
-        if not isinstance(value, str):
-            raise ValueError("decimal wire value must be text")
-        return decimal(value, policy=decimal_policy)
-    if expected is bytes:
-        if not isinstance(value, dict) or set(value) != {"$bytes"}:
-            raise ValueError("expected encoded bytes")
-        try:
-            return base64.b64decode(value["$bytes"], validate=True)
-        except (ValueError, TypeError, binascii.Error) as exc:
-            raise ValueError("invalid bytes") from exc
-    if isinstance(expected, type) and issubclass(expected, bool):
-        if type(value) is not bool:
-            raise ValueError("expected boolean")
-        return value
-    if isinstance(expected, type) and issubclass(expected, int):
-        if (
-            not isinstance(value, str)
-            or len(value) > 128
-            or not value
-            or (value[0] == "-" and not value[1:].isascii())
-            or not value.lstrip("-").isdigit()
-        ):
-            raise ValueError("integer wire value must be decimal text")
-        return expected(int(value))
-    if isinstance(expected, type) and issubclass(expected, str):
-        if not isinstance(value, str):
-            raise ValueError("expected text")
-        return expected(value)
-    if isinstance(expected, type) and is_dataclass(expected):
-        if not isinstance(value, dict) or value.get("$type") != expected.__name__:
-            raise ValueError("incorrect wire record type")
-        names, allowed = _record_fields(expected)
-        legacy_instrument = (
-            expected.__name__ == "Instrument"
-            and value.keys() == allowed - {"metadata_status"}
-        )
-        # Exact pre-perpetual paper shapes only. Do not relax any other record,
-        # nested Instrument descriptor, or partially supplied new shape.
-        paper_additions = {
-            "PaperConfig": {"risk_models", "funding_models"},
-            "PaperOrderRequest": {"reduce_only"},
-            "PaperSnapshot": {
-                "perpetual_positions",
-                "funding_payments",
-                "liquidations",
-            },
-            "PaperCheckpoint": {
-                "perpetual_positions",
-                "funding_payments",
-                "funding_cursors",
-                "liquidations",
-                "frozen_reason",
-            },
-        }
-        additions = paper_additions.get(expected.__name__)
-        legacy_paper = additions is not None and value.keys() == allowed - additions
-        if value.keys() != allowed and not legacy_instrument and not legacy_paper:
-            raise ValueError("missing/unknown wire fields")
-        hints = _record_hints(expected)
-        return expected(
-            **{
-                name: _decode(value[name], hints[name], decimal_policy)
-                for name in names
-                if name in value
-            }
-        )
     raise ValueError(f"unsupported wire annotation: {expected}")
 
 
@@ -257,10 +282,25 @@ def from_wire(
     decimal_policy: DecimalPolicy = DEFAULT_DECIMAL_POLICY,
 ):
     if expected_type is None:
-        if not isinstance(value, dict) or value.get("$type") not in _registry():
+        if not isinstance(value, dict):
             raise ValueError("unknown wire record")
-        expected_type = _registry()[value["$type"]]
+        registry = _registry()
+        record_name = dict.get(value, "$type")
+        expected_type = None if record_name is None else registry.get(record_name)
+        if expected_type is None:
+            raise ValueError("unknown wire record")
     return _decode(value, expected_type, decimal_policy)
+
+
+def _json_bytes(value) -> bytes:
+    """Serialize an already wire-transformed value without adding an envelope."""
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
 
 
 def dumps(
@@ -269,16 +309,12 @@ def dumps(
     canonical: bool = True,
     decimal_policy: DecimalPolicy = DEFAULT_DECIMAL_POLICY,
 ) -> bytes:
-    return json.dumps(
+    return _json_bytes(
         {
             "schema_version": WIRE_SCHEMA_VERSION,
             "value": to_wire(value, canonical=canonical, decimal_policy=decimal_policy),
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-        allow_nan=False,
-    ).encode("utf-8")
+        }
+    )
 
 
 def loads(

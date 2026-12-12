@@ -794,6 +794,90 @@ def test_state_hash_matches_persisted_checkpoint_at_every_cut(hash_capture, mode
         assert "restored" in statuses
 
 
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+@pytest.mark.parametrize("policy", ["fallback", "reject"])
+def test_explicit_raw_duplicate_trade_checkpoint_restores(
+    tmp_path, streams, mode, policy
+):
+    trades = streams[1]
+    capture = record(
+        tmp_path,
+        (trades,),
+        tuple(raw(trades, ordinal, trade_message()) for ordinal in range(1, 4)),
+        checkpoint_interval=1000,
+        checkpoint_transform=lambda checkpoint, auxiliary: (checkpoint, auxiliary),
+    )
+    with replay(capture, mode="raw") as expected:
+        expected.step(3)
+        at_target = fingerprint(expected)
+        raw_state = expected.projection.checkpoint_state()
+    with replay(capture, mode="normalized") as expected:
+        expected.step(3)
+        assert expected.projection.checkpoint_state() != raw_state
+        assert fingerprint(expected) == at_target
+    with replay(capture, mode=mode, checkpoint_policy=policy) as session:
+        session.seek_delivery(3)
+        assert session.checkpoint_status == "restored"
+        assert session.projection.checkpoint_state() == raw_state
+        assert fingerprint(session) == at_target
+
+
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+@pytest.mark.parametrize("policy", ["fallback", "reject"])
+def test_explicit_raw_checkpoint_requires_byte_validated_entire_prefix(
+    tmp_path, streams, mode, policy
+):
+    trades = streams[1]
+    inputs = tuple(raw(trades, ordinal, trade_message()) for ordinal in range(1, 4))
+    source = RecordingProjection((trades,))
+    deliveries = [
+        source.process_raw(
+            frame, segment_id=SegmentId("ws-1"), source_mode="ws_snapshot"
+        )
+        for frame in inputs
+    ]
+    (checkpoint,) = source.checkpoints()
+    auxiliary = source.checkpoint_state()
+    # Preserve the raw reference, connection, receipt, and trade dedup identity.
+    # The final projection still matches the independently raw-authored checkpoint;
+    # only byte-validation of the earlier transaction exposes this lexical change.
+    original = deliveries[0][0]
+    assert isinstance(original.payload, Trade)
+    quantity = D(str(original.payload.quantity) + "0")
+    assert quantity == original.payload.quantity
+    assert quantity.as_tuple() != original.payload.quantity.as_tuple()
+    deliveries[0] = (
+        replace(original, payload=replace(original.payload, quantity=quantity)),
+        *deliveries[0][1:],
+    )
+    capture = record(
+        tmp_path,
+        (trades,),
+        inputs,
+        delivered_events=tuple(deliveries),
+        checkpoint_interval=1000,
+        checkpoint_transform=lambda cp, aux: (checkpoint, auxiliary),
+    )
+    with replay(capture, mode=mode, checkpoint_policy=policy) as session:
+        if policy == "fallback" and mode == "normalized":
+            session.seek_delivery(3)
+            assert session.checkpoint_status.startswith(
+                "incompatible:raw decode differs from recorded normalized delivery"
+            )
+            with replay(capture, mode="normalized") as expected:
+                expected.step(3)
+                assert fingerprint(session) == fingerprint(expected)
+        else:
+            initial_clock = session.clock.state_hash
+            with pytest.raises(
+                ValueError, match="raw decode differs from recorded normalized delivery"
+            ):
+                session.seek_delivery(3)
+            assert session.failed
+            assert session.cursor == ReplayCursor()
+            assert session.clock.state_hash == initial_clock
+
+
 @pytest.mark.parametrize("incompatible", ["configuration", "auxiliary"])
 @pytest.mark.parametrize("mode", ["raw", "normalized"])
 def test_incompatible_checkpoint_falls_back_or_rejects_explicitly(
@@ -2175,6 +2259,118 @@ def test_selection_style_rebuild_failure_cannot_publish_previous_or_partial_stat
         assert fingerprint(session) == expected
         assert early.batch_count == selected_delivery
         assert not session.failed
+
+
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+@pytest.mark.parametrize("sequence", [0, 2])
+@pytest.mark.parametrize("latency", [0, 10])
+def test_bookless_coinbase_heartbeat_preserves_or_revokes_d0_paper_baseline(
+    tmp_path, mode, sequence, latency
+):
+    from src.workstation.demo import demo_source
+    from src.workstation.paper import PaperEngine, PaperStore
+    from test_workstation_paper import config, observation, request
+
+    spec = next(
+        item
+        for item in demo_source(duration_seconds=1).streams
+        if item.instrument.venue == "coinbase" and item.key.channel == "book"
+    )
+    _, baseline, _ = observation(spec.instrument)
+    baseline = replace(
+        baseline,
+        key=spec.key,
+        connection_epoch=1,
+        segment_id="ws-1",
+        quality=replace(baseline.quality, clock_id=CLOCK),
+        asof=replace(baseline.asof, clock_id=CLOCK, session_id=SESSION),
+    )
+    heartbeat = replace(
+        raw(
+            spec,
+            2,
+            {"channel": "heartbeats", "sequence_num": sequence, "events": [{}]},
+            mono=110,
+        ),
+        endpoint_id="wss://advanced-trade-ws.coinbase.com",
+    )
+    captured = record(tmp_path / "capture", (spec,), (heartbeat,))
+    path = tmp_path / "paper.sqlite"
+    source = "synthetic:coinbase-bookless"
+    store = PaperStore(path)
+    paper = PaperEngine((spec,), store, source)
+    try:
+        with replay(captured, mode=mode, observers=(paper,)) as session:
+            now = ClockReading(CLOCK, 100, 100)
+            run_id = paper.configure(
+                config(spec.instrument, order_latency_ns=latency),
+                now=now,
+                delivery_index=0,
+                books=(baseline,),
+            )
+            starting_balances = paper.snapshot(now).balances
+            if latency:
+                order = paper.submit(request(spec), now=now, delivery_index=0)
+                assert order.status == "pending"
+            session.step()
+            assert session.cursor.delivery_index == 1
+            # Both native reducers have no projected book. Only sequence 2
+            # carries native invalid evidence against the accepted D0 book.
+            assert session.books() == ()
+            now = session.clock.source_reading
+            if not latency:
+                paper.submit(request(spec), now=now, delivery_index=1)
+            expected = paper.snapshot(now)
+            assert expected.delivery_index == 1
+            (order,) = expected.orders
+            if sequence == 0:
+                assert order.status == "filled"
+                assert order.filled_quantity == D("1")
+                (fill,) = expected.fills
+                assert fill.delivery_index == 1
+                assert fill.quantity == D("1")
+                assert fill.notional_quote == D("100")
+                assert fill.book_key == baseline.key
+                assert fill.book_asof == baseline.asof
+                assert [
+                    (level.price, level.base_quantity) for level in fill.consumed_levels
+                ] == [(D("100"), D("1"))]
+                assert {
+                    balance.asset_id: balance.available for balance in expected.balances
+                } == {
+                    spec.instrument.quote.asset_id: D("900"),
+                    spec.instrument.base.asset_id: D("1"),
+                }
+            else:
+                assert order.filled_quantity == 0
+                assert expected.fills == ()
+                assert expected.balances == starting_balances
+                assert expected.positions == ()
+            archived = store.archived_snapshot(run_id)
+            assert archived == replace(
+                expected,
+                reasons=(*expected.reasons, "archived_not_live_projection"),
+            )
+            session.seek(0)
+            assert paper.snapshot(None).fills == ()
+            session.seek_delivery(1)
+            assert session.books() == ()
+            assert paper.snapshot(session.clock.source_reading) == expected
+            assert store.archived_snapshot(run_id) == archived
+    finally:
+        store.close()
+
+    reopened = PaperStore(path)
+    try:
+        assert reopened.archived_snapshot(run_id) == archived
+        resumed = PaperEngine((spec,), reopened, source, run_id=run_id)
+        with replay(captured, mode=mode, observers=(resumed,)) as session:
+            session.seek_delivery(1)
+            assert session.books() == ()
+            assert resumed.snapshot(session.clock.source_reading) == expected
+            assert reopened.archived_snapshot(run_id) == archived
+    finally:
+        reopened.close()
 
 
 @pytest.mark.parametrize("mode", ["raw", "normalized"])

@@ -283,7 +283,7 @@ def test_demo_reader_retention_lifetime_and_failed_cache_cleanup(tmp_path, monke
                 assert session.state_hash == capture.state_hash
             finally:
                 session.close()
-            active_path = capture.reader.path / ".active"
+            active_path = capture.reader.path / ".active-v3"
             with active_path.open("rb") as active:
                 with pytest.raises(BlockingIOError):
                     fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)

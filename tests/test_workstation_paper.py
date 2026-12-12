@@ -8,6 +8,7 @@ from threading import Barrier
 
 import pytest
 
+from src.workstation import paper
 from src.workstation.book import BookReducer
 from src.workstation.costs import FeeSchedule, InventoryBalance, _validate_price
 from src.workstation.events import (
@@ -21,6 +22,7 @@ from src.workstation.events import (
 from src.workstation.instruments import OrderConstraints, synthetic_instrument
 from src.workstation.paper import (
     MAX_DELAYED_BOOK_BYTES,
+    PaperCheckpoint,
     PaperConfig,
     PaperEngine,
     PaperError,
@@ -440,9 +442,10 @@ def test_run_summaries_follow_revisions_and_revalidate_changed_payload(
         revised = store.list_run_summaries()[0]
         assert revised == replace(summary, revision=1)
         # Resume still reads and validates full intent and every command.
-        full, commands = store._load(run_id)
+        full, commands, baseline = store._load(run_id)
         assert full.config == engine.snapshot(now).run.config
         assert full.revision == len(commands) == 1
+        assert baseline == ((stream.key,), (book,))
 
         edited = paper._encode(replace(full, parent_run_id="changed-parent"))
         with writer._db:
@@ -788,6 +791,221 @@ def test_metadata_versions_are_causal_after_rewind_and_checkpoint_restore(tmp_pa
     store.close()
 
 
+@pytest.mark.parametrize("authority_source", ("reopening_trade", "later_replacement"))
+def test_precreation_restore_excludes_metadata_outside_saved_prefix(
+    tmp_path, authority_source
+):
+    stream, book, first = observation()
+    pinned = replace(stream.instrument, metadata_version="synthetic-v2")
+    current = replace(stream, instrument=pinned)
+    heartbeat = replace(
+        first.events[0],
+        ingest_ordinal=2,
+        receive_mono_ns=200,
+        receive_wall_ns=first.events[0].receive_wall_ns + 100,
+        payload=Control("heartbeat"),
+    )
+    second = RecordedBatch(2, (heartbeat,))
+    store = PaperStore(tmp_path / "paper.sqlite")
+    try:
+        engine = PaperEngine((stream,), store, "synthetic:fixture-v1")
+        deliver(engine, book, first)
+        at = deliver(engine, book, second)
+        run_id = engine.configure(
+            config(pinned), now=at, delivery_index=2, streams=(current,)
+        )
+        refused = engine.submit(request(current), now=at, delivery_index=2)
+        assert refused.status == "cancelled" and refused.filled_quantity == 0
+        assert refused.reasons == (
+            "instrument_metadata_unavailable",
+            "ioc_remainder_cancelled",
+        )
+        expected = engine.snapshot(at)
+        assert expected.run.instruments == (pinned,)
+        assert expected.orders == (refused,) and expected.fills == ()
+        assert balances(engine, at) == {"USD": D("1000"), "BTC": D("0")}
+        archived = store.archived_snapshot(run_id)
+    finally:
+        store.close()
+
+    reopened = PaperStore(tmp_path / "paper.sqlite")
+    try:
+        streams = (current,)
+        if authority_source == "reopening_trade":
+            trade = replace(
+                stream,
+                stream_id="trade-stream",
+                key=replace(stream.key, channel="trades"),
+            )
+            streams += (trade,)
+        resumed = PaperEngine(streams, reopened, "synthetic:fixture-v1", run_id=run_id)
+        before_creation = deliver(resumed, book, first)
+        prefix = resumed.snapshot(before_creation)
+        checkpoint = resumed.checkpoint()
+        saved = paper._decode(checkpoint, PaperCheckpoint)
+        assert not saved.activated and saved.applied == 0
+        assert saved.instruments[0].metadata_version == pinned.metadata_version
+        assert prefix.run.instruments == (pinned,)
+        assert prefix.orders == () and prefix.fills == () and prefix.balances == ()
+
+        deliver(resumed, book, second)
+        assert resumed.snapshot(at) == expected
+        assert balances(resumed, at) == {"USD": D("1000"), "BTC": D("0")}
+        if authority_source == "later_replacement":
+            resumed.replace_streams((stream,), books=(), now=at)
+            assert (
+                paper._decode(resumed.checkpoint(), PaperCheckpoint)
+                .instruments[0]
+                .metadata_version
+                == stream.instrument.metadata_version
+            )
+        resumed.restore(checkpoint)
+        assert resumed.snapshot(before_creation) == prefix
+        assert resumed.checkpoint() == checkpoint
+        deliver(resumed, book, second)
+        restored = resumed.snapshot(at)
+        assert restored == expected
+        assert restored.run.instruments == (pinned,)
+        assert restored.orders == (refused,) and restored.fills == ()
+        assert balances(resumed, at) == {"USD": D("1000"), "BTC": D("0")}
+        assert (
+            paper._decode(resumed.checkpoint(), PaperCheckpoint).instruments
+            == saved.instruments
+        )
+        assert reopened.archived_snapshot(run_id) == archived
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(
+    "conflict", ("version", "base", "quote", "economics", "verification", "lexical")
+)
+def test_creation_metadata_rejects_conflicting_reopen_authority(tmp_path, conflict):
+    stream, book, first = observation()
+    pinned = replace(stream.instrument, metadata_version="synthetic-v2")
+    current = replace(stream, instrument=pinned)
+    store = PaperStore(tmp_path / "paper.sqlite")
+    try:
+        engine = PaperEngine((stream,), store, "synthetic:fixture-v1")
+        at = deliver(engine, book, first)
+        run_id = engine.configure(
+            config(pinned), now=at, delivery_index=1, streams=(current,)
+        )
+        refused = engine.submit(request(current), now=at, delivery_index=1)
+        assert refused.status == "cancelled" and refused.filled_quantity == 0
+        assert "instrument_metadata_unavailable" in refused.reasons
+        expected = engine.snapshot(at)
+        assert not expected.fills
+        assert balances(engine, at) == {"USD": D("1000"), "BTC": D("0")}
+        archived = store.archived_snapshot(run_id)
+    finally:
+        store.close()
+
+    altered = {
+        "version": stream.instrument,
+        "base": replace(pinned, base=replace(pinned.base, asset_id="OTHER")),
+        "quote": replace(pinned, quote=replace(pinned.quote, asset_id="OTHER")),
+        "economics": replace(pinned, contract_multiplier=D("2")),
+        "verification": replace(
+            streaming_instrument(pinned), metadata_version=pinned.metadata_version
+        ),
+        "lexical": replace(pinned, tick_size=D("0.010")),
+    }[conflict]
+    reopened = PaperStore(tmp_path / "paper.sqlite")
+    try:
+        with pytest.raises(PaperError, match="^paper_run_baseline_invalid$"):
+            PaperEngine(
+                (replace(current, instrument=altered),),
+                reopened,
+                "synthetic:fixture-v1",
+                run_id=run_id,
+            )
+        assert reopened.archived_snapshot(run_id) == archived
+        peer, _, _ = observation(synthetic_instrument(base="ETH"))
+        resumed = PaperEngine(
+            (current, peer), reopened, "synthetic:fixture-v1", run_id=run_id
+        )
+        deliver(resumed, book, first)
+        assert resumed.snapshot(at) == expected
+        _, fresh, second = observation(pinned, mono=200, delivery=2)
+        later = deliver(resumed, fresh, second)
+        filled = resumed.submit(request(current), now=later, delivery_index=2)
+        assert filled.status == "filled" and filled.filled_quantity == 1
+        assert resumed.snapshot(later).orders == (refused, filled)
+        assert resumed.snapshot(later).fills[0].book_asof == fresh.asof
+        assert balances(resumed, later) == {"USD": D("900"), "BTC": D("1")}
+    finally:
+        reopened.close()
+
+
+def test_future_command_metadata_cannot_authorize_creation_book(tmp_path):
+    stream, book, first = observation()
+    pinned = replace(stream.instrument, metadata_version="synthetic-v2")
+    current = replace(stream, instrument=pinned)
+    _, fresh, second = observation(stream.instrument, mono=200, delivery=2)
+    store = PaperStore(tmp_path / "paper.sqlite")
+    try:
+        engine = PaperEngine((stream,), store, "synthetic:fixture-v1")
+        at = deliver(engine, book, first)
+        run_id = engine.configure(
+            config(pinned), now=at, delivery_index=1, streams=(current,)
+        )
+        refused = engine.submit(request(current), now=at, delivery_index=1)
+        assert refused.status == "cancelled" and refused.filled_quantity == 0
+        assert "instrument_metadata_unavailable" in refused.reasons
+
+        # This same-owner replacement is causal at D2, not permission at D1.
+        engine.replace_streams((stream,), books=(), now=at)
+        later = deliver(engine, fresh, second)
+        filled = engine.submit(request(stream, ".5"), now=later, delivery_index=2)
+        assert filled.status == "filled" and filled.filled_quantity == D(".5")
+        complete = engine.snapshot(later)
+        assert complete.orders == (refused, filled)
+        assert balances(engine, later) == {"USD": D("950"), "BTC": D(".5")}
+        archived = store.archived_snapshot(run_id)
+
+        engine.reset()
+        deliver(engine, book, first)
+        prefix = engine.snapshot(at)
+        assert prefix.orders == (refused,) and not prefix.fills
+        assert balances(engine, at) == {"USD": D("1000"), "BTC": D("0")}
+        checkpoint = engine.checkpoint()
+        deliver(engine, fresh, second)
+        assert engine.snapshot(later) == complete
+        engine.reset()
+        engine.restore(checkpoint)
+        assert engine.snapshot(at) == prefix
+        deliver(engine, fresh, second)
+        assert engine.snapshot(later) == complete
+        assert store.archived_snapshot(run_id) == archived
+    finally:
+        store.close()
+
+    reopened = PaperStore(tmp_path / "paper.sqlite")
+    try:
+        with pytest.raises(PaperError, match="^paper_run_baseline_invalid$"):
+            PaperEngine((stream,), reopened, "synthetic:fixture-v1", run_id=run_id)
+        resumed = PaperEngine(
+            (current,), reopened, "synthetic:fixture-v1", run_id=run_id
+        )
+        deliver(resumed, book, first)
+        assert resumed.snapshot(at) == prefix
+        assert balances(resumed, at) == {"USD": D("1000"), "BTC": D("0")}
+        deliver(resumed, fresh, second)
+        assert resumed.snapshot(later) == complete
+        _, next_book, third = observation(stream.instrument, mono=300, delivery=3)
+        continued_at = deliver(resumed, next_book, third)
+        continued = resumed.submit(
+            request(stream, ".5"), now=continued_at, delivery_index=3
+        )
+        assert continued.status == "filled" and continued.filled_quantity == D(".5")
+        assert resumed.snapshot(continued_at).orders == (refused, filled, continued)
+        assert balances(resumed, continued_at) == {"USD": D("900"), "BTC": D("1")}
+        assert resumed.snapshot(continued_at).fills[-1].book_asof == next_book.asof
+    finally:
+        reopened.close()
+
+
 def test_source_clock_discontinuity_freezes_run_until_explicit_new_run(tmp_path):
     store, engine, stream, book, now = setup(tmp_path)
     engine.submit(request(stream), now=now, delivery_index=1)
@@ -1010,7 +1228,8 @@ def test_legacy_paper_schema_migrates_without_losing_commands(tmp_path):
     store, engine, stream, _, now = setup(tmp_path)
     order = engine.submit(request(stream), now=now, delivery_index=1)
     store.close()
-    # Strip only the v2 addition, leaving the real v1 run/command tables intact.
+    # Exercise archive migration while retaining separately proven creation
+    # evidence: a genuine v1 run without a baseline is historical-only.
     with sqlite3.connect(tmp_path / "paper.sqlite") as legacy:
         legacy.execute("DROP TABLE archives")
         legacy.execute("PRAGMA user_version=1")
@@ -1104,7 +1323,7 @@ def test_unrelated_gap_does_not_corrupt_native_pending_accounting(tmp_path, scop
         stream, stream_id="trade-stream", key=replace(stream.key, channel="trades")
     )
     engine.replace_streams((stream, trade_stream), books=(book,), now=at)
-    _, current, batch = observation(i, mono=120, delivery=2)
+    _, _, batch = observation(i, mono=120, delivery=2)
     event = replace(batch.events[0], payload=Gap("unrelated"))
     if scope == "trade":
         event = replace(event, stream_id=trade_stream.stream_id, key=trade_stream.key)
@@ -1119,7 +1338,12 @@ def test_unrelated_gap_does_not_corrupt_native_pending_accounting(tmp_path, scop
             "empty_scope", affected_keys=frozenset(), at=at
         )
         event = replace(event, payload=Control("heartbeat"))
-    now = deliver(engine, current, RecordedBatch(2, (event,)))
+    clock = ReplayClock()
+    clock.observe_frontier(at)
+    clock.advance(event)
+    engine.on_batch(RecordedBatch(2, (event,)), (book,), clock)
+    now = clock.reading
+    assert now is not None
     assert engine.frozen_reason is None
     assert engine.snapshot(now).orders[0].status == "filled"
     assert engine.snapshot(now).fills[0].at.mono_ns == 120
@@ -1144,6 +1368,515 @@ def test_trade_envelope_gap_targets_explicitly_affected_book_stream(tmp_path):
     assert engine.snapshot(at).orders[0].status == "pending"
     assert not engine.snapshot(at).fills
     store.close()
+
+
+@pytest.mark.parametrize("prior_run", ("none", "idle", "pending"))
+@pytest.mark.parametrize("creation_delivery", (2, 3))
+def test_new_run_after_trade_gap_replays_explicit_creation_baseline(
+    tmp_path, prior_run, creation_delivery
+):
+    stream, book, first = observation(asks=(("100", "1"),))
+    trade = replace(
+        stream, stream_id="trade-stream", key=replace(stream.key, channel="trades")
+    )
+    streams = (stream, trade)
+    gap = replace(
+        first.events[0],
+        stream_id=trade.stream_id,
+        key=trade.key,
+        ingest_ordinal=2,
+        receive_mono_ns=200,
+        receive_wall_ns=200,
+        payload=Gap("shared_connection_lost", affected_streams=(stream.stream_id,)),
+    )
+    history = [(first, book), (RecordedBatch(2, (gap,)), book)]
+    if creation_delivery == 3:
+        heartbeat = replace(
+            gap,
+            ingest_ordinal=3,
+            receive_mono_ns=300,
+            receive_wall_ns=300,
+            payload=Control("heartbeat"),
+        )
+        history.append((RecordedBatch(3, (heartbeat,)), book))
+    store = PaperStore(tmp_path / "paper.sqlite")
+    clock = ReplayClock()
+    engine = PaperEngine(streams, store, "synthetic:fixture-v1")
+
+    def feed(target, batch, retained):
+        clock.advance(batch.events[0])
+        target.on_batch(batch, (retained,), clock)
+
+    try:
+        feed(engine, first, book)
+        if prior_run != "none":
+            engine.configure(
+                config(stream.instrument, order_latency_ns=20),
+                now=clock.reading,
+                delivery_index=1,
+                books=(book,),
+                streams=streams,
+            )
+            if prior_run == "pending":
+                engine.submit(request(stream), now=clock.reading, delivery_index=1)
+        for batch, retained in history[1:]:
+            feed(engine, batch, retained)
+        assert (engine.frozen_reason is not None) == (prior_run == "pending")
+        run_id = engine.configure(
+            config(stream.instrument),
+            now=clock.reading,
+            delivery_index=creation_delivery,
+            books=(book,),
+            streams=streams,
+        )
+        order = engine.submit(
+            request(stream, ".5"),
+            now=clock.reading,
+            delivery_index=creation_delivery,
+        )
+        assert order.status == "filled" and order.filled_quantity == D(".5")
+        expected = engine.snapshot(clock.reading)
+        assert expected.fills[0].book_asof == book.asof
+        assert balances(engine, clock.reading) == {"USD": D("950"), "BTC": D(".5")}
+
+        engine.reset()
+        clock.reset()
+        for batch, retained in history:
+            feed(engine, batch, retained)
+            if batch.delivery_index < creation_delivery:
+                prefix = engine.snapshot(clock.reading)
+                assert not prefix.orders and not prefix.fills and not prefix.balances
+        assert engine.snapshot(clock.reading) == expected
+
+        # A later loss in this activated run cannot reuse the creation exception.
+        lost = replace(
+            gap,
+            ingest_ordinal=creation_delivery + 1,
+            receive_mono_ns=400,
+            receive_wall_ns=400,
+            connection_epoch=1,
+        )
+        history.append((RecordedBatch(creation_delivery + 1, (lost,)), book))
+        feed(engine, *history[-1])
+        refused = engine.submit(
+            request(stream), now=clock.reading, delivery_index=creation_delivery + 1
+        )
+        assert refused.status == "cancelled" and not refused.filled_quantity
+        tick = replace(
+            lost,
+            ingest_ordinal=creation_delivery + 2,
+            receive_mono_ns=500,
+            receive_wall_ns=500,
+            payload=Control("heartbeat"),
+        )
+        history.append((RecordedBatch(creation_delivery + 2, (tick,)), book))
+        feed(engine, *history[-1])
+        refused = engine.submit(
+            request(stream), now=clock.reading, delivery_index=creation_delivery + 2
+        )
+        assert refused.status == "cancelled" and not refused.filled_quantity
+
+        # Fresh native evidence restores eligibility, not already consumed depth.
+        update = replace(
+            first.events[0],
+            ingest_ordinal=creation_delivery + 3,
+            receive_mono_ns=600,
+            receive_wall_ns=600,
+            connection_epoch=1,
+        )
+        reducer = BookReducer(
+            stream.instrument,
+            stream.key,
+            segment_id=update.segment_id,
+            epoch=1,
+            price_validator=_validate_price,
+        )
+        recovered = reducer.apply((update,)).book
+        assert recovered is not None
+        history.append((RecordedBatch(creation_delivery + 3, (update,)), recovered))
+        feed(engine, *history[-1])
+        remaining = engine.submit(
+            request(stream), now=clock.reading, delivery_index=creation_delivery + 3
+        )
+        assert remaining.status == "partial" and remaining.filled_quantity == D(".5")
+        complete = engine.snapshot(clock.reading)
+        assert balances(engine, clock.reading) == {"USD": D("900"), "BTC": D("1")}
+        engine.reset()
+        clock.reset()
+        for batch, retained in history:
+            feed(engine, batch, retained)
+        assert engine.snapshot(clock.reading) == complete
+    finally:
+        store.close()
+
+    reopened = PaperStore(tmp_path / "paper.sqlite")
+    try:
+        resumed = PaperEngine(streams, reopened, "synthetic:fixture-v1", run_id=run_id)
+        clock.reset()
+        for batch, retained in history:
+            feed(resumed, batch, retained)
+            if batch.delivery_index == creation_delivery:
+                # Later durable commands add only the pending-history reason.
+                prefix = resumed.snapshot(clock.reading)
+                assert (
+                    prefix.orders == expected.orders and prefix.fills == expected.fills
+                )
+                assert prefix.balances == expected.balances
+            assert resumed.frozen_reason is None
+        assert resumed.snapshot(clock.reading) == complete
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("feed_latency", (0, 5))
+@pytest.mark.parametrize("restart", ("reset", "reopen"))
+def test_explicit_baseline_survives_retained_projections_until_native_update(
+    tmp_path, feed_latency, restart
+):
+    stream, retained, first = observation(asks=(("100", "1"),))
+    trade = replace(
+        stream, stream_id="trade-stream", key=replace(stream.key, channel="trades")
+    )
+    streams = (stream, trade)
+    _, accepted, _ = observation(
+        stream.instrument,
+        mono=190,
+        asks=(("110.00", "1.00"),),
+        bids=(("109.00", "2.00"),),
+    )
+
+    def callback(spec, delivery, mono, payload):
+        event = replace(
+            first.events[0],
+            stream_id=spec.stream_id,
+            key=spec.key,
+            ingest_ordinal=delivery,
+            receive_mono_ns=mono,
+            receive_wall_ns=mono,
+            payload=payload,
+        )
+        return RecordedBatch(delivery, (event,))
+
+    gap = callback(
+        trade,
+        2,
+        200,
+        Gap("shared_connection_lost", affected_streams=(stream.stream_id,)),
+    )
+    history = [(first, retained), (gap, retained)]
+    store = PaperStore(tmp_path / "paper.sqlite")
+    engine = PaperEngine(streams, store, "synthetic:fixture-v1")
+    try:
+        for batch, book in history:
+            at = deliver(engine, book, batch)
+        run_id = engine.configure(
+            config(
+                stream.instrument,
+                fee=FEE,
+                feed_latency_ns=feed_latency,
+                order_latency_ns=20,
+            ),
+            now=at,
+            delivery_index=2,
+            books=(accepted,),
+            streams=streams,
+        )
+        pending = engine.submit(request(stream), now=at, delivery_index=2)
+        assert pending.status == "pending" and pending.arrival_at.mono_ns == 220
+
+        # Neither an unrelated trade nor a same-key control is new book evidence.
+        heartbeat = callback(trade, 3, 210, Control("heartbeat"))
+        history.append((heartbeat, retained))
+        at = deliver(engine, retained, heartbeat)
+        assert not engine.snapshot(at).fills
+        heartbeat = callback(stream, 4, 220, Control("heartbeat"))
+        history.append((heartbeat, retained))
+        at = deliver(engine, retained, heartbeat)
+        expected = engine.snapshot(at)
+        assert expected.orders[0].status == "filled"
+        (fill,) = expected.fills
+        assert fill.order_id == pending.order_id and fill.quantity == D("1")
+        assert fill.at.mono_ns == 220
+        assert fill.book_asof == accepted.asof
+        assert fill.book_key == accepted.key and fill.book_revision == accepted.revision
+        assert fill.book_asof.receive_mono_ns + feed_latency <= fill.at.mono_ns
+        (level,) = fill.consumed_levels
+        assert str(level.price) == "110.00"
+        assert level.native_quantity == level.base_quantity == D("1")
+        assert level.notional_quote == fill.notional_quote == D("110.00")
+        assert fill.fee_amount == D("1.10") and fill.fees == FEE
+        assert fill.fee_asset_id == fill.quote_asset_id == "USD"
+        assert balances(engine, at) == {"USD": D("888.90"), "BTC": D("1")}
+        assert expected.positions[0].cost_basis_quote == D("111.10")
+
+        if restart == "reset":
+            engine.reset()
+        else:
+            store.close()
+            store = PaperStore(tmp_path / "paper.sqlite")
+            engine = PaperEngine(streams, store, "synthetic:fixture-v1", run_id=run_id)
+        for batch, book in history:
+            at = deliver(engine, book, batch)
+        assert engine.snapshot(at) == expected
+
+        # Reconstructed spent baseline depth cannot fill again at 240. The
+        # genuine D5 book arrives later, so it cannot backfill that arrival.
+        retry = engine.submit(request(stream), now=at, delivery_index=4)
+        assert retry.status == "pending" and retry.arrival_at.mono_ns == 240
+        _, native, fifth = observation(
+            stream.instrument,
+            mono=300,
+            delivery=5,
+            asks=(("120.00", "1.00"),),
+            bids=(("119.00", "2.00"),),
+        )
+        history.append((fifth, native))
+        at = deliver(engine, native, fifth)
+        snapshot = engine.snapshot(at)
+        assert snapshot.orders[-1].status == "cancelled"
+        assert snapshot.orders[-1].filled_quantity == 0
+        assert "no_unreserved_depth" in snapshot.orders[-1].reasons
+        assert snapshot.fills == expected.fills
+        assert snapshot.balances == expected.balances
+
+        updated = engine.submit(request(stream), now=at, delivery_index=5)
+        assert updated.status == "pending"
+        sixth = callback(trade, 6, 320, Control("heartbeat"))
+        history.append((sixth, native))
+        at = deliver(engine, native, sixth)
+        complete = engine.snapshot(at)
+        original, replacement = complete.fills
+        assert original == fill
+        assert complete.orders[-1].status == "filled"
+        assert replacement.order_id == updated.order_id
+        assert replacement.book_asof == native.asof
+        assert replacement.book_key == native.key
+        assert replacement.book_revision == native.revision
+        assert replacement.book_asof.receive_mono_ns + feed_latency <= 320
+        assert replacement.at.mono_ns == 320 and replacement.quantity == D("1")
+        assert str(replacement.consumed_levels[0].price) == "120.00"
+        assert replacement.notional_quote == D("120.00")
+        assert replacement.fee_amount == D("1.20") and replacement.fees == FEE
+        assert balances(engine, at) == {"USD": D("767.70"), "BTC": D("2")}
+        assert complete.positions[0].cost_basis_quote == D("232.30")
+
+        engine.reset()
+        for batch, book in history:
+            at = deliver(engine, book, batch)
+        assert engine.snapshot(at) == complete
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("creation_delivery", (0, 2))
+@pytest.mark.parametrize("baseline_kind", ("implicit", "empty", "explicit"))
+def test_creation_book_authority_is_exact_across_reset_and_reopen(
+    tmp_path, creation_delivery, baseline_kind
+):
+    stream, retained, first = observation(asks=(("100", "1"),))
+    _, accepted, _ = observation(
+        stream.instrument,
+        mono=100 if creation_delivery == 0 else 190,
+        asks=(("110.00", "1.00"),),
+        bids=(("109.00", "2.00"),),
+    )
+    at = ClockReading(
+        first.events[0].clock_id,
+        100 if creation_delivery == 0 else 200,
+        100 if creation_delivery == 0 else 200,
+    )
+    gap = replace(
+        first.events[0],
+        stream_id="trade-stream",
+        key=replace(stream.key, channel="trades"),
+        ingest_ordinal=2,
+        receive_mono_ns=200,
+        receive_wall_ns=200,
+        payload=Gap("shared_connection_lost", affected_streams=(stream.stream_id,)),
+    )
+    history = (first, RecordedBatch(2, (gap,)))
+    store = PaperStore(tmp_path / "paper.sqlite")
+    engine = PaperEngine((stream,), store, "synthetic:fixture-v1")
+    expected_book = (
+        accepted
+        if baseline_kind == "explicit"
+        else retained
+        if baseline_kind == "implicit" and creation_delivery == 0
+        else None
+    )
+
+    def replay(target):
+        if creation_delivery == 0:
+            # D0 commands must already have run, without a callback supplying
+            # a new baseline or overwriting the accepted one.
+            assert target.snapshot(at) == expected
+            with pytest.raises(PaperError, match="baseline_already_initialized"):
+                target.initialize_books((retained,), at)
+        else:
+            deliver(target, retained, first)
+            prefix = target.snapshot(None)
+            assert not prefix.orders and not prefix.fills and not prefix.balances
+            deliver(target, retained, history[1])
+        assert target.snapshot(at) == expected
+        assert tuple(target._reservations.values()) == reservations
+
+    try:
+        if creation_delivery == 0:
+            engine.initialize_books((retained,), at)
+        else:
+            for batch in history:
+                deliver(engine, retained, batch)
+        kwargs = (
+            {}
+            if baseline_kind == "implicit"
+            else {"books": () if baseline_kind == "empty" else (accepted,)}
+        )
+        run_id = engine.configure(
+            config(stream.instrument, fee=FEE),
+            now=at,
+            delivery_index=creation_delivery,
+            **kwargs,
+        )
+        order = engine.submit(
+            request(stream, ".5"), now=at, delivery_index=creation_delivery
+        )
+        expected = engine.snapshot(at)
+        reservations = tuple(engine._reservations.values())
+        _, commands, baseline = store._load(run_id)
+        assert len(commands) == 1
+        assert baseline == (
+            (stream.key,),
+            () if expected_book is None else (expected_book,),
+        )
+        if expected_book is None:
+            assert order.status == "cancelled"
+            assert order.filled_quantity == 0 and order.remaining_quantity == D(".5")
+            assert order.reasons == (
+                "instrument_not_observed",
+                "ioc_remainder_cancelled",
+            )
+            assert not expected.fills and not expected.positions and not reservations
+            assert balances(engine, at) == {"USD": D("1000"), "BTC": D("0")}
+        else:
+            explicit = baseline_kind == "explicit"
+            price = D("110.00") if explicit else D("100")
+            notional = D("55.00") if explicit else D("50")
+            fee = D(".55") if explicit else D(".50")
+            basis = D("55.55") if explicit else D("50.50")
+            assert order.status == "filled" and order.filled_quantity == D(".5")
+            assert order.remaining_quantity == 0 and not order.reasons
+            (fill,) = expected.fills
+            assert fill.order_id == order.order_id
+            assert fill.quantity == D(".5")
+            assert fill.notional_quote == notional and fill.fee_amount == fee
+            assert fill.fee_asset_id == fill.quote_asset_id == "USD"
+            assert fill.fees == FEE
+            assert fill.at == at and fill.delivery_index == creation_delivery
+            assert fill.book_asof == expected_book.asof
+            assert fill.book_key == expected_book.key
+            assert fill.book_revision == expected_book.revision
+            (level,) = fill.consumed_levels
+            assert str(level.price) == str(price)
+            assert level.native_quantity == level.base_quantity == D(".5")
+            assert level.notional_quote == notional
+            assert balances(engine, at) == {
+                "USD": D("944.45") if explicit else D("949.50"),
+                "BTC": D(".5"),
+            }
+            (position,) = expected.positions
+            assert position.quantity == D(".5")
+            assert position.cost_basis_quote == basis
+            assert position.realized_pnl_quote == 0
+            assert position.mark_price == (D("109.00") if explicit else D("99"))
+            assert position.unrealized_pnl_quote == (
+                D("-1.05") if explicit else D("-1")
+            )
+            (reservation,) = reservations
+            assert reservation.key == expected_book.key and reservation.side == "buy"
+            assert str(reservation.price) == str(price)
+            assert reservation.displayed == 1 and reservation.consumed == D(".5")
+        engine.reset()
+        replay(engine)
+    finally:
+        store.close()
+
+    reopened = PaperStore(tmp_path / "paper.sqlite")
+    try:
+        resumed = PaperEngine(
+            (stream,), reopened, "synthetic:fixture-v1", run_id=run_id
+        )
+        replay(resumed)
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("scope", ("scoped", "global"))
+def test_unconfigured_loss_retires_creation_books_and_fresh_delivery_rearms(
+    tmp_path, scope
+):
+    stream, book, first = observation(asks=(("100", "1"),))
+    _, fresh, second = observation(
+        stream.instrument, mono=200, delivery=2, asks=(("120.00", "1.00"),)
+    )
+    store = PaperStore(tmp_path / "paper.sqlite")
+    engine = PaperEngine((stream,), store, "synthetic:fixture-v1")
+    try:
+        at = deliver(engine, book, first)
+        before = engine.snapshot(at)
+        assert not engine.observation_gap(
+            "owner_loss",
+            affected_keys=frozenset((stream.key,)) if scope == "scoped" else None,
+            at=at,
+        )
+        assert engine.snapshot(at) == before
+        assert not store.list_run_summaries()
+        assert not engine._books and not engine._source_books and not engine._delayed
+        run_id = engine.configure(
+            config(stream.instrument, fee=FEE), now=at, delivery_index=1
+        )
+        refused = engine.submit(request(stream, ".5"), now=at, delivery_index=1)
+        assert refused.status == "cancelled" and refused.filled_quantity == 0
+        assert refused.reasons == ("instrument_not_observed", "ioc_remainder_cancelled")
+        assert balances(engine, at) == {"USD": D("1000"), "BTC": D("0")}
+        assert not engine.snapshot(at).positions and not engine._reservations
+        at = deliver(engine, fresh, second)
+        filled = engine.submit(request(stream, ".5"), now=at, delivery_index=2)
+        complete = engine.snapshot(at)
+        assert filled.status == "filled" and filled.filled_quantity == D(".5")
+        (fill,) = complete.fills
+        assert fill.notional_quote == D("60") and fill.fee_amount == D(".60")
+        assert fill.book_asof == fresh.asof and fill.book_key == fresh.key
+        assert fill.book_revision == fresh.revision
+        assert str(fill.consumed_levels[0].price) == "120.00"
+        assert balances(engine, at) == {"USD": D("939.40"), "BTC": D(".5")}
+        (position,) = complete.positions
+        assert position.quantity == D(".5") and position.cost_basis_quote == D("60.60")
+        assert position.realized_pnl_quote == 0
+        assert position.mark_price == D("99")
+        assert position.unrealized_pnl_quote == D("-11.10")
+        reservations = tuple(engine._reservations.values())
+        (reservation,) = reservations
+        assert reservation.price == D("120") and reservation.displayed == D("1")
+        assert reservation.consumed == D(".5")
+        engine.reset()
+        deliver(engine, book, first)
+        deliver(engine, fresh, second)
+        assert engine.snapshot(at) == complete
+        assert tuple(engine._reservations.values()) == reservations
+    finally:
+        store.close()
+
+    reopened = PaperStore(tmp_path / "paper.sqlite")
+    try:
+        resumed = PaperEngine(
+            (stream,), reopened, "synthetic:fixture-v1", run_id=run_id
+        )
+        deliver(resumed, book, first)
+        deliver(resumed, fresh, second)
+        assert resumed.snapshot(at) == complete
+        assert tuple(resumed._reservations.values()) == reservations
+    finally:
+        reopened.close()
 
 
 def test_global_gap_is_durable_at_unchanged_prefix_and_new_run_is_separate(tmp_path):
@@ -1196,9 +1929,11 @@ def test_observation_gap_without_run_never_creates_financial_state(tmp_path):
     store = PaperStore(tmp_path / "paper.sqlite")
     engine = PaperEngine((stream,), store, "synthetic:fixture-v1")
     at = deliver(engine, book, batch)
-    before = engine.checkpoint()
+    before = engine.snapshot(at)
     assert not engine.observation_gap("analytical_queue_overflow", at=at)
-    assert engine.checkpoint() == before
+    assert not engine._books and not engine._source_books and not engine._delayed
+    assert not engine._reservations
+    assert engine.snapshot(at) == before
     assert not store.list_run_summaries()
     assert not engine.snapshot(at).balances and not engine.snapshot(at).orders
     # A configured but idle run has a declared starting ledger, not exposure.
@@ -1283,6 +2018,179 @@ def test_retired_idle_book_cannot_execute_or_reactivate_from_delayed_input(
         refused = engine.submit(request(stream), now=later, delivery_index=2)
         assert not refused.filled_quantity
         assert not engine.snapshot(later).fills
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("latency", (0, 20))
+def test_source_change_retires_idle_depth_until_new_observation(tmp_path, latency):
+    i = synthetic_instrument()
+    store, engine, stream, book, at = setup(
+        tmp_path, cfg=config(i, feed_latency_ns=latency)
+    )
+    try:
+        _, _, initial = observation(i)
+        clock = ReplayClock()
+        clock.advance(initial.events[0])
+        history = [(initial, book)]
+
+        def feed(batch, retained):
+            clock.advance(batch.events[0])
+            engine.on_batch(batch, (retained,), clock)
+            history.append((batch, retained))
+            assert clock.reading is not None
+            return clock.reading
+
+        # Deliver a real control at the initial observation's delayed maturity;
+        # changing only the submission timestamp would not advance replay.
+        initial_tick = synthetic_envelope(
+            i, Control("heartbeat"), key=stream.key, ordinal=2, mono_ns=120
+        )
+        at = feed(RecordedBatch(2, (initial_tick,)), book)
+        first = engine.submit(request(stream, ".5"), now=at, delivery_index=2)
+        assert first.filled_quantity == D(".5")
+        before = engine.snapshot(at)
+        assert before.positions[0].mark_price is not None
+        assert balances(engine, at) == {"USD": D("950"), "BTC": D(".5")}
+        _, queued, second = observation(i, mono=121, delivery=3)
+        feed(second, queued)
+        changed = synthetic_envelope(
+            i,
+            Control("source_change", "replacement_source"),
+            key=stream.key,
+            ordinal=4,
+            epoch=1,
+            mono_ns=130,
+        )
+        now = feed(RecordedBatch(4, (changed,)), queued)
+        assert engine.frozen_reason is None
+        refused = engine.submit(request(stream), now=now, delivery_index=4)
+        assert refused.filled_quantity == 0
+        assert engine.snapshot(now).fills == before.fills
+        assert engine.snapshot(now).balances == before.balances
+        assert engine.snapshot(now).positions[0].mark_price is None
+
+        # Passing the retained book again after its old latency expires must not
+        # turn a pre-boundary observation into new executable depth.
+        tick = synthetic_envelope(
+            i, Control("heartbeat"), key=stream.key, ordinal=5, epoch=1, mono_ns=150
+        )
+        now = feed(RecordedBatch(5, (tick,)), queued)
+        refused = engine.submit(request(stream), now=now, delivery_index=5)
+        assert refused.filled_quantity == 0
+        assert engine.snapshot(now).fills == before.fills
+        assert engine.snapshot(now).balances == before.balances
+        assert engine.snapshot(now).positions[0].mark_price is None
+
+        _, _, fresh = observation(i, mono=160, delivery=6)
+        event = replace(fresh.events[0], connection_epoch=1)
+        reducer = BookReducer(
+            i,
+            stream.key,
+            segment_id=event.segment_id,
+            epoch=1,
+            price_validator=_validate_price,
+        )
+        new_book = reducer.apply((event,)).book
+        assert new_book is not None
+        feed(RecordedBatch(6, (event,)), new_book)
+        # The book was captured at 160; this delivered control advances replay
+        # to 180 without pretending that the book itself was updated again.
+        tick = synthetic_envelope(
+            i, Control("heartbeat"), key=stream.key, ordinal=7, epoch=1, mono_ns=180
+        )
+        now = feed(RecordedBatch(7, (tick,)), new_book)
+        assert now.wall_ns is None
+        admitted = engine.submit(
+            request(stream, order_type="limit", limit_price=D("100")),
+            now=now,
+            delivery_index=7,
+        )
+        # A real replacement observation restores eligibility, not consumed size.
+        assert admitted.filled_quantity == D(".5")
+        complete = engine.snapshot(now)
+        assert len(complete.fills) == 2
+        assert complete.fills[-1].book_asof == new_book.asof
+        assert complete.fills[-1].at == ClockReading(now.clock_id, 180, 180)
+        assert complete.positions[0].mark_price is not None
+        assert balances(engine, now) == {"USD": D("900"), "BTC": D("1")}
+        archived = store.archived_snapshot(first.run_id)
+        engine.reset()
+        clock.reset()
+        for batch, retained in history:
+            clock.advance(batch.events[0])
+            engine.on_batch(batch, (retained,), clock)
+        assert engine.snapshot(now) == complete
+        assert store.archived_snapshot(first.run_id) == archived
+    finally:
+        store.close()
+
+
+def test_retired_book_rearms_from_whole_callback_with_trailing_control(tmp_path):
+    store, engine, stream, _, at = setup(tmp_path)
+    try:
+        engine.retire_observations(
+            frozenset((stream.key,)), reason="analytical_peer_loss", at=at
+        )
+        engine.replace_streams((stream,), books=(), now=at)
+        refused = engine.submit(request(stream), now=at, delivery_index=1)
+        assert refused.filled_quantity == 0
+        assert not engine.snapshot(at).fills
+        _, _, fresh = observation(stream.instrument, mono=200, delivery=2)
+        update = fresh.events[0]
+        heartbeat = replace(
+            update, event_index=update.event_index + 1, payload=Control("heartbeat")
+        )
+        events = (update, heartbeat)
+        reducer = BookReducer(
+            stream.instrument,
+            stream.key,
+            segment_id=update.segment_id,
+            epoch=update.connection_epoch,
+            price_validator=_validate_price,
+        )
+        book = reducer.apply(events).book
+        assert book is not None
+        assert book.asof.ingest_ordinal == heartbeat.ingest_ordinal
+        assert book.asof.event_index == heartbeat.event_index
+        now = deliver(engine, book, RecordedBatch(2, events))
+        admitted = engine.submit(request(stream), now=now, delivery_index=2)
+        assert engine.frozen_reason is None
+        assert admitted.status == "filled" and admitted.filled_quantity == D("1")
+        complete = engine.snapshot(now)
+        assert complete.fills[0].book_asof == book.asof
+        assert balances(engine, now) == {"USD": D("900"), "BTC": D("1")}
+    finally:
+        store.close()
+
+
+def test_source_change_without_new_book_freezes_pending_order(tmp_path):
+    i = synthetic_instrument()
+    store, engine, stream, book, at = setup(
+        tmp_path, cfg=config(i, order_latency_ns=20)
+    )
+    try:
+        pending = engine.submit(request(stream), now=at, delivery_index=1)
+        before = engine.snapshot(at)
+        event = synthetic_envelope(
+            i,
+            Control("source_change", "replacement_source"),
+            key=stream.key,
+            ordinal=2,
+            epoch=1,
+            mono_ns=110,
+        )
+        clock = ReplayClock()
+        clock.observe_frontier(at)
+        clock.advance(event)
+        engine.on_batch(RecordedBatch(2, (event,)), (book,), clock)
+        frozen = engine.snapshot(clock.reading)
+        assert frozen.at == before.at and frozen.delivery_index == 1
+        assert frozen.orders == (pending,) and not frozen.fills
+        assert frozen.balances == before.balances
+        assert "observation_gap" in frozen.reasons
+        with pytest.raises(PaperError, match="observation_gap"):
+            engine.advance_time(ClockReading(at.clock_id, 130, 130))
     finally:
         store.close()
 

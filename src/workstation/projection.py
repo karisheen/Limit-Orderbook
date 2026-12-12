@@ -8,6 +8,7 @@ and normalized evidence helpers; normalized replay omits only source decoding.
 from collections import OrderedDict
 from dataclasses import replace
 from hashlib import sha256
+from itertools import batched
 from typing import TYPE_CHECKING, Iterable
 
 from .adapter_catalog import create_adapter
@@ -16,10 +17,18 @@ from .book import Book, BookCheckpoint, BookReducer, ReducerState
 from .events import Control, EventEnvelope, Gap, RawFrame, SegmentId, StreamId
 from .ingestion import decode_frame, make_snapshot_reducer, normalize_events
 from .quality import SourceMode
-from .wire import dumps, loads
+from .wire import WIRE_SCHEMA_VERSION, _json_bytes, dumps, loads, to_wire
 
 if TYPE_CHECKING:
     from .recording import RecordedBatch, StreamSpec
+
+_STATE_FRAGMENT_MAX_BYTES = 1_048_576
+_STATE_FRAGMENT_MAX_ENTRIES = 256
+# Canonical dumps((states, dedup)): the envelope schema is a JSON number,
+# while the two tuple values and each stream entry are JSON arrays.
+_STATE_HASH_PREFIX = (
+    b'{"schema_version":' + _json_bytes(WIRE_SCHEMA_VERSION) + b',"value":[['
+)
 
 _Auxiliary = tuple[
     int,
@@ -74,6 +83,8 @@ class RecordingProjection:
         self.modes: dict[StreamId, SourceMode] = {}
         self.dedup: OrderedDict[tuple[str, str, str, str], None] = OrderedDict()
         self._checkpoint_cache: dict[StreamId, BookCheckpoint] = {}
+        self._state_fragments: dict[StreamId, tuple[bytes, bytes]] = {}
+        self._state_fragment_bytes = 0
         for spec in streams:
             self.register_stream(spec)
 
@@ -156,6 +167,7 @@ class RecordingProjection:
             return ()
         first = events[0]
         self._checkpoint_cache.pop(first.stream_id, None)
+        self._invalidate_state_fragment(first.stream_id)
         reducer = self._ensure(first)
         # Live source controls announce the already-reset reducer, not a second
         # invalidation of its pristine state. Preserve their observer delivery.
@@ -283,7 +295,11 @@ class RecordingProjection:
             raise ValueError("legacy_binance_capture_quality")
         if len(dedup) > capacity or len(set(dedup)) != len(dedup):
             raise ValueError("invalid checkpoint dedup history")
-        saved = {checkpoint.stream_id: checkpoint for checkpoint in checkpoints}
+        saved: dict[StreamId | None, BookCheckpoint] = {}
+        for checkpoint in checkpoints:
+            if checkpoint.stream_id in saved:
+                raise ValueError("duplicate projection stream checkpoint")
+            saved[checkpoint.stream_id] = checkpoint
         required = {StreamId(row[0]) for row in streams if row[5]}
         if set(saved) != required or len({row[0] for row in streams}) != len(streams):
             raise ValueError("incomplete projection checkpoint group")
@@ -314,6 +330,12 @@ class RecordingProjection:
                 if checkpoint.state_hash != state_hash:
                     raise ValueError("checkpoint group state mismatch")
                 reducer.restore(checkpoint)
+                if (
+                    reducer.epoch != epoch
+                    or reducer.segment_id != segment
+                    or reducer.quality.capture_complete != complete
+                ):
+                    raise ValueError("checkpoint auxiliary state mismatch")
         candidate.dedup.update((identity, None) for identity in dedup)
         self.reducers, self.modes, self.dedup = (
             candidate.reducers,
@@ -321,6 +343,35 @@ class RecordingProjection:
             candidate.dedup,
         )
         self._checkpoint_cache.clear()
+        self._state_fragments.clear()
+        self._state_fragment_bytes = 0
+
+    def _invalidate_state_fragment(self, stream: StreamId) -> None:
+        cached = self._state_fragments.pop(stream, None)
+        if cached is not None:
+            self._state_fragment_bytes -= len(cached[0]) + len(cached[1])
+
+    def _state_fragment(self, stream: StreamId, reducer: BookReducer) -> bytes:
+        # Checkpoint afresh: even unchanged revisions can have externally changed
+        # epoch/protocol fields. Only exact, plain immutable bytes permit reuse.
+        raw = reducer.checkpoint().reducer_state
+        cached = self._state_fragments.get(stream)
+        if type(raw) is bytes and cached is not None and raw == cached[0]:
+            return cached[1]
+        self._invalidate_state_fragment(stream)
+        # Validate the entire original payload, including diagnostic last_event,
+        # before excluding that field from the canonical hash preimage.
+        state = loads(raw, ReducerState)
+        fragment = _json_bytes(to_wire(replace(state, last_event=None)))
+        size = len(raw) + len(fragment)
+        if (
+            type(raw) is bytes
+            and len(self._state_fragments) < _STATE_FRAGMENT_MAX_ENTRIES
+            and size <= _STATE_FRAGMENT_MAX_BYTES - self._state_fragment_bytes
+        ):
+            self._state_fragments[stream] = (raw, fragment)
+            self._state_fragment_bytes += size
+        return fragment
 
     @property
     def book_hash(self) -> str:
@@ -331,15 +382,26 @@ class RecordingProjection:
         # Last source-envelope payload/checksum differs legitimately after dedup
         # and accepted checksum annotation. It is diagnostic, not future state:
         # identity/order, protocol buffers, quality, levels and dedup are retained.
-        states = tuple(
-            (
-                str(stream),
-                self.modes[stream],
-                replace(
-                    loads(reducer.checkpoint().reducer_state, ReducerState),
-                    last_event=None,
-                ),
-            )
-            for stream, reducer in sorted(self.reducers.items())
-        )
-        return sha256(dumps((states, tuple(self.dedup)))).hexdigest()
+        digest = sha256(_STATE_HASH_PREFIX)
+        for index, (stream, reducer) in enumerate(sorted(self.reducers.items())):
+            stream_name, mode = str(stream), self.modes[stream]
+            fragment = self._state_fragment(stream, reducer)
+            if index:
+                digest.update(b",")
+            digest.update(b"[")
+            digest.update(_json_bytes(to_wire(stream_name)))
+            digest.update(b",")
+            digest.update(_json_bytes(to_wire(mode)))
+            digest.update(b",")
+            digest.update(fragment)
+            digest.update(b"]")
+        # Close states, then emit the ordered dedup array and close the envelope.
+        digest.update(b"],[")
+        # Bound wire conversion while amortizing canonical JSON serialization.
+        # Hash each array interior without copying its serialized bytes.
+        for index, chunk in enumerate(batched(self.dedup, 64)):
+            if index:
+                digest.update(b",")
+            digest.update(memoryview(_json_bytes(to_wire(chunk)))[1:-1])
+        digest.update(b"]]}")
+        return digest.hexdigest()
