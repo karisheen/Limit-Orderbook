@@ -124,7 +124,10 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
       positionSettings();
       disclosure.querySelector<HTMLElement>(':scope > summary')?.focus({ preventScroll: true });
     };
-    disclosure.addEventListener('toggle', positionSettings);
+    // Native toggle is queued after open changes. Reveal the controls before
+    // the next Tab can skip the hidden panel and move focus outside it.
+    const openObserver = new MutationObserver(positionSettings);
+    openObserver.observe(disclosure, { attributeFilter: ['open'] });
     disclosure.addEventListener('keydown', dismissWithEscape);
     window.addEventListener('resize', positionSettings);
     window.addEventListener('scroll', positionSettings, true);
@@ -132,7 +135,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
     window.visualViewport?.addEventListener('scroll', positionSettings);
     return () => {
       observer.disconnect();
-      disclosure.removeEventListener('toggle', positionSettings);
+      openObserver.disconnect();
       disclosure.removeEventListener('keydown', dismissWithEscape);
       window.removeEventListener('resize', positionSettings);
       window.removeEventListener('scroll', positionSettings, true);
