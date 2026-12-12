@@ -5,6 +5,15 @@
 `RecordingReader(path)` verifies a completed capture before replay. Use
 `ReplaySession(reader, mode="raw" | "normalized", observers=(),
 checkpoint_policy="fallback" | "reject")` from `src.workstation.replay`.
+[RECORDING.md](RECORDING.md) is the storage-format authority: new writes use
+storage version 3, intact version-2 captures remain readable, and wire version
+remains 1. New captures retain a stable `.active-v3` marker: preallocated `P`
+becomes shared-map `C` under publication/deadline arbitration after manifest and
+catalog publication. Historical v2/v3 `.active` captures remain readable.
+This protects intact fresh sessions only from normal traversal and retention by
+the qualified v2 revision `c635e64ca0654d689b2f3e10947735610ed7121e`; it is not
+downgrade support or general old-writer safety. Keep version-isolated managed
+roots; see [RECORDING.md](RECORDING.md) for publication and protection limits.
 
 - `step(count=1)` synchronously applies complete source-message transactions and
   returns delivered batches. It pauses paced playback first.
@@ -13,20 +22,35 @@ checkpoint_policy="fallback" | "reject")` from `src.workstation.replay`.
   reconstruction. Speeds must be positive finite Decimals.
 - `await run_to_end()` runs unpaced, yielding to the event loop between batches;
   `await run_to_end(speed=Decimal("100"))` uses the actual paced path.
-- `seek(ordinal, event_index=0)` pauses, clears future state, resolves the event to
-  the **end of its complete delivered transaction**, then restores/recomputes up
-  to that delivery. `seek(0)` returns to the empty initial projection. Receive
+- `seek(ordinal, event_index=0)` pauses and resolves the event to the **end of its
+  complete delivered transaction**, then clears future state and restores/recomputes
+  up to that delivery. `seek(0)` returns to the empty initial projection. Receive
   ordinals can go backward between delivered batches from different streams;
-  they are not replay order. `cursor.delivery_index` is the authoritative cursor.
+  they are not replay order. Ordinal/event coordinates need not uniquely identify
+  a delivery: the disk reader resolves the earliest matching delivery, never a
+  nearest event or a partial transaction. An absent position raises.
+  `cursor.delivery_index` is the authoritative cursor; its ordinal/event fields
+  describe the last event of that delivered transaction.
 - `seek_delivery(index)` selects an exact delivery transaction (zero clears the
-  projection). The terminal uses this coordinate; CLI `seek`/`--seek` use the
-  receive ordinal/event index above.
+  projection), without round-tripping through possibly nonunique ordinal/event
+  coordinates. An absent delivery raises. The terminal uses this coordinate;
+  CLI `seek`/`--seek` use the receive ordinal/event index above.
 - `books()`, `book_hash`, `state_hash`, `cursor`, `status`, `checkpoint_status`, and
   `clock` expose the resulting state. `close()` releases the replay iterator;
   the caller owns the reader lifetime.
 
 Only one task may own playback. Controls are single-event-loop operations, not
 thread-safe mutation APIs. A paused presentation never pauses capture.
+
+Failures while reading the next delivery, applying it, or rebuilding the projection
+fence the session as `failed`; they do not roll back a partially applied projection
+or observer group. An absent or invalid seek target rejected before rebuilding
+does not fence a healthy session or clear an existing failure; it may still pause
+playback. `step`, playback, `books()`, and hash publication reject continuation
+through `require_healthy()`. Owners must also call it before publishing retained
+observer state or diagnostic cursor/clock fields. A successful explicit seek
+(including zero/reset) rebuilds the prefix and clears the fence; pause, speed
+changes and a failed rebuild do not.
 
 ## One reconstruction implementation
 
@@ -118,6 +142,27 @@ checkpoint bytes and version/identity extend the session state hash. The clock's
 own `state_hash` captures source readings, virtual elapsed time and discontinuity
 frontiers independently of playback speed.
 
+The projection digest preserves the exact canonical preimage
+`dumps((states, dedup))`: `states` is the stream-ID-sorted tuple of
+`(str(stream_id), source_mode, ReducerState-with-last_event-None)`, and `dedup`
+is the insertion-ordered tuple of captured dedup identities. Incremental hashing
+and bounded dedup chunks do not change the envelope, ordering or canonical bytes.
+This canonical digest is distinct from lexical checkpoint/raw-delivery evidence:
+equal Decimal values can have equal canonical hashes while retaining different
+scale-sensitive stored bytes.
+
+Each state-hash read obtains fresh checkpoint state bytes. A stream's canonical
+fragment is reused only when those bytes are plain immutable `bytes` and exactly
+equal to its previously validated bytes; revision or object identity alone is
+not proof. Otherwise the entire `ReducerState` is wire-decoded before dropping
+diagnostic `last_event`, including that envelope's validation. The 128-character
+integer-text gate and default native Decimal text/policy bounds still apply;
+canonicalization cannot sanitize invalid input. Fragment storage is local to one
+projection, at most 256 entries and 1 MiB of combined original/canonical payload
+bytes (not an RSS bound). Oversized/unadmitted fragments are recomputed, affected
+streams invalidate on application, and restore clears the cache. No state or
+fragment cache is shared across sessions.
+
 ## Checkpoints and bounded seek
 
 The recorder's writer thread owns its own deterministic projection. It never
@@ -134,12 +179,73 @@ A checkpoint group has one actual delivery index and identical auxiliary bytes
 containing the stream modes/epochs, complete-state hashes and dedup history.
 Restore requires the entire group, compatible metadata/adapter/config/strategy,
 and matching capacities/capabilities. Initial untouched reducers are recreated
-from explicit auxiliary epoch/mode state. Partial groups are never accepted.
+from explicit auxiliary epoch/mode state. Partial groups, duplicate stream
+checkpoints, duplicate auxiliary stream entries and duplicate/over-capacity dedup
+histories are rejected; duplicate entries never silently overwrite one another.
+Restored epoch, segment and capture-completeness must agree with the auxiliary
+stream entry; matching state hashes alone do not establish that agreement.
+Embedded reducer levels and their duplicate Book must retain exact lexical
+Decimal spelling. The outer checkpoint Book may be either an exact lexical copy
+or wholly canonicalized, never a per-field mixture; restore adopts the embedded
+lexical state.
+
+For every positive disk checkpoint delivery, each stream's checkpoint
+ordinal/event must belong to a captured transaction for that stream within the
+delivery prefix. It need not be the prefix's final delivery: cross-stream order
+can regress receive ordinals, and unchanged-stream aliases retain earlier
+positions. Aliases additionally require a direct matching anchor and no
+intervening delivery for that stream. Delivery zero is always the empty
+projection; native checkpoints at zero are skipped.
+
+New v3 explicit-checkpoint provenance triggers an additional full normalized
+prefix reconstruction, comparing complete checkpoint state, including dedup and
+bookless streams. If full state differs but canonical projection hashes agree,
+a second reconstruction from zero in raw mode may establish the exact state:
+every raw transaction must match the stored normalized bytes, including verified
+duplicate-trade diagnostics. Hash agreement alone never accepts the difference.
+Older v2/v3 captures lack this authorship metadata; membership, reference and
+restore-consistency checks still apply, but do not retrospectively prove that an
+explicitly supplied state equals linear reconstruction. Neither provenance
+metadata nor content hashes provide cryptographic authentication or general
+tamperproofing.
+
+Restore validates a separate candidate before replacing the projection.
 `checkpoint_status` reports restoration or the explicit incompatibility reason;
-`fallback` reconstructs from the beginning, while `reject` raises. Clock frontiers
-are also reconstructed from bounded history scans, so a restored reducer cannot
-retain a future clock. Reader iterators and indexed raw lookup avoid full-capture
-loading; seek can require linear processing but not an unbounded event list.
+`fallback` discards incompatible projected state and reconstructs from the
+beginning, while `reject` raises.
+
+Checkpoint membership and any required explicit-state reconstruction precede
+clock reconstruction on both cold and warm paths. Clock witnesses do not stand
+in for reducer, diagnostic or observer history.
+
+Clock reconstruction has a narrow warm-reader optimization. Only an exact
+`RecordingReader` with a complete, successfully verified capture and every batch
+of the checkpoint prefix still in its decoded-batch cache can supply witnesses.
+Verification proves contiguous deliveries and one manifest clock domain; the
+warm lookup checks the entire indexed prefix and each normalized file's declared
+kind/path safety. First, receive-monotonic maximum and final batches (without
+duplicate objects) then reproduce the exact clock: elapsed time is maximum minus
+first receive time, eligibility is the maximum, source reading/cursor come from
+the final delivery, and clock switches are zero. Receive times need not increase
+in delivery order. This is an O(prefix) cache/index proof, **not O(1) seek** or
+permission to skip validation.
+
+Cold/evicted prefixes, unverified or incomplete readers and generic replay sources
+use the full prefix batch scan for clock reconstruction instead; multiple-clock
+generic sources retain their frontier/switch semantics. After either path,
+deliveries following the restored checkpoint are applied through the target.
+Iterators and bounded caches avoid an unbounded event list, not linear work or
+uniform seek speed; explicit-state reconstruction can require additional passes.
+
+Reader caches are not integrity certificates. Full file hashes, index/count/
+provenance and checkpoint-reference dependencies are validated by `verify()`;
+cached evidence retains declared-file and symlink checks, including referenced
+checkpoint/auxiliary paths, rather than rehashing every file on each hit.
+The separate path-construction cache is capped at 128 entries / 256 KiB (or lower
+manifest limits), admits only paths up to 256 characters / three components, and
+rechecks symlinks on hits. Other valid paths remain uncached. This cap is distinct
+from the five evidence LRUs' per-cache count/byte budgets; neither changes
+capture limits. See [reader safety and limits](RECORDING.md).
 
 ## Derived observers and no future leakage
 
@@ -152,6 +258,13 @@ book checkpoints while retaining future derived history. Current persisted
 recorder checkpoints contain projection state, not these observer histories.
 The observer checkpoint/restore interface does not imply that runtime seek
 currently restores saved observer checkpoints.
+
+Every positive observer-backed seek replays **all deliveries from the beginning
+through the target**, even if a projection checkpoint or warm clock witnesses are
+available. Observer IDs must be unique. For each delivery, the active observer
+group receives one shared immutable book tuple, created lazily once; no tuple is
+built when no observer needs it. This shares an immutable view, not mutable
+observer state or cross-session history.
 
 `DeliveryDigestObserver` is a concrete bounded audit consumer: it counts batches
 and events and hashes exact delivered evidence in merge order. It has validated
@@ -166,6 +279,99 @@ of the frozen ledger. Opening a persisted paper audit is read-only. Explicit
 resume first reconstructs and validates a matching demo/recording prefix before
 replacing active accounting; live archives cannot resume into a new owner.
 See [Paper freeze, archive and resume](TERMINAL.md#freeze-archive-replay-and-resume).
+
+For active Paper accounting, a scoped source loss freezes the last valid prefix
+when affected active keys have pending-order or open-perpetual dependencies.
+Without those dependencies it still invalidates affected current, source and
+delayed books before arrivals can use them. An unscoped observation loss freezes
+an active run regardless of dependencies. Canonical loss keeps subscriptions and
+consumed-liquidity reservations intact; nonfreezing departures retire their keys.
+Frozen accounting retains historical observations, clock and delivery with loss
+provenance, not a later market frontier.
+
+Retained projection books, heartbeats and unrelated callbacks cannot rearm missing
+observations. A matching native book update after the boundary must establish the
+delivered Book's transaction identity and final as-of, then pass through feed
+delay. Controlled replay/recorded batches contain exactly one stream/key with
+contiguous event indexes; the whole-projection book tuple is not new evidence for
+unrelated keys. Control-only callbacks may refresh an existing observation's
+quality, not replace its accepted frontier or lexical depth. A newer same-authority
+native book update invalidates retained current, source and delayed depth even
+without a published Book. Native sequence-invalid controls also invalidate that
+authority; stale retained healthy books and heartbeats cannot repair it.
+For example, a first Coinbase heartbeat with connection sequence 0 and one
+rejected with a sequence gap can both produce an empty book tuple. Replay
+passes the matching native reducer's invalid integrity to Paper in the latter
+case. Absence alone is not a rejection of an ordinary control.
+
+Fresh configuration creates independent accounting with durable, exact creation
+inputs: ordered active book keys and the accepted Book tuple, preserving lexical
+Decimal representation. Omitted `books` captures Paper's current source observations,
+not the replay projection's retained tuple; explicit `books=()` captures no books.
+Missing or invalidated observations stay absent. Explicit in-scope Books, including
+ineligible diagnostic evidence, are retained as supplied; acceptance does not waive
+fill eligibility. For example, a trade-stream gap affecting a book may remove it
+from Paper while projection retains it. Implicit or explicitly empty configuration
+must remain bookless on reopen; explicitly supplying `(book,)` is a different
+baseline that can legitimately fill if eligible.
+
+Reconstruction uses that stored baseline, not a callback at the original creation
+delivery. A delivery-zero run activates on reset and replays delivery-zero commands;
+the core permits creation with an explicit clock, while the runtime command path
+still requires a source observation for its clock. A positive-delivery run remains
+inactive before its creation cut and activates there with its stored creation clock
+and inputs. Earlier losses cannot veto that independent run; clock equality cannot
+replace delivery authority. Feed delay is measured from creation, not the Book's
+old as-of or reopen time. Activation reschedules the exact baseline; no creation
+or later callback may backfill it with retained or future books.
+
+Paper uses its own SQLite `user_version` 3, independent of recording storage version
+3 and wire version 1. Read-only stores accept versions 2/3 without migration;
+writers accept 0/1/2/3 and upgrade 0/1/2 transactionally to 3. The immutable initial
+run and baseline are stored atomically, with a SHA-256 binding of the normalized
+initial `PaperRun` and exact lexical baseline bytes. This is consistency evidence,
+not authentication. Migration never invents missing creation inputs. Summaries and
+archives remain readable, but reconstruction fails with
+`paper_run_baseline_unavailable` for missing evidence (including legacy runs) or
+`paper_run_baseline_invalid` for malformed/inconsistent evidence or incompatible
+baseline scope. Reopen requires constructor book streams covering the baseline's
+active keys, with exact lexical descriptor matches to the run's pinned instruments
+for those keys. Transport descriptors cannot authorize other metadata versions:
+the run's captured versions seed authority, and command versions join only as
+their commands are applied. Neither a retained projection nor an archive can
+supply authority.
+
+Paper checkpoints are prefix state, not a substitute for that baseline. Restore
+checks run/revision, activation and applied-command cuts, active scope and delayed
+evidence bounds; mismatches include `checkpoint_run_revision_mismatch`,
+`checkpoint_activation_mismatch` and `checkpoint_command_cut_mismatch`. Restore
+rebuilds version authority from the run, applied commands and saved checkpoint
+instruments, never later transport descriptors or unapplied commands. These checks
+do not certify arbitrary checkpoint accounting against linear replay. Runtime
+observer-backed seek still rebuilds all deliveries; persisted recorder checkpoints
+do not contain Paper history. The correction neither repairs nor certifies old
+archives. Dynamic live cohort changes are not replayed across ownership, and live
+archives cannot resume under a new owner.
+
+Archive reads remain audit-only (`archived_not_live_projection`), with
+`archive_command_revision_superseded` when appropriate. Candidate reconstruction
+suppresses archive writes until explicit publication; unapplied future commands
+also block publication. Freeze evidence can be recorded at the unchanged accounting
+frontier, but a frozen archive is never replaced by later or unfrozen reconstruction.
+If reconstruction finds the same economic transition at a later callback, the
+original archive clock/delivery cut remains when command revision and all other
+evidence, including lexical bytes, are unchanged. Failed resume, rewind and fresh
+child configuration cannot rewrite historical accounting into an invented prefix.
+
+On opening perpetual exposure, the funding cursor uses the run's same-clock
+wall/monotonic anchor, not a later receive-wall skew, preventing that skew from
+skipping funding boundaries. Funding preflight uses the actual state left by
+preceding applied commands, not future intentions. An ambiguous over-bound estimate
+is resolved against earlier pending arrivals, in order, in an isolated accounting
+projection; genuine overflow still fails before active accounting mutation.
+A dependent source gap freezes first without funding the missing interval.
+These are Paper accounting rules; replay clock witnesses are never used to project
+observer history.
 
 ## Durable recorder leases
 

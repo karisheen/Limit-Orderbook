@@ -23,6 +23,8 @@ funding or liquidation paths; only an explicitly configured new run starts fresh
 
 from bisect import bisect_right
 from collections import OrderedDict
+from collections.abc import Collection
+from copy import copy
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from decimal import Decimal, ROUND_FLOOR, localcontext
 from hashlib import sha256
@@ -41,7 +43,14 @@ from .costs import (
     _validate_price,
     walk_book,
 )
-from .events import Control, EventEnvelope, EventEnvelopeRef, Gap, SubscriptionKey
+from .events import (
+    BookUpdate,
+    Control,
+    EventEnvelope,
+    EventEnvelopeRef,
+    Gap,
+    SubscriptionKey,
+)
 from .instruments import AssetId, Instrument, InstrumentId, native_order_constraints
 from .precision import (
     DECIMAL_CONTEXT,
@@ -67,7 +76,7 @@ from .perpetual import (
     pnl,
 )
 
-PAPER_SCHEMA_VERSION = 2
+PAPER_SCHEMA_VERSION = 3
 MAX_COMMANDS = 10_000
 MAX_RUNS = 10_000
 MAX_RUN_SUMMARY_CACHE_ENTRIES = 1000
@@ -380,6 +389,87 @@ def _decode(payload, expected):
     )
 
 
+_RunBaseline = tuple[tuple[SubscriptionKey, ...], tuple[Book, ...]]
+
+
+def _validate_run_baseline(run: PaperRun, baseline: _RunBaseline) -> None:
+    text(run.run_id)
+    text(run.source_id)
+    if run.parent_run_id is not None:
+        text(run.parent_run_id)
+    nonnegative_int(run.delivery_index)
+    # Internal construction and exact typed wire decoding establish the shape;
+    # this validator enforces the immutable creation cut and its relationships.
+    if (
+        type(run.revision) is not int
+        or run.revision != 0
+        or len(run.instruments) > MAX_INPUTS
+    ):
+        raise PaperError("paper_run_baseline_invalid")
+    keys, books = baseline
+    if len(keys) > MAX_INPUTS or len(books) > MAX_INPUTS:
+        raise PaperError("paper_run_baseline_invalid")
+    instruments = {item.instrument_id: item for item in run.instruments}
+    active = set(keys)
+    if (
+        len(instruments) != len(run.instruments)
+        or len(active) != len(keys)
+        or len({book.key for book in books}) != len(books)
+    ):
+        raise PaperError("paper_run_baseline_invalid")
+    for key in keys:
+        instrument = instruments.get(key.instrument_id)
+        if (
+            key.channel != "book"
+            or instrument is None
+            or key.venue != instrument.venue
+            or key.api_family != instrument.api_family
+        ):
+            raise PaperError("paper_run_baseline_invalid")
+    for book in books:
+        if book.key not in active or book.instrument_id != book.key.instrument_id:
+            raise PaperError("paper_run_baseline_invalid")
+        # Different clocks and old/ineligible metadata remain historical evidence,
+        # not executable permission. Compare only clocks whose ordering is known.
+        if (
+            book.asof.clock_id == run.created_at.clock_id
+            and book.asof.receive_mono_ns > run.created_at.mono_ns
+        ):
+            raise PaperError("paper_run_baseline_invalid")
+        if book.quality.clock_id == run.created_at.clock_id and any(
+            stamp is not None and stamp > run.created_at.mono_ns
+            for stamp in (
+                book.quality.last_transport_mono_ns,
+                book.quality.last_book_observation_mono_ns,
+                book.quality.last_book_change_mono_ns,
+                book.quality.last_healthy_observation_mono_ns,
+            )
+        ):
+            raise PaperError("paper_run_baseline_invalid")
+    if run.config.feed_latency_ns:
+        if len(books) > MAX_DELAYED_BOOKS:
+            raise PaperError("feed_latency_queue_limit")
+        if sum(_book_retained_bytes(book) for book in books) > MAX_DELAYED_BOOK_BYTES:
+            raise PaperError("feed_latency_byte_limit")
+
+
+def _baseline_run_payload(run: PaperRun) -> bytes:
+    # Normalize the decoded run shape, not Decimal scale or durable evidence.
+    # Decimal's exponent spelling must not inherit the caller's capitals setting.
+    with localcontext(DECIMAL_CONTEXT):
+        return _encode(run)
+
+
+def _baseline_digest(run_payload: bytes, payload: bytes) -> str:
+    # The identity is the normalized initial run, the evidence is exact lexical
+    # wire bytes. Length framing prevents ambiguous concatenated identities.
+    digest = sha256(b"paper-run-baseline-v1\0")
+    digest.update(len(run_payload).to_bytes(8, "big"))
+    digest.update(run_payload)
+    digest.update(payload)
+    return digest.hexdigest()
+
+
 def _later(at: ClockReading, duration: int) -> ClockReading:
     return ClockReading(
         at.clock_id,
@@ -401,14 +491,14 @@ class PaperStore:
             if read_only:
                 # Historical readers never create, migrate, or change pragmas.
                 version = self._db.execute("PRAGMA user_version").fetchone()[0]
-                if version != PAPER_SCHEMA_VERSION:
+                if version not in (2, PAPER_SCHEMA_VERSION):
                     raise ValueError("unsupported paper schema")
             else:
                 self._db.execute("PRAGMA foreign_keys=ON")
                 with self._db:
                     self._db.execute("BEGIN IMMEDIATE")
                     version = self._db.execute("PRAGMA user_version").fetchone()[0]
-                    if version not in (0, 1, PAPER_SCHEMA_VERSION):
+                    if version not in (0, 1, 2, PAPER_SCHEMA_VERSION):
                         raise ValueError("unsupported paper schema")
                     self._db.execute(
                         "CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, source_id TEXT NOT NULL, revision INTEGER NOT NULL, payload BLOB NOT NULL)"
@@ -422,10 +512,14 @@ class PaperStore:
                     self._db.execute(
                         "CREATE TABLE IF NOT EXISTS archives (run_id TEXT PRIMARY KEY REFERENCES runs(run_id), revision INTEGER NOT NULL, delivery_index TEXT NOT NULL, clock_id TEXT NOT NULL, mono_ns TEXT NOT NULL, payload BLOB NOT NULL)"
                     )
-                    self._db.execute("PRAGMA user_version=2")
+                    self._db.execute(
+                        "CREATE TABLE IF NOT EXISTS run_baselines (run_id TEXT PRIMARY KEY REFERENCES runs(run_id), payload BLOB NOT NULL, digest TEXT NOT NULL)"
+                    )
+                    self._db.execute("PRAGMA user_version=3")
         except BaseException:
             self._db.close()
             raise
+        self._schema_version = version if read_only else PAPER_SCHEMA_VERSION
         self._run_summaries: OrderedDict[str, tuple[bytes, PaperRunSummary, int]] = (
             OrderedDict()
         )
@@ -537,8 +631,23 @@ class PaperStore:
                 archived = self._db.execute(
                     "SELECT payload FROM archives WHERE run_id=?", (run.run_id,)
                 ).fetchone()
-                if "paper_frozen" in _decode(archived[0], PaperSnapshot).reasons:
+                archived_snapshot = _decode(archived[0], PaperSnapshot)
+                if "paper_frozen" in archived_snapshot.reasons:
                     return False
+                if run.revision == revision:
+                    # Replay can discover the same transition at a later callback.
+                    # Keep its original frontier unless any other evidence changed.
+                    normalized = replace(
+                        snapshot,
+                        at=archived_snapshot.at,
+                        delivery_index=archived_snapshot.delivery_index,
+                    )
+                    if normalized == archived_snapshot:
+                        prior_payload = archived[0]
+                        if isinstance(prior_payload, str):
+                            prior_payload = prior_payload.encode("utf-8")
+                        if _encode(normalized) == prior_payload:
+                            return False
             # Serialize only after transactional stale/backward rejection.
             payload = _encode(snapshot)
             self._db.execute(
@@ -554,15 +663,41 @@ class PaperStore:
             )
             return True
 
-    def _load(self, run_id: str) -> tuple[PaperRun, tuple[PaperCommand, ...]]:
+    def _load(
+        self, run_id: str
+    ) -> tuple[PaperRun, tuple[PaperCommand, ...], _RunBaseline]:
         with self._db:
             self._db.execute("BEGIN")
             row = self._db.execute(
-                "SELECT payload,revision FROM runs WHERE run_id=?", (run_id,)
+                "SELECT payload,revision,source_id FROM runs WHERE run_id=?", (run_id,)
             ).fetchone()
             if row is None:
                 raise PaperError("unknown_run")
-            run = replace(_decode(row[0], PaperRun), revision=row[1])
+            if self._schema_version < 3:
+                raise PaperError("paper_run_baseline_unavailable")
+            evidence = self._db.execute(
+                "SELECT payload,digest FROM run_baselines WHERE run_id=?", (run_id,)
+            ).fetchone()
+            if evidence is None:
+                raise PaperError("paper_run_baseline_unavailable")
+            try:
+                run = _decode(row[0], PaperRun)
+                payload, digest = evidence
+                if (
+                    run.run_id != run_id
+                    or run.source_id != row[2]
+                    or type(row[1]) is not int
+                    or not 0 <= row[1] <= MAX_COMMANDS
+                    or type(payload) is not bytes
+                    or type(digest) is not str
+                    or _baseline_digest(_baseline_run_payload(run), payload) != digest
+                ):
+                    raise PaperError("paper_run_baseline_invalid")
+                baseline = _decode(payload, _RunBaseline)
+                _validate_run_baseline(run, baseline)
+            except (ValueError, TypeError) as exc:
+                raise PaperError("paper_run_baseline_invalid") from exc
+            run = replace(run, revision=row[1])
             commands = tuple(
                 _decode(r[0], PaperCommand)
                 for r in self._db.execute(
@@ -572,7 +707,7 @@ class PaperStore:
             )
             if len(commands) != run.revision or len(commands) > MAX_COMMANDS:
                 raise PaperError("invalid_command_history")
-            return run, commands
+            return run, commands, baseline
 
     def _revision(self, run_id: str) -> int:
         row = self._db.execute(
@@ -582,8 +717,11 @@ class PaperStore:
             raise PaperError("unknown_run")
         return row[0]
 
-    def _create(self, run: PaperRun) -> None:
+    def _create(self, run: PaperRun, baseline: _RunBaseline) -> None:
+        _validate_run_baseline(run, baseline)
         payload = _encode(run)
+        baseline_payload = _encode(baseline)
+        digest = _baseline_digest(_baseline_run_payload(run), baseline_payload)
         with self._db:
             self._db.execute("BEGIN IMMEDIATE")
             if self._db.execute("SELECT count(*) FROM runs").fetchone()[0] >= MAX_RUNS:
@@ -591,6 +729,10 @@ class PaperStore:
             self._db.execute(
                 "INSERT INTO runs VALUES(?,?,?,?)",
                 (run.run_id, run.source_id, 0, payload),
+            )
+            self._db.execute(
+                "INSERT INTO run_baselines VALUES(?,?,?)",
+                (run.run_id, baseline_payload, digest),
             )
 
     def _append(self, run: PaperRun, command: PaperCommand) -> None:
@@ -640,29 +782,52 @@ class PaperEngine:
         self._active = {s.key for s in streams if s.key.channel == "book"}
         self._run: PaperRun | None
         self._commands: tuple[PaperCommand, ...]
-        self._run, self._commands = (
-            (None, ()) if run_id is None else store._load(run_id)
+        self._baseline: _RunBaseline | None
+        self._run, self._commands, self._baseline = (
+            (None, (), None) if run_id is None else store._load(run_id)
         )
         if self._run is not None and self._run.source_id != source_id:
             raise PaperError("run_source_mismatch")
-        if self._run is not None:
-            for instrument in self._run.instruments:
-                self._metadata.setdefault(instrument.instrument_id, instrument)
+        if self._baseline is not None:
+            active = set(self._baseline[0])
+            if not active <= self._active:
+                raise PaperError("paper_run_baseline_invalid")
+            assert self._run is not None
+            pinned = {item.instrument_id: item for item in self._run.instruments}
+            for stream in streams:
+                if stream.key in active and _encode(stream.instrument) != _encode(
+                    pinned[stream.instrument.instrument_id]
+                ):
+                    raise PaperError("paper_run_baseline_invalid")
+        self._initial_streams = self._streams
         self.reset()
 
     def reset(self) -> None:
-        self._metadata = dict(self._initial_metadata)
-        if self._run is not None:
-            self._metadata.update(
-                (item.instrument_id, item) for item in self._run.instruments
-            )
-        self._rebuild_metadata_versions()
+        self._streams = self._initial_streams
+        self._active = (
+            set(self._baseline[0])
+            if self._baseline is not None
+            else {
+                stream.key for stream in self._streams if stream.key.channel == "book"
+            }
+        )
+        self._metadata = (
+            dict(self._initial_metadata)
+            if self._run is None
+            else {item.instrument_id: item for item in self._run.instruments}
+        )
+        self._applied = 0
+        # Constructor subscriptions describe transport, not creation authority.
+        # A new run may also pin metadata newer than its retained streams.
+        self._metadata_versions = {
+            (item.instrument_id, item.metadata_version): item
+            for item in self._metadata.values()
+        }
         self._clock_mismatch = False
         self._frozen_reason: str | None = None
         self._archive_dirty = False
         self._at: ClockReading | None = None
         self._delivery = 0
-        self._applied = 0
         self._activated = False
         self._books: dict[SubscriptionKey, Book] = {}
         self._source_books: dict[SubscriptionKey, Book] = {}
@@ -677,22 +842,27 @@ class PaperEngine:
         self._fill_level_count = 0
         self._positions: dict[tuple[str, AssetId], PaperPosition] = {}
         self._reset_perpetual()
+        if self._run is not None and self._run.delivery_index == 0:
+            self._replay_commands(0)
 
     def _rebuild_metadata_versions(self) -> None:
-        # Bound retained versions to durable command/run evidence and current
-        # subscriptions; cohort changes without commands do not grow history.
-        instruments = list(self._initial_metadata.values())
-        if self._run is not None:
-            instruments.extend(self._run.instruments)
-        instruments.extend(
-            command.instrument
-            for command in self._commands
-            if command.instrument is not None
-        )
-        instruments.extend(stream.instrument for stream in self._streams)
+        # Reopening and later replacement streams are transport, not authority
+        # for a restored prefix. Restore adds its saved instruments separately.
         self._metadata_versions = {
-            (item.instrument_id, item.metadata_version): item for item in instruments
+            (item.instrument_id, item.metadata_version): item
+            for item in (
+                self._initial_metadata.values()
+                if self._run is None
+                else self._run.instruments
+            )
         }
+        for index in range(self._applied):
+            command = self._commands[index]
+            instrument = command.instrument
+            if instrument is not None:
+                self._metadata_versions[
+                    (instrument.instrument_id, instrument.metadata_version)
+                ] = instrument
 
     def _activate(self, now: ClockReading, delivery: int) -> None:
         if self._run is None or self._activated:
@@ -702,8 +872,11 @@ class PaperEngine:
             return
         if run.created_at.clock_id != now.clock_id:
             return
-        if delivery == run.delivery_index and now.mono_ns < run.created_at.mono_ns:
+        if now.mono_ns < run.created_at.mono_ns:
             return
+        assert self._baseline is not None
+        self._active = set(self._baseline[0])
+        self._metadata.update((item.instrument_id, item) for item in run.instruments)
         self._balances = {
             (b.venue, b.asset_id): b.available for b in run.config.balances
         }
@@ -727,16 +900,15 @@ class PaperEngine:
                     ZERO,
                 )
         self._activated = True
-        baseline = tuple(self._source_books.values())
-        # Activation reschedules the observed baseline under this run's latency.
+        # Activation reschedules the durable baseline under this run's latency.
         # The steady-state identity fastpath must not treat it as still scheduled.
         self._source_books.clear()
         self._books.clear()
         self._delayed.clear()
         self._delayed_bytes = 0
         self._reservations.clear()
-        for book in baseline:
-            self._schedule(book, now)
+        for book in self._baseline[1]:
+            self._schedule(book, run.created_at)
 
     @property
     def frozen_reason(self) -> str | None:
@@ -760,13 +932,25 @@ class PaperEngine:
         affected_keys: frozenset[SubscriptionKey] | None = None,
         at: ClockReading | None = None,
     ) -> bool:
-        """Owner-only loss boundary; never advance or infer missing accounting.
+        """Invalidate lost observations, preserving any dependent financial prefix."""
+        if self._observation_gap(reason, affected_keys=affected_keys, at=at):
+            return True
+        self._invalidate_books(
+            frozenset((*self._books, *self._source_books))
+            if affected_keys is None
+            else affected_keys
+        )
+        self._flush_archive()
+        return False
 
-        Global analytical loss fences every activated run. Scoped loss matters
-        only to native book dependencies of pending orders or open perpetuals.
-        Spot inventory marks alone are not path-dependent accounting. Provenance
-        lives in the existing durable frozen reason, not a new wire schema.
-        """
+    def _observation_gap(
+        self,
+        reason: str,
+        *,
+        affected_keys: frozenset[SubscriptionKey] | None = None,
+        at: ClockReading | None = None,
+    ) -> bool:
+        """Preflight a loss without discarding observations before other guards."""
         text(reason)
         if self._frozen_reason is not None:
             return True
@@ -833,11 +1017,16 @@ class PaperEngine:
         at: ClockReading | None,
     ) -> None:
         """Retire execution inputs at a loss/departure cut, without advancing time."""
-        if self.observation_gap(reason, affected_keys=keys, at=at):
+        if self._observation_gap(reason, affected_keys=keys, at=at):
             # A frozen run retains its exact historical marks and checkpoint.
             # It cannot execute again; a new run installs its own explicit scope.
             return
         self._active.difference_update(keys)
+        self._invalidate_books(keys)
+        self._flush_archive()
+
+    def _invalidate_books(self, keys: Collection[SubscriptionKey]) -> None:
+        """Discard lost observations without retiring scope or replenishing depth."""
         for key in keys:
             self._books.pop(key, None)
             self._source_books.pop(key, None)
@@ -846,13 +1035,15 @@ class PaperEngine:
             _book_retained_bytes(item.book) for item in self._delayed
         )
         self._archive_dirty = True
-        self._flush_archive()
 
-    def _event_gap(self, event: EventEnvelope, delivery: int) -> bool:
+    def _event_gap(
+        self, event: EventEnvelope, delivery: int
+    ) -> frozenset[SubscriptionKey] | None:
+        """Return the invalidated scope, or None if accounting must stay frozen."""
         payload = event.payload
         if isinstance(payload, Gap):
             if not payload.continuity_lost:
-                return False
+                return frozenset()
             streams = frozenset((event.stream_id, *payload.affected_streams))
             keys = frozenset(
                 stream.key
@@ -877,8 +1068,8 @@ class PaperEngine:
             )
             reason = f"canonical_{payload.kind}:{payload.reason_code}"
         else:
-            return False
-        return self.observation_gap(
+            return frozenset()
+        if self._observation_gap(
             f"{reason}:delivery={delivery}:stream={event.stream_id}"
             f":session={event.session_id}:segment={event.segment_id}"
             f":connection={event.connection_id}:epoch={event.connection_epoch}"
@@ -887,7 +1078,9 @@ class PaperEngine:
             at=ClockReading(
                 event.clock_id, event.receive_mono_ns, event.receive_wall_ns
             ),
-        )
+        ):
+            return None
+        return keys
 
     def configure(
         self,
@@ -934,21 +1127,28 @@ class PaperEngine:
             self._run.run_id if self._run else None,
             tuple(metadata.values()),
         )
-        self.store._create(run)
-        if streams is not None:
-            self._streams = tuple(streams)
-            self._initial_metadata = dict(metadata)
-            self._active = {
-                stream.key for stream in streams if stream.key.channel == "book"
-            }
-        books = tuple(self._source_books.values()) if books is None else tuple(books)
-        self._run, self._commands = run, ()
+        effective_streams = self._streams if streams is None else tuple(streams)
+        active = tuple(
+            dict.fromkeys(
+                stream.key
+                for stream in effective_streams
+                if stream.key.channel == "book"
+                and (streams is not None or stream.key in self._active)
+            )
+        )
+        accepted = tuple(
+            book
+            for book in (self._source_books.values() if books is None else books)
+            if book.key in active
+        )
+        baseline: _RunBaseline = active, accepted
+        self.store._create(run, baseline)
+        self._initial_streams = effective_streams
+        self._initial_metadata = dict(metadata)
+        self._run, self._commands, self._baseline = run, (), baseline
         self.reset()
         self._delivery, self._at = delivery_index, now
         self._activate(now, delivery_index)
-        # A new run is a new simulation; available baseline is not invented history.
-        for book in books:
-            self._schedule(book, now)
         self._advance(now)
         self._archive_dirty = True
         self._flush_archive()
@@ -1131,19 +1331,24 @@ class PaperEngine:
             and not self._activated
             and cutoff >= self._run.delivery_index
         ):
+            # Creation authority is independent of retained replay projections.
+            self._funding_capacity_guard(self._run.created_at)
             self._activate(self._run.created_at, self._run.delivery_index)
             self._advance(self._run.created_at)
         while self._applied < len(self._commands):
             command = self._commands[self._applied]
             if command.delivery_index > cutoff:
                 break
+            # Match _record: only the preceding commands' actual state can
+            # require funding, not the unapplied intentions in this replay cut.
+            self._funding_capacity_guard(command.at)
             self._apply_command(command)
             self._applied += 1
 
     def initialize_books(self, books: tuple[Book, ...], now: ClockReading) -> None:
-        if self._at is not None:
+        if self._run is not None or self._at is not None:
             raise PaperError("baseline_already_initialized")
-        self._funding_capacity_guard(now, command_cutoff=self._delivery)
+        self._funding_capacity_guard(now)
         self._at = now
         self._activate(now, self._delivery)
         for book in books:
@@ -1152,7 +1357,14 @@ class PaperEngine:
         self._replay_commands(self._delivery)
         self._flush_archive()
 
-    def on_batch(self, batch: RecordedBatch, books: tuple[Book, ...], clock) -> None:
+    def on_batch(
+        self,
+        batch: RecordedBatch,
+        books: tuple[Book, ...],
+        clock,
+        *,
+        bookless_invalid: bool = False,
+    ) -> None:
         if self._frozen_reason is not None:
             return
         now = clock.reading
@@ -1178,24 +1390,27 @@ class PaperEngine:
             in ("reset", "disconnect", "source_change", "rejection")
             for event in batch.events
         )
-        # Keep healthy-delivery funding preflight atomic. A discontinuity instead
-        # replays only the already-complete prefix before checking dependencies.
+        # Healthy deliveries preflight existing exposure before replay. A loss
+        # must first freeze any dependent prefix, without funding its missing interval.
         if not discontinuity:
-            self._funding_capacity_guard(now, command_cutoff=batch.delivery_index)
+            self._funding_capacity_guard(now)
         self._replay_commands(batch.delivery_index - 1)
+        invalidated: dict[SubscriptionKey, int] | None = None
         if discontinuity:
-            if any(
-                self._event_gap(event, batch.delivery_index) for event in batch.events
-            ):
-                return
+            invalidated = {}
+            for index, event in enumerate(batch.events):
+                keys = self._event_gap(event, batch.delivery_index)
+                if keys is None:
+                    return
+                for key in keys:
+                    invalidated[key] = index
             if self._at is not None and self._at.clock_id != now.clock_id:
-                if self.observation_gap(
+                if self._observation_gap(
                     "source_clock_changed",
                     affected_keys=frozenset(self._active),
                     at=now,
                 ):
                     return
-            self._funding_capacity_guard(now, command_cutoff=batch.delivery_index)
         if (
             self._at is not None
             and self._at.clock_id == now.clock_id
@@ -1205,14 +1420,192 @@ class PaperEngine:
             # The newly delivered book was not available at that earlier stamp.
             now = self._at
         self._funding_capacity_guard(now)
+        # Invalidate only after every loss/clock and capacity preflight succeeds.
+        # Unlike departure, a canonical gap leaves subscriptions active.
+        if invalidated:
+            self._invalidate_books(invalidated)
         # Arrivals strictly before this delivery see only the previous observations.
         self._advance(now, inclusive=False)
         self._delivery = batch.delivery_index
+        # Each recorded batch belongs to one stream/key; books is the whole
+        # projection, not fresh evidence for its unrelated keys.
+        batch_key = batch.events[0].key if batch.events else None
+        published = False
         for book in books:
+            if book.key != batch_key:
+                continue
+            published = True
+            previous = self._source_books.get(book.key)
+            if previous is book:
+                continue
+            if not self._batch_observes_book(
+                batch, book, invalidated.get(book.key, -1) if invalidated else -1
+            ):
+                if previous is None:
+                    # Missing observations stay missing across callbacks and restores.
+                    # Only explicit baseline APIs may admit a book without its update.
+                    continue
+                # Integrity recovery needs an accepted native observation; a
+                # retained healthy projection cannot repair an explicit loss.
+                if (
+                    previous.quality.integrity != "valid"
+                    and book.quality.integrity == "valid"
+                ):
+                    continue
+                # Controls and rejected updates may refresh the same observation's
+                # quality, but retained projection depth is not a new observation.
+                if (
+                    book.instrument_id != previous.instrument_id
+                    or book.metadata_version != previous.metadata_version
+                    or book.segment_id != previous.segment_id
+                    or book.connection_epoch != previous.connection_epoch
+                    or book.revision != previous.revision
+                    or book.asof != previous.asof
+                    or book.bids is not previous.bids
+                    and book.bids != previous.bids
+                    or book.asks is not previous.asks
+                    and book.asks != previous.asks
+                ):
+                    if self._batch_invalidates_book(batch, book, previous):
+                        # The rejected candidate invalidates this authority, not
+                        # just the reducer's older depth. Discard execution and
+                        # queued liquidity without adopting or mixing that depth.
+                        self._invalidate_books((book.key,))
+                    continue
+                if (
+                    book.asof is not previous.asof
+                    or book.bids is not previous.bids
+                    or book.asks is not previous.asks
+                ):
+                    # Equal reconstructed depth may use different Decimal scales;
+                    # a quality refresh retains the accepted immutable inputs.
+                    if book.quality == previous.quality:
+                        continue
+                    book = previous._with_quality(book.quality)
             self._schedule(book, now)
+        if not published and batch_key is not None:
+            previous = self._source_books.get(batch_key)
+            if previous is not None and self._batch_invalidates_book(
+                batch, None, previous, bookless_invalid=bookless_invalid
+            ):
+                # A fresh reducer can reject an update or control without
+                # publishing a book. Explicit and delayed depth cannot survive
+                # that current authority's integrity loss.
+                self._invalidate_books((batch_key,))
         self._advance(now)
         self._replay_commands(self._delivery)
         self._flush_archive()
+
+    def _batch_invalidates_book(
+        self,
+        batch: RecordedBatch,
+        book: Book | None,
+        previous: Book,
+        *,
+        bookless_invalid: bool = False,
+    ) -> bool:
+        """Recognize current native rejection evidence for retained authority."""
+        if not batch.events:
+            return False
+        if book is None and not bookless_invalid:
+            # Without explicit native invalidity, only a refused update supplies
+            # evidence of loss; an ordinary bookless control does not.
+            event = next(
+                (
+                    item
+                    for item in reversed(batch.events)
+                    if isinstance(item.payload, BookUpdate)
+                ),
+                None,
+            )
+            if event is None:
+                return False
+        else:
+            if book is not None and book.quality.integrity != "invalid":
+                return False
+            # Native sequence checks can reject a heartbeat or other non-book
+            # payload, with or without a previously published native book.
+            event = batch.events[-1]
+        authority = (
+            event.key,
+            event.segment_id,
+            event.connection_epoch,
+            event.instrument_metadata_version,
+            event.session_id,
+            event.clock_id,
+        )
+        if authority != (
+            previous.key,
+            previous.segment_id,
+            previous.connection_epoch,
+            previous.metadata_version,
+            previous.asof.session_id,
+            previous.asof.clock_id,
+        ):
+            return False
+        order = (event.ingest_ordinal, event.event_index)
+        if order <= (
+            previous.asof.ingest_ordinal,
+            previous.asof.event_index,
+        ):
+            return False
+        if book is not None and (
+            authority
+            != (
+                book.key,
+                book.segment_id,
+                book.connection_epoch,
+                book.metadata_version,
+                book.asof.session_id,
+                book.asof.clock_id,
+            )
+            or order <= (book.asof.ingest_ordinal, book.asof.event_index)
+        ):
+            return False
+        return any(
+            stream.stream_id == event.stream_id and stream.key == previous.key
+            for stream in self._streams
+        )
+
+    @staticmethod
+    def _batch_observes_book(batch: RecordedBatch, book: Book, after: int) -> bool:
+        """Require a native post-boundary update and its final transaction asof."""
+        last = None
+        asof = book.asof
+        for index in range(len(batch.events) - 1, after, -1):
+            event = batch.events[index]
+            if event.key != book.key:
+                continue
+            if (
+                event.segment_id != book.segment_id
+                or event.connection_epoch != book.connection_epoch
+                or event.instrument_metadata_version != book.metadata_version
+                or event.session_id != asof.session_id
+                or event.ingest_ordinal != asof.ingest_ordinal
+                or event.clock_id != asof.clock_id
+            ):
+                return False
+            if last is None:
+                # Reducers publish the transaction's final event as asof, which
+                # can be a non-book event following the accepted book update.
+                if (
+                    event.event_index != asof.event_index
+                    or event.exchange_event_wall_ns != asof.exchange_event_wall_ns
+                    or event.receive_wall_ns != asof.receive_wall_ns
+                    or event.receive_mono_ns != asof.receive_mono_ns
+                ):
+                    return False
+                last = event
+            elif (
+                event.stream_id != last.stream_id
+                or event.connection_id != last.connection_id
+                or event.source_mode != last.source_mode
+                or event.event_index >= last.event_index
+            ):
+                return False
+            if isinstance(event.payload, BookUpdate):
+                return True
+        return False
 
     def replace_streams(
         self,
@@ -1235,7 +1628,7 @@ class PaperEngine:
         departed = self._active - {
             stream.key for stream in streams if stream.key.channel == "book"
         }
-        if departed and self.observation_gap(
+        if departed and self._observation_gap(
             "observation_departure", affected_keys=frozenset(departed), at=now
         ):
             return
@@ -1246,6 +1639,11 @@ class PaperEngine:
             (s.instrument.instrument_id, s.instrument) for s in streams
         )
         self._rebuild_metadata_versions()
+        for stream in streams:
+            instrument = stream.instrument
+            self._metadata_versions[
+                (instrument.instrument_id, instrument.metadata_version)
+            ] = instrument
         self._active = {s.key for s in streams if s.key.channel == "book"}
         self._books = {
             key: book for key, book in self._books.items() if key in self._active
@@ -1867,6 +2265,64 @@ class PaperEngine:
             self._run.run_id if self._run else None
         ) or value.revision != (self._run.revision if self._run else 0):
             raise PaperError("checkpoint_run_revision_mismatch")
+        run = self._run
+        if (
+            value.applied < 0
+            or value.applied > len(self._commands)
+            or value.delivery_index < 0
+            or value.activated
+            and (
+                run is None
+                or value.delivery_index < run.delivery_index
+                or value.at is None
+                or value.at.clock_id == run.created_at.clock_id
+                and value.at.mono_ns < run.created_at.mono_ns
+            )
+            or not value.activated
+            and (
+                value.applied
+                or value.balances
+                or value.orders
+                or value.fills
+                or value.positions
+                or value.reservations
+                or value.perpetual_positions
+                or value.funding_payments
+                or value.funding_cursors
+                or value.liquidations
+                or run is not None
+                and value.delivery_index >= run.delivery_index
+            )
+        ):
+            raise PaperError("checkpoint_activation_mismatch")
+        if any(
+            self._commands[index].delivery_index > value.delivery_index
+            for index in range(value.applied)
+        ) or (
+            value.activated
+            and value.applied < len(self._commands)
+            and self._commands[value.applied].delivery_index <= value.delivery_index
+        ):
+            raise PaperError("checkpoint_command_cut_mismatch")
+        active = self._active
+        if not value.activated and self._baseline is not None:
+            active = set(self._baseline[0])
+        available = {
+            stream.key for stream in self._streams if stream.key.channel == "book"
+        }
+        if (
+            not active <= available
+            or any(book.key not in active for book in value.books)
+            or any(book.key not in active for book in value.source_books)
+            or any(item.book.key not in active for item in value.delayed)
+        ):
+            raise PaperError("paper_run_baseline_invalid")
+        delayed_bytes = sum(_book_retained_bytes(item.book) for item in value.delayed)
+        if len(value.delayed) > MAX_DELAYED_BOOKS:
+            raise PaperError("feed_latency_queue_limit")
+        if delayed_bytes > MAX_DELAYED_BOOK_BYTES:
+            raise PaperError("feed_latency_byte_limit")
+        self._active = active
         self._applied, self._delivery, self._at, self._activated = (
             value.applied,
             value.delivery_index,
@@ -1884,11 +2340,7 @@ class PaperEngine:
         self._books = {book.key: book for book in value.books}
         self._source_books = {book.key: book for book in value.source_books}
         self._delayed = list(value.delayed)
-        self._delayed_bytes = sum(
-            _book_retained_bytes(item.book) for item in self._delayed
-        )
-        if self._delayed_bytes > MAX_DELAYED_BOOK_BYTES:
-            raise PaperError("feed_latency_byte_limit")
+        self._delayed_bytes = delayed_bytes
         self._reservations = {
             (item.key.instrument_id, item.side, item.price): item
             for item in value.reservations
@@ -2096,7 +2548,6 @@ class PaperEngine:
         now: ClockReading,
         *,
         inclusive: bool = True,
-        command_cutoff: int | None = None,
     ) -> None:
         """Bound catch-up before projection mutation; never discard due payments."""
         if self._frozen_reason is not None:
@@ -2107,74 +2558,92 @@ class PaperEngine:
         if origin.wall_ns is None or now.clock_id != origin.clock_id:
             return
         target = origin.wall_ns + now.mono_ns - origin.mono_ns - (0 if inclusive else 1)
-        if command_cutoff is not None:
-            for index in range(self._applied, len(self._commands)):
-                command = self._commands[index]
-                if command.delivery_index > command_cutoff:
-                    break
-                if command.at.clock_id == origin.clock_id:
-                    target = max(
-                        target, origin.wall_ns + command.at.mono_ns - origin.mono_ns
-                    )
-        pending: dict[InstrumentId, int] = {}
-        for order in self._orders.values():
-            if (
-                order.status == "pending"
-                and order.arrival_at.clock_id == origin.clock_id
-            ):
-                wall = origin.wall_ns + order.arrival_at.mono_ns - origin.mono_ns
-                if wall <= target:
-                    iid = order.request.instrument_id
-                    pending[iid] = min(pending.get(iid, wall), wall)
-        if command_cutoff is not None:
-            latency = (
-                self._run.config.decision_latency_ns + self._run.config.order_latency_ns
-            )
-            for index in range(self._applied, len(self._commands)):
-                command = self._commands[index]
-                if command.delivery_index > command_cutoff:
-                    break
+        projection = self
+        while True:
+            pending: dict[InstrumentId, int] = {}
+            arrival: ClockReading | None = None
+            for order in projection._orders.values():
                 if (
-                    command.request is not None
-                    and command.at.clock_id == origin.clock_id
+                    order.status == "pending"
+                    and order.arrival_at.clock_id == origin.clock_id
                 ):
-                    wall = (
-                        origin.wall_ns + command.at.mono_ns + latency - origin.mono_ns
-                    )
+                    wall = origin.wall_ns + order.arrival_at.mono_ns - origin.mono_ns
                     if wall <= target:
-                        iid = command.request.instrument_id
+                        iid = order.request.instrument_id
                         pending[iid] = min(pending.get(iid, wall), wall)
-        active = {
-            p.instrument_id for p in self._perpetual_positions.values() if p.quantity
-        }
-        capacity = MAX_PERPETUAL_RECORDS - len(self._funding_payments)
-        for model in self._run.config.funding_models:
-            if model.instrument_id in active:
-                through = self._funding_cursors.get(model.instrument_id, origin.wall_ns)
-            elif model.instrument_id in pending:
-                through = pending[model.instrument_id]
-            else:
-                continue
-            if model.mode == "periodic":
-                assert model.first_wall_ns is not None
-                assert model.interval_ns is not None
-                first = (
-                    model.first_wall_ns
-                    + max(0, (through - model.first_wall_ns) // model.interval_ns + 1)
-                    * model.interval_ns
-                )
-                count = max(0, (target - first) // model.interval_ns + 1)
-            elif model.mode == "events":
-                count = max(
-                    0,
-                    bisect_right(model.events, target, key=lambda e: e.wall_ns)
-                    - bisect_right(model.events, through, key=lambda e: e.wall_ns),
-                )
-            else:
-                count = 0
-            capacity -= count
-            if capacity < 0:
+                        if order.arrival_at.mono_ns < now.mono_ns and (
+                            arrival is None
+                            or order.arrival_at.mono_ns < arrival.mono_ns
+                        ):
+                            arrival = order.arrival_at
+            active = {
+                p.instrument_id
+                for p in projection._perpetual_positions.values()
+                if p.quantity
+            }
+            capacity = MAX_PERPETUAL_RECORDS - len(projection._funding_payments)
+            for model in self._run.config.funding_models:
+                if model.instrument_id in active:
+                    through = projection._funding_cursors.get(
+                        model.instrument_id, origin.wall_ns
+                    )
+                elif model.instrument_id in pending:
+                    through = pending[model.instrument_id]
+                else:
+                    continue
+                if model.mode == "periodic":
+                    assert model.first_wall_ns is not None
+                    assert model.interval_ns is not None
+                    first = (
+                        model.first_wall_ns
+                        + max(
+                            0, (through - model.first_wall_ns) // model.interval_ns + 1
+                        )
+                        * model.interval_ns
+                    )
+                    count = max(0, (target - first) // model.interval_ns + 1)
+                elif model.mode == "events":
+                    count = max(
+                        0,
+                        bisect_right(model.events, target, key=lambda e: e.wall_ns)
+                        - bisect_right(model.events, through, key=lambda e: e.wall_ns),
+                    )
+                else:
+                    count = 0
+                capacity -= count
+            if capacity >= 0:
+                return
+            if arrival is None:
                 raise PaperError("funding_catchup_limit")
+            if projection is self:
+                projection = self._funding_projection()
+            # Pending orders can open or close exposure, so resolve an overflowing
+            # upper bound at the earliest arrival before rejecting it. At that
+            # cut no pending opening can owe funding yet, and no pending close
+            # can avoid funding already due. _advance's guard therefore rejects
+            # real active overflow without another staged projection. Financial
+            # work is bounded by the normal record limits; elapsed empty funding
+            # intervals are never scanned.
+            projection._advance(arrival)
+
+    def _funding_projection(self) -> "PaperEngine":
+        """Isolate the mutable ledger used by rare ambiguous capacity checks."""
+        projection = copy(self)
+        projection._metadata = self._metadata.copy()
+        projection._books = self._books.copy()
+        projection._source_books = self._source_books.copy()
+        projection._delayed = self._delayed.copy()
+        projection._reservations = self._reservations.copy()
+        projection._balances = self._balances.copy()
+        projection._orders = self._orders.copy()
+        projection._fills = self._fills.copy()
+        projection._positions = self._positions.copy()
+        projection._perpetual_positions = self._perpetual_positions.copy()
+        projection._funding_payments = self._funding_payments.copy()
+        projection._funding_cursors = self._funding_cursors.copy()
+        projection._liquidations = self._liquidations.copy()
+        projection._liquidation_last = self._liquidation_last.copy()
+        return projection
 
     def _next_funding(
         self,
@@ -2637,7 +3106,12 @@ class PaperEngine:
         self._perpetual_positions[key] = position
         if previous is None or not previous.quantity:
             assert at.wall_ns is not None
-            self._funding_cursors[instrument.instrument_id] = at.wall_ns
+            origin = self._run.created_at
+            self._funding_cursors[instrument.instrument_id] = (
+                origin.wall_ns + at.mono_ns - origin.mono_ns
+                if origin.wall_ns is not None and at.clock_id == origin.clock_id
+                else at.wall_ns
+            )
         self._fill_level_count += len(consumed)
         for c in consumed:
             rkey = (instrument.instrument_id, request.side, c.price)

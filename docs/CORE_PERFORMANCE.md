@@ -600,3 +600,486 @@ uv run --locked --offline --no-sync python tools/benchmark_recording.py \
 
 Other machines must supply a verified source or generate the licensed synthetic
 demo; they must not label a different dataset as this measured source.
+
+## Phase II engine measurements
+
+These are finite **synthetic, offline engineering measurements**, not trading,
+prediction, live-capacity or browser-latency claims. Earlier sections remain
+historical. The tables, hashes and recipes below through “Evidence scope” preserve
+the original **pre-review, uncorrected Phase II B**. The later review-corrected
+B measurements under [Pre-publication review](#pre-publication-review) also
+predate the Paper defect correction and are historical, not measurements of
+the new identity in [Paper baseline correction](#paper-baseline-correction).
+Acceptance qualification is separate from these timing comparisons. The
+[Phase II roadmap](ARCHITECTURE_ROADMAP.md#phase-ii--engine-acceleration)
+owns the implementation decisions, independent assurance and remaining opportunities.
+
+### Comparison and reproduction
+
+A is the archived engine from `c635e64ca0654d689b2f3e10947735610ed7121e`;
+B is the original pre-review working candidate. Both used the same locked environment:
+CPython 3.13.5, macOS 13.7.8, Intel CPU with two physical/four logical cores,
+8 GiB RAM and `PYTHONHASHSEED=1`. Each workload ran in a fresh process, from
+its selected engine root: the current working directory selects the engine
+before `PYTHONPATH="$candidate"` supplies the measurement tools. Process caches
+were fresh; OS caches were not evicted. The serial phase order was
+**A, B, B, A, A, B**; within every phase it was
+**startup, forced, burst, steady, sustained, deep**, then the replay component
+benchmark and a separate fresh-process navigation probe. Every engine run used
+`--memory`, a separate untimed tracing pass.
+
+| Workload | Shape | Raw / deliveries | Offered delivery rate |
+| --- | --- | ---: | ---: |
+| startup | Exact 1-second demo, including startup/source controls | 106 / 168 | Unpaced |
+| forced | Eight Coinbase/Kraken BTC/ETH streams; 32 book recovery cycles, each with gap, reset and disconnect followed by source change, snapshot and update; other reducers remain cold | 200 / 392 | Unpaced |
+| burst | Twelve Coinbase/Kraken USD streams, 121 ticks; initial snapshots and trades retained, startup controls removed | 1,452 / 1,452 | Unpaced |
+| steady | Byte-identical raw and normalized history to burst; only offered schedule differs | 1,452 / 1,452 | 500/s |
+| sustained | Twelve streams, 385 ticks; Coinbase BTC-USD retains 256 levels/side, changes touch and both level-128 quantities; crosses four default periodic boundaries | 4,620 / 4,620 | 700/s |
+| deep | Two streams; Binance buffered bridge into 5,000 levels/side, lexical quantity changes, deletion/reinsertion and off-touch changes; unrelated Kraken recovery boundaries | 10 / 16 | Unpaced |
+
+Rates are synthetic producer schedules, not original receive rates or demonstrated
+capacity. Each delivery here contains one event. Bounds were unchanged:
+100,000 input items/events/checkpoints, 128 MiB accounted input, 180-second
+producer deadline, recorder queue **4,096 items / 128 MiB**, default checkpoint
+cadence **1,000 deliveries**. Input construction/admission precedes timing.
+
+This fresh-root recipe reproduces the engine/component protocol without naming
+retained private artifacts. Run from the candidate checkout with the locked
+`.venv` already installed; the temporary parent is new and every output root
+must remain nonexistent until its invocation. Preserve outputs rather than
+reusing or deleting an earlier root.
+
+```bash
+set -eo pipefail
+umask 077
+candidate=$PWD
+python="$candidate/.venv/bin/python"
+experiment=$(mktemp -d)
+mkdir "$experiment/A"
+git archive c635e64ca0654d689b2f3e10947735610ed7121e \
+  src tests/fixtures/workstation/demo-v3.json tools/benchmark_recording.py |
+  tar -x -C "$experiment/A"
+
+pass=0
+for side in A B B A A B; do
+  pass=$((pass + 1))
+  engine="$candidate"
+  if [ "$side" = A ]; then engine="$experiment/A"; fi
+  (
+    cd "$engine" || exit
+    export PYTHONPATH="$candidate"
+    export PYTHONHASHSEED=1
+    for workload in startup forced burst steady sustained deep; do
+      "$python" -m tools.benchmark_engine \
+        --workload "$workload" --memory \
+        --output-root "$experiment/$pass-$side-$workload" || exit
+    done
+    "$python" -m tools.benchmark_replay --samples 3 \
+      > "$experiment/$pass-$side-replay.json"
+  ) || exit
+done
+```
+
+The driver and workload generator are `tools/benchmark_engine.py` and
+`tools/engine_workloads.py`; both sides use the same candidate-side driver and
+workload generator. Recorder instrumentation comes from the sibling
+`tools/benchmark_recording.py` or a byte-identical qualified copy; the six-run
+archive included that qualified helper, as in the recipe above.
+Path-free SHA-256 identities of the measured code:
+
+| Identity | SHA-256 |
+| --- | --- |
+| A workstation source tree | `8f144bed08fd139b9635b023b7f8a9681beed45ebf341103a961a90694eb551c` |
+| B workstation source tree | `169c03bdfe53ec862d387489bd37a808aa3325c073641d2beaafc2ae03d780b5` |
+| Engine benchmark driver | `4c4d5ea74122deee3991268787deba86138224f5c0550e7ed4e8fcfcb3b2d508` |
+| Workload generator | `82c24275f6b36aebf55cb4d068d637596ea349b943548aff0808a174c525cdde` |
+| Recording benchmark helper | `18bab379062016edd91e5ee24391a8ad9aab97307560319c45fe2efcc353f69f` |
+
+### Wall time and production components
+
+All A→B entries below are **medians of three fresh-process observations per
+side**, unless explicitly identified as run quantiles. Brackets are observed
+min–max, not confidence intervals. No p95 is inferred from three process times.
+
+The report keys are
+`wall_s = recording_through_first_normalized_replay_seconds` and
+`extended_s = recording_through_verified_replay_seconds`.
+`wall_s` runs from recorder initialization through the first verified normalized
+step loop: setup, scheduled producer, drain/seal, reader open, verification,
+production steps and **between-step lexical hashes/checks**. It stops before
+the EOF probe and final state snapshot; input generation is excluded.
+`extended_s` additionally includes raw replay, both modes' strict seeks and
+continuations, EOF probes and state snapshots. Neither includes the linear
+oracle, persisted-evidence hashing or tracing.
+
+| Workload | A `wall_s` [range] | B `wall_s` [range] | `extended_s`, A→B |
+| --- | ---: | ---: | ---: |
+| startup | 2.810 [2.775–2.912] | 1.869 [1.861–2.107] | 3.739→2.565 |
+| forced | 3.107 [3.027–3.117] | 2.282 [2.253–2.660] | 3.916→2.755 |
+| burst | 3.751 [3.379–3.786] | 2.827 [2.787–2.869] | 7.257→5.098 |
+| steady | 5.858 [5.747–6.471] | 5.296 [5.074–5.304] | 9.417→7.550 |
+| sustained | 14.427 [14.197–14.776] | 12.234 [12.108–12.567] | 24.726→18.861 |
+| deep | 4.549 [3.907–4.564] | 3.619 [3.381–3.734] | 15.843→13.259 |
+
+Verification is `reader.verify()` alone, excluding reader construction and
+subsequent evidence hashing. Seek is the **first strict normalized end seek**,
+after both linear replays on the shared verified reader: warm, not cold.
+Step totals sum only successful production `session.step()` calls, excluding
+between-step hashing, metrics, EOF and snapshot work. These narrow components
+must not be substituted for wall time.
+
+| Workload | Verify s, A→B | Warm end seek ms, A→B | Normalized step total ms, A→B | Raw step total ms, A→B |
+| --- | ---: | ---: | ---: | ---: |
+| startup | 1.178→0.553 | 63.882→40.853 | 38.370→39.340 | 92.706→78.541 |
+| forced | 1.225→0.716 | 48.570→10.607 | 95.502→69.684 | 225.357→173.733 |
+| burst | 1.655→0.981 | 178.604→18.584 | 368.342→261.965 | 1,008.552→799.710 |
+| steady | 1.517→1.078 | 166.657→18.561 | 369.130→292.550 | 1,079.967→800.449 |
+| sustained | 5.077→3.436 | 564.784→64.327 | 1,245.258→861.781 | 3,318.062→2,673.340 |
+| deep | 1.643→1.321 | 832.834→677.745 | 274.832→251.033 | 618.284→593.913 |
+
+### Recorder costs, queues and tails
+
+Producer time includes schedule sleeps and public append validation/accounting;
+it does not await each worker completion. Worker CPU is the owned worker
+thread's CPU, not whole-process CPU or worker lifetime wall time. Projection
+and checkpoint-group columns are summed inclusive worker-stage observations;
+nested stages overlap and must not be added together.
+
+| Workload | Producer ms, A→B | Drain/seal ms, A→B | Worker CPU ms, A→B | Projection ms, A→B | CP group ms, A→B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| startup | 8.882→8.686 | 800.023→541.080 | 726.526→492.046 | 19.586→18.938 | 516.753→268.060 |
+| forced | 17.610→17.957 | 935.647→743.378 | 863.448→673.919 | 49.437→48.715 | 625.327→438.862 |
+| burst | 83.632→78.991 | 649.161→628.036 | 628.609→612.587 | 152.990→148.828 | 10.199→11.052 |
+| steady | 2,902.464→2,902.484 | 139.724→141.947 | 1,076.689→1,090.181 | 252.295→257.236 | 15.002→15.057 |
+| sustained | 6,598.852→6,599.049 | 188.274→187.563 | 3,334.343→3,243.687 | 839.053→816.978 | 53.618→60.932 |
+| deep | 45.259→30.729 | 1,502.640→1,020.817 | 1,345.780→989.780 | 325.942→283.140 | 596.605→283.850 |
+
+Queue entries are median run highwaters, not simultaneous item/byte samples.
+Dispatch latency for normalized `events` callbacks is accepted timestamp→worker
+method entry, including the pre-dispatch disk check; it is not exact queue
+residence or receive latency. Dispatch p95/p99 use the same method as the
+per-step quantiles below: medians of each run's nearest-rank quantiles from a
+deterministic reservoir of 2,000 observations per stage, not pooled quantiles.
+
+| Workload | Queue HWM items, A→B | Queue HWM bytes, A→B | Dispatch p95 ms, A→B | Dispatch p99 ms, A→B |
+| --- | ---: | ---: | ---: | ---: |
+| startup | 274→274 | 527,010→527,010 | 600.725→343.547 | 602.421→344.628 |
+| forced | 592→592 | 1,164,432→1,164,432 | 771.068→598.550 | 807.886→622.116 |
+| burst | 2,899→2,898 | 5,251,179→5,248,192 | 503.398→479.296 | 518.307→494.383 |
+| steady | 16→17 | 28,651→31,305 | 0.444→0.429 | 1.009→0.832 |
+| sustained | 198→226 | 367,174→418,965 | 36.812→35.755 | 108.264→125.093 |
+| deep | 24→26 | 4,296,588→4,300,695 | 1,271.308→799.391 | 1,271.308→799.391 |
+
+The following are **medians of each run's nearest-rank per-step quantiles**,
+not quantiles of the three run totals or pooled observations. The deterministic
+reservoir holds 2,000 observations per stage; sustained's 4,620-step quantiles
+are sampled, while its totals include every step. Other replay histories fit
+the reservoir. With only 16 deep steps, p95 and p99 both select the maximum.
+
+| Workload | Normalized p50/p95/p99 ms, A→B | Raw p50/p95/p99 ms, A→B |
+| --- | --- | --- |
+| startup | 0.195/0.355/0.598→0.205/0.514/0.650 | 0.539/0.887/1.152→0.423/0.945/1.297 |
+| forced | 0.279/0.320/0.478→0.206/0.276/0.410 | 0.664/0.960/1.333→0.532/0.755/1.100 |
+| burst | 0.273/0.428/0.552→0.203/0.337/0.451 | 0.672/1.004/1.473→0.542/0.792/1.101 |
+| steady | 0.274/0.411/0.588→0.202/0.355/0.520 | 0.679/1.165/1.356→0.541/0.878/1.038 |
+| sustained | 0.272/0.460/0.694→0.205/0.348/0.453 | 0.677/1.005/1.450→0.550/0.811/1.198 |
+| deep | 0.293/269.319/269.319→0.238/245.589/245.589 | 0.720/607.410/607.410→0.588/584.816/584.816 |
+
+Movement is not uniformly favorable: startup normalized total/tails and raw
+p95/p99 worsened; steady producer time and checkpoint-group cost barely moved,
+while its worker CPU rose. Sustained checkpoint-group cost, queue highwaters
+and dispatch p99 rose. Deep still has large snapshot tails. Lower replay
+medians do not establish low end-to-end latency or sustainable saturation.
+
+### Storage and Python allocation
+
+CP means compressed checkpoint files only, **not** auxiliary state, SQLite
+index or the whole recording. Session totals below sum manifest-declared files
+(raw, normalized, CP, auxiliary and catalog); they exclude the manifest itself
+and filesystem overhead. Counts and stored bytes were stable across repeats.
+A writes storage schema 2; B writes schema 3.
+
+| Workload | Logical CP, both | Full bodies, A→B (B references) | CP bytes, A→B | Auxiliary bytes, both | Index bytes, A→B | Declared session bytes, A→B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| startup | 1,764 | 1,764→91 (1,673) | 1,981,186→279,592 | 201,047 | 647,168→565,248 | 3,296,161→1,512,647 |
+| forced | 1,448 | 1,448→107 (1,341) | 1,946,394→428,331 | 217,892 | 700,416→634,880 | 3,075,641→1,492,042 |
+| burst / steady | 24 each | 24→24 (0) | 29,823→29,823 | 7,897 | 663,552→659,456 | 1,725,596→1,721,500 |
+| sustained | 60 | 60→60 (0) | 112,643→112,643 | 36,200 | 2,007,040→2,002,944 | 5,542,558→5,538,462 |
+| deep | 11 | 11→8 (3) | 725,803→420,232 | 2,833 | 57,344→53,248 | 858,408→548,741 |
+
+Logical CP JSONL bytes remained identical after alias expansion: startup
+11,314,853; forced 9,706,969; burst/steady 164,252 each; sustained 936,348;
+deep 14,213,828. Stored B body+reference JSONL bytes were respectively
+632,440+166,585; 917,912+133,020; 164,252+0; 936,348+0;
+8,137,077+294. Thus the changing-state cadence workloads have no CP byte
+reduction; gains concentrate on unchanged checkpoint bodies.
+
+Reason accounting uses the first effective trigger when boundaries overlap,
+CP file `first_delivery`, and the earliest referencing delivery for deduplicated
+auxiliary state. Counts are logical reducer records, not callback counts.
+
+| Workload / reason | Logical count, both | CP bytes, A→B | Auxiliary bytes, both |
+| --- | ---: | ---: | ---: |
+| startup / before source change | 787 | 880,701→168,031 | 88,293 |
+| startup / after source change | 855 | 953,954→37,977 | 98,302 |
+| startup / gap | 84 | 106,273→33,326 | 10,409 |
+| startup / finalize | 38 | 40,258→40,258 | 4,043 |
+| forced / gap | 256 | 349,034→140,845 | 36,994 |
+| forced / reset | 256 | 343,073→125,475 | 37,017 |
+| forced / disconnect | 256 | 345,688→123,888 | 37,008 |
+| forced / after source change | 672 | 898,202→34,443 | 105,785 |
+| forced / finalize | 8 | 10,397→3,680 | 1,088 |
+| burst or steady / cadence | 12 | 14,718→14,718 | 3,483 |
+| burst or steady / finalize | 12 | 15,105→15,105 | 4,414 |
+| sustained / cadence | 48 | 90,140→90,140 | 25,640 |
+| sustained / finalize | 12 | 22,503→22,503 | 10,560 |
+| deep / gap | 2 | 105,040→105,040 | 427 |
+| deep / reset | 2 | 104,682→104,682 | 427 |
+| deep / disconnect | 2 | 104,900→104,900 | 429 |
+| deep / after source change | 3 | 305,925→354 | 1,120 |
+| deep / finalize | 2 | 105,256→105,256 | 430 |
+
+For forced/deep, the pre-source-change save overlaps the preceding recovery
+boundary and contributes no separately attributed logical record or file byte.
+It is not an omitted boundary. Startup's distinct pre/post records remain
+separately visible above.
+
+Allocation measurements are separate warm-process `tracemalloc` passes.
+**Peak is verification-only**; verified-retained is sampled before reader close.
+Replay-retained is sampled after normalized replay/state checks, before session
+and reader close. These measure Python allocations, excluding preexisting
+generated input and native Arrow allocations; they are neither RSS nor a
+process-memory bound. Each column is a median, in bytes.
+
+| Workload | Verification peak, A→B | Verified-retained, A→B | Replay-retained, A→B |
+| --- | ---: | ---: | ---: |
+| startup | 298,666,332→3,408,744 | 13,317,655→3,127,072 | 13,415,020→3,462,827 |
+| forced | 298,437,585→4,801,072 | 13,054,027→4,509,323 | 13,079,152→4,584,867 |
+| burst | 296,234,529→11,697,997 | 11,005,029→11,028,172 | 11,171,230→11,269,439 |
+| steady | 296,234,602→11,698,342 | 11,005,266→11,028,513 | 11,171,121→11,269,791 |
+| sustained | 322,059,608→37,599,558 | 36,593,087→36,693,846 | 41,073,023→37,525,979 |
+| deep | 314,690,544→29,652,441 | 20,477,803→18,897,946 | 21,855,425→20,282,155 |
+
+The large verification-peak reduction is not an equally large retained-state
+reduction: burst, steady and sustained verified-retained allocations rose
+slightly.
+
+### Replay components, repeated hashes and cache counterexample
+
+`python -m tools.benchmark_replay --samples 3` uses the 2-second in-memory
+synthetic demo, one discarded warmup and three untraced samples with GC enabled
+per process. The table gives medians across the three process reports' medians.
+Components are independently timed regions, not an additive end-to-end budget.
+Projection includes an analytics observer; presentation is an analytics snapshot,
+DTO and JSON encoding, not HTTP transport or browser rendering.
+
+| Component | A ms | B ms |
+| --- | ---: | ---: |
+| Source ingestion | 62.870 | 61.628 |
+| Pure decode of all raw frames | 16.517 | 17.614 |
+| Raw projection with analytics | 93.117 | 91.559 |
+| Normalized projection with analytics | 36.666 | 37.354 |
+| Analytics snapshot | 0.556 | 0.551 |
+| Runtime DTO | 0.600 | 0.586 |
+| Frame JSON encode | 0.659 | 0.649 |
+| Delivery wire encode | 10.720 | 9.922 |
+| Delivery wire decode | 46.623 | 38.818 |
+| First projection state hash (cold hash cache) | 37.589 | 35.341 |
+| Reducer checkpoint encode | 7.990 | 7.509 |
+| Reducer-state decode | 23.961 | 20.344 |
+
+Cold hash time barely moved, pure decode and normalized projection regressed,
+and presentation changed little. A separate untimed hash-allocation pass after
+priming measured **479,280→20,910 bytes** of peak temporary Python allocation;
+this is a warm hash, not the cold-hash timing above.
+
+A separate repeated-hash probe primed `state_hash` at delivery 190, then stepped
+through deliveries 191–206 and timed each subsequent `state_hash` individually.
+All **17 hashes** (prime plus 16 changed cuts) agreed between A and B.
+The median of the 16 timed calls per process, then median across processes,
+was **36.392→8.716 ms**; process-median ranges were **36.028–36.466→8.539–9.472 ms**.
+This tests changing projection cuts, not repeatedly hashing an unchanged object.
+
+A cache counterexample used the **same verified, qualified schema-2 steady
+disk recording** on both engines. First end seek:
+**164.914 [155.549–166.042]→18.356 [18.256–19.202] ms**.
+After clearing **only decoded normalized batches (`_batch_cache`) and normalized
+Parquet row groups (`_group_cache`)**, not checkpoint-group rows, the second end
+seek was **683.985 [678.753–716.321]→481.644 [481.514–486.998] ms**.
+Book, projection state and clock agreed at both cuts. This is application-cache
+eviction, **not cold OS/disk**; the smaller evicted-cache gain does not support
+extrapolating the warm-seek ratio to cold reads.
+
+### In-process runtime navigation
+
+A real `TestClient` exercised a fresh offline runtime over the 180-second,
+6,970-delivery synthetic demo in separate fresh processes per side/repetition.
+It created Coinbase BTC-USD, sought **D5000→D1200→D5000**, then selected
+Coinbase ETH-USD and returned to BTC-USD. Six replay observers were attached;
+`VisualHistory` owned analytics, and no paper run was active. All cursor,
+selection, source and book fingerprints agreed across sides. Timings include
+the in-process application request path, **not network transport or paint**.
+
+| Operation | A median ms [range] | B median ms [range] |
+| --- | ---: | ---: |
+| Synthetic source ready | 2,064.859 [2,057.896–2,105.746] | 2,123.843 [2,014.512–2,242.546] |
+| Create Coinbase BTC-USD | 143.653 [141.415–160.448] | 142.681 [140.883–151.521] |
+| First seek D5000 | 2,261.494 [2,215.636–2,300.505] | 2,228.699 [2,015.778–2,644.381] |
+| Seek D1200 | 515.477 [499.065–533.375] | 512.471 [454.388–619.960] |
+| Return to D5000 | 2,196.958 [2,190.938–2,218.068] | 1,951.424 [1,935.561–2,737.170] |
+| Select Coinbase ETH-USD | 2,188.906 [2,151.977–2,688.363] | 1,899.411 [1,888.741–2,183.529] |
+| Select Coinbase BTC-USD | 2,222.048 [2,216.317–2,568.542] | 2,197.962 [1,882.775–2,388.462] |
+
+There is **no credible large first-D5000 win**: ranges overlap substantially.
+Later operations remain variable and seconds-long; neither small component
+timings nor checkpoint-only seeks predict complete runtime navigation.
+
+### Evidence scope
+
+All **36/36 engine invocations completed**. Each side per phase retained
+7,840 raw frames, 8,100 deliveries and 3,331 logical checkpoints. Exact
+input/evidence, limits and timing-scope metadata were compared. Both replay
+modes followed end→zero→middle→continuation→end against linear replay:
+**360 cut/continuation outcomes**, including length-framed lexical suffix
+evidence. Startup specifically used **168→0→83→continuation→168**.
+The linear oracle shares production reduction/wire semantics; independent
+storage assurance is described in the
+[roadmap](ARCHITECTURE_ROADMAP.md#phase-ii--engine-acceleration).
+
+These path-free SHA-256 values identify the ordered input and complete logical
+CP+auxiliary evidence, using an eight-byte length prefix per encoded record.
+Steady/burst ordered evidence is identical; schedule metadata is intentionally
+different.
+
+| Workload | Ordered input SHA-256 | Logical CP+auxiliary SHA-256 |
+| --- | --- | --- |
+| startup | `211b4f7c2a485caceba8bb84daf6260a7a35364f332d85b547f06aa1dd554376` | `91cedd7f045eabe6150ca75e0e3ce98d11b28a65e89daa96db133f10b4de10d4` |
+| forced | `baef4d20ee3dee8c38a84460a47273f113b585858803f2ccf4a8a91468002bca` | `f6b3c961331eead43a95e9d5aad8ab3976a69902e075be3aee9d00e11ae34077` |
+| burst / steady | `88dac215866601fb8d2d97938ffa9c42f89a084583da3c97ea84a8f8051e8c8d` | `b7d8f286a846c596007fb2751303a24d90169331e1445dbad2a88ed8d799fafa` |
+| sustained | `c7840421679108aef696c5b0693d9b83b96545ad243ae01cf90f800d741105b7` | `f67164fc235ffc93f9de09905fe02d68ff06a8fc988165db0151da3a69cd5455` |
+| deep | `7423291e19963780df2d84d5e7ab2aef762993800f05a4db12500d67743e20e4` | `1be26ff3d500f5b3cfba95bf1815d0932919d18e5de0f8a930643358db6d6eb0` |
+
+These bounded synthetic comparisons do not replace full qualification, a live
+soak, representative provider workloads or browser acceptance.
+
+### Pre-publication review
+
+Three independent fresh-process repetitions per side compared the same archived
+`c635e64ca0654d689b2f3e10947735610ed7121e` engine (A) with the **review-corrected
+candidate (B), before the Paper defect correction**, not the earlier B above.
+“Corrected” here refers only to that pre-publication review; these timings and
+the eight supplemental dispatch probes below remain historical. The locked environment was
+unchanged: CPython 3.13.5, macOS 13.7.8, Intel CPU with two physical/four logical
+cores, 8 GiB RAM and `PYTHONHASHSEED=1`. Phase order was **A/B/B/A/A/B**;
+within each phase the order was **startup, forced, steady, burst, sustained,
+deep** (steady precedes burst, unlike the historical runs). Every invocation
+used `--memory`, with the same separate untimed tracing pass; process caches
+were fresh and OS caches were not evicted. Reproduce using the existing recipe
+with that workload-loop order and omit the separate `benchmark_replay`
+invocation. The historical component and runtime-navigation probes were not
+rerun in this comparison.
+
+A's workstation SHA-256 remains
+`8f144bed08fd139b9635b023b7f8a9681beed45ebf341103a961a90694eb551c`;
+reviewed B is
+`c2d91a3da26bfc33f583cf264d321ef031fdc10bc1c9f1f11da47e95ff2fe65c`.
+Both sides used the reviewed engine driver
+`0d50cb963729a4ba4b4f4a87d75cc2db5e84e214f7c4a8dba2779dc9c2824bc4`.
+The workload generator and recording helper retain their historical hashes above.
+
+Entries are paired A→B **medians of three runs per side**; wall brackets are
+observed min–max, not confidence intervals. `wall_s` retains the earlier scope:
+recorder initialization through first verified normalized replay, including
+between-step lexical checks, excluding input generation, later replay/seek
+checks and tracing. `warm_seek_end_ms` is the first strict normalized end seek
+after both linear replays, not a cold read. Verification `peak_B` is Python
+allocation in the separate tracing pass, not RSS or native Arrow memory.
+Event dispatch p99 is the median run nearest-rank accepted→worker-entry
+quantile, including the pre-dispatch disk check, not receive latency or exact
+queue residence.
+
+| Workload | A `wall_s` [min–max] | B `wall_s` [min–max] | `warm_seek_end_ms`, A→B | Verification `peak_B`, A→B | Event dispatch p99_ms, A→B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| startup | 2.641 [2.571–3.264] | 2.010 [1.906–2.155] | 61.774→40.617 | 298,665,794→3,395,481 | 546.127→334.138 |
+| forced | 2.890 [2.847–3.968] | 2.265 [2.225–2.337] | 50.304→10.971 | 298,438,266→4,803,809 | 777.385→613.349 |
+| steady | 5.820 [5.538–6.432] | 5.059 [5.032–5.232] | 182.418→19.112 | 296,232,953→11,700,785 | 8.687→8.665 |
+| burst | 3.499 [3.191–3.572] | 2.980 [2.802–2.996] | 156.221→19.088 | 296,231,602→11,702,371 | 470.048→497.369 |
+| sustained | 13.664 [13.540–14.824] | 12.072 [11.964–12.074] | 535.449→65.231 | 322,060,044→37,600,588 | 100.626→266.145 |
+| deep | 4.072 [3.871–4.240] | 3.494 [3.316–3.533] | 805.783→668.215 | 314,689,459→29,654,685 | 950.952→772.318 |
+
+All **36 invocations in that historical comparison** completed with **360 exact cut/continuation
+outcomes**. An independent standard-library comparison of all **18 A/B pairs**
+confirmed the published ordered-input and expanded logical CP+auxiliary
+digests, counts and physical storage figures above. Six real schema-2
+recordings were also read by reviewed B in both replay modes at
+end→zero→middle→end and remained byte-identical afterward. Checkpoint
+compression still concentrates on repeated bodies: startup
+1,981,186→279,592 bytes, forced 1,946,394→428,331 and deep
+725,803→420,232; steady/burst remain 29,823 each and sustained 112,643
+on both sides. Auxiliary bytes are unchanged. Lower verification peaks do
+not imply equal retained-memory reductions: verified-retained allocations
+still rose slightly for steady, burst and sustained; sustained was
+36,593,277→36,694,096 bytes.
+
+Tails remain material despite lower wall medians. Startup normalized-step
+p95 was **0.345→0.455 ms**. Burst median queue highwater was
+**2,896→2,901 items**, **5,244,442→5,254,942 bytes**, with dispatch p99
+worsening as shown. Sustained dispatch p95 was **28.382→106.664 ms**
+(run ranges **28.130–377.651→29.501–157.718 ms**), and p99
+**100.626→266.145 ms** (**96.857–477.920→97.462–329.013 ms**).
+Those primary sustained quantiles use the deterministic **2,000-sample
+reservoir**, not all 4,620 events or a pooled population. Median sustained
+queue highwater rose **191→408 items**. Recorder limits remained
+**4,096 items / 128 MiB**, with the same input bounds, 180-second producer
+deadline and 1,000-delivery checkpoint cadence. Three repetitions and these
+finite queues do not establish sustained headroom.
+
+A **separate supplemental writer-only full-population diagnostic** retained
+four runs per side, balanced **A1/B1/B2/A2/B3/A3/A4/B4 (ABBABAAB)**.
+It used fresh processes, the same admitted sustained input including its
+suffix, selected engines, locked generator and unchanged 700/s producer and
+recorder settings. It called `benchmark_engine.record` only, raising the
+in-process instrumentation `SAMPLE_CAPACITY` to **10,000** to retain **all
+4,620 event-dispatch observations per run**. Nearest-rank quantiles therefore
+have no reservoir subsampling, but observer overhead differs from the primary
+experiment. Each run's 60 file SHA-256 values and manifest fields, except two
+wall times, matched its side's full experiment.
+
+Full-population dispatch p99 values, in repetition order per side, were
+A **97.934, 107.156, 96.145, 259.130 ms** and
+B **105.369, 111.396, 4,802.876, 99.033 ms**. **B3 is a retained outlier**:
+dispatch p95 **4,602.798 ms**, maximum **4,834.449 ms**, queue highwater
+**1,274 items**. In that same run, `worker_raw` maximum was
+**4,718.224 ms**, while checkpoint-group maximum was **15.027 ms** and
+producer schedule-lateness maximum **23.485 ms**. These co-observations
+assign no root cause; neither B3 nor the slower A4 was discarded.
+Worker-lifetime elapsed ranges (including input waits and finalization) were
+**6.769–6.774 s for A** and **6.768–10.950 s for B**; B3 drain/seal alone
+was **4.358 s**. This diagnostic is not a replacement primary benchmark,
+live-pipeline assurance, browser acceptance or proof of capacity/headroom.
+
+### Paper baseline correction
+
+The Paper defect correction supersedes the review B identity
+`c2d91a3da26bfc33f583cf264d321ef031fdc10bc1c9f1f11da47e95ff2fe65c`
+with
+`workstation-source-sha256:c76e3178543d79b1c5081843c2a55862b447f42bab5775555a72846e7554413a`.
+Production changes are confined to `src/workstation/paper.py` and the Paper
+observer branch of `src/workstation/replay.py`. The earlier comparison
+tables, hashes and negative tails remain tied to their original identities;
+neither the 36-invocation comparison nor the eight dispatch probes was rerun
+as a new matched speed measurement.
+
+Under the new identity, the six unchanged real-disk workload invocations
+were each re-exercised once with `--memory`: **8,100 deliveries**, **3,331
+logical checkpoints**, exact lexical evidence and **60/60 strict raw and
+normalized cut/continuation outcomes** against the prior qualified A and
+pre-fix B. SHA-256 values for all **760 manifest-listed files** match the
+corresponding prior B files; the remaining manifest content is equal except
+for the revision and two timestamps.
+
+These controls provide fresh recording/replay path and output-parity evidence
+under the changed source identity, not an automatic transfer of historical
+timings or a new matched speed measurement. No active Paper observer was
+present. They establish no active-Paper setup, SQLite, funding or restore
+latency, and no live-capacity conclusion.

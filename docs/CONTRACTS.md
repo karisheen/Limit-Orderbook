@@ -382,13 +382,100 @@ opens its index with SQLite `mode=ro&immutable=1`, and verifies evidence by defa
 Its five independent decoded-evidence LRUs cover raw frames, Parquet groups,
 batches, checkpoint groups and auxiliary state. Each uses the manifest's
 `RecorderLimits` (defaults 8,192 entries / 32 MiB per cache), skips oversized
-entries and retains declared-file/symlink checks on cached reads. Reader close
-clears caches and closes the index and capture lock handle. These caches neither
-repair incomplete evidence nor relax replay verification.
+entries and retains declared-file/symlink checks on cached reads, including
+referenced checkpoint/auxiliary dependencies. Full file hashes, index integrity,
+counts, provenance and reference validation belong to `verify()`, not a cache
+hit. A separate path-construction cache has the lower of manifest limits or
+128 entries / 256 KiB; only paths up to 256 characters / three components enter
+it, and every hit rechecks symlinks. Other valid paths remain uncached. This is
+not an evidence-LRU or capture-file capacity change. Reader close clears all
+caches and closes the index and capture lock handle. Caches are reader-local,
+never shared between sessions, and neither repair incomplete evidence nor relax
+replay verification.
+
+[RECORDING.md](RECORDING.md) is the physical-format authority: writers emit
+storage version 3, readers retain intact version-2 support, and wire schema stays
+at version 1. New writes retain a stable `.active-v3` marker, preallocated as `P`
+and changed through a shared map to `C` under publication/deadline arbitration
+after manifest/catalog publication. Historical v2/v3 `.active` captures remain
+readable. Protection covers intact fresh sessions against normal traversal and
+retention by qualified v2 revision `c635e64ca0654d689b2f3e10947735610ed7121e`
+only, not downgrade support or arbitrary old software. Version-isolated managed
+roots remain required; publication and protection limits are in RECORDING.
 
 `await RecorderBinding.start(registry, recorder, keys, client_id=None)` holds recorder-owned leases independently of browser clients. Attaching to existing owners joins and restarts those same supervisors with fresh bootstrap/epoch, preserving other leases and invalidating cached books; this is not a silent mid-book capture. `await binding.stop()` joins, detaches sinks, restarts remaining browser owners and finalizes. Stream descriptors are registered before capture callbacks.
 
-`ReplaySession` exposes synchronous `pause()`, `set_speed(speed)`, `step(count=1)` and `seek(ordinal, event_index=0)`, plus asynchronous `play(speed)` and `run_to_end(speed=None)`. Cursor includes actual delivery position; seek resolves a whole source transaction. `ReplayClock.reading` uses the current recorded clock's monotonic high-water mark; `source_reading` preserves the exact last-delivered receive clocks. Stored envelopes remain unchanged. Compatible coherent checkpoint groups restore all projected streams; incompatible state follows explicit fallback/reject policy. Registered observers reset and recompute needed past when compatible observer checkpoints are unavailable, never retain future state. Raw replay uses the same decode/normalize/reduce path and strictly compares recorded delivery; scoped duplicate controls are validated local processing evidence, not permission to bypass source identity or provenance. Normalized replay bypasses only decoding. Missing history stays missing. Speed affects pacing, not order, virtual eligibility time or deterministic hashes. Exact controls and observer contract: `REPLAY.md`.
+`ReplaySession` exposes synchronous `pause()`, `set_speed(speed)`, `step(count=1)`,
+`seek(ordinal, event_index=0)` and `seek_delivery(index)`, plus asynchronous
+`play(speed)` and `run_to_end(speed=None)`. Delivery index is authoritative:
+ordinal/event coordinates can be nonunique or regress across deliveries.
+The disk reader resolves an ordinal/event to the earliest matching whole
+transaction; exact delivery seek never round-trips through those coordinates.
+Zero clears the projection and absent positions raise. Cursor ordinal/event
+fields describe the transaction's final event, not a partial-delivery position.
+
+`ReplayClock.reading` uses the current recorded clock's monotonic high-water
+mark; `source_reading` preserves exact last-delivered receive clocks. Stored
+envelopes remain unchanged. Compatible coherent checkpoint groups restore all
+projected streams; duplicate stream checkpoints, auxiliary stream entries and
+dedup identities are rejected. Restored epoch, segment and capture-completeness
+must match auxiliary state. Embedded reducer levels and their duplicate Book
+must match lexically; the outer checkpoint Book may be exact lexical or wholly
+canonical, not a mixture. Restore retains the embedded lexical state.
+
+Each positive disk checkpoint position must belong to its stream's captured
+delivery prefix, not necessarily its final transaction. Unchanged-stream aliases
+retain earlier positions and require direct matching anchors with no intervening
+stream delivery. Zero restores the empty projection, never native checkpoint
+state. New v3 explicit-checkpoint provenance additionally requires full normalized
+prefix reconstruction and complete-state equality. Only when canonical projection
+hashes agree may a full byte-validated raw reconstruction resolve diagnostic
+differences; hash agreement alone is insufficient. Older v2/v3 captures without
+authorship metadata retain membership/reference/consistency validation, not this
+additional proof of explicitly supplied state. These checks are neither
+cryptographic authentication nor generic tamperproofing.
+
+Incompatible projection state follows explicit fallback-from-start/reject policy.
+Membership and required explicit-state proofs precede clock reconstruction on
+both cold and warm paths. Only a complete, verified, exact disk reader with the
+entire checkpoint prefix still warm can use first/maximum/final clock witnesses:
+verification proves contiguous single-clock evidence, and an O(prefix)
+index/cache scan plus file-path checks proves availability. Cold/evicted,
+unverified/incomplete or generic sources scan the prefix instead. Receive order
+may regress; witnesses preserve the high-water clock and final delivered cursor.
+This is neither O(1) seek nor uniform speed, and witnesses never replace observer
+history reconstruction.
+
+Every observer-backed seek resets all observers and replays the full requested
+delivery prefix from the beginning; current persisted checkpoints contain no
+observer histories. Observer identities are unique. One lazily constructed
+immutable book tuple is shared by the active observer group per delivery, not
+rebuilt per observer or shared across sessions. Delivery/read/rebuild failure
+fences potentially partial state rather than rolling it back. Publication and
+continuation require `require_healthy()`, including owner publication of retained
+observer state and diagnostic cursor/clock fields; only a successful explicit
+seek/reset rebuild clears the failure.
+
+Raw replay uses the same decode/normalize/reduce path and strictly compares
+recorded delivery; scoped duplicate controls are validated local processing
+evidence, not permission to bypass source identity or provenance. Normalized
+replay bypasses only decoding. Missing history stays missing. Speed affects
+pacing, not order, virtual eligibility time or deterministic hashes.
+Exact controls and observer contract: [REPLAY.md](REPLAY.md).
+
+Projection `state_hash` retains the canonical `dumps((states, dedup))` preimage:
+stream-ID-sorted `(str(stream_id), source_mode, ReducerState-with-last_event-None)`
+tuples and insertion-ordered dedup identities, with unchanged wire envelope and
+canonical bytes. Lexical checkpoint bytes and exact-delivery comparisons remain
+distinct from numeric-canonical hashes. Each hash read obtains fresh checkpoint
+bytes; a canonical fragment is reused only for exact equal plain immutable
+bytes, never merely equal revision or object identity. On a miss, full
+`ReducerState` decoding validates even diagnostic `last_event` before exclusion,
+including the 128-character integer-text gate and native Decimal policy/text
+bounds. Incremental hashing cannot bypass that validation. Projection-local
+fragment storage is capped at 256 entries / 1 MiB of combined original and
+canonical payload bytes, not process RSS; unadmitted fragments are recomputed.
+Applied streams invalidate their entries and restore clears the cache.
 
 `analytics.MetricResult` carries `name`, nullable exact `value`, `unit`, singular `instrument_id` and `venue`, optional source `asof`, `window:MetricWindow`, `quality:Quality|TradeEvidence|None`, `eligibility`, `formula_version`, `config_hash`, and bounded `references`. Heuristics additionally carry `trade_evidence`, `trade_eligibility`, and `trade_references`. `MetricWindow(start_mono_ns,end_mono_ns,clock_id,definition)` uses receive-monotonic bounds, not invented ordinal windows. An ineligible metric cannot carry a number; `reasons` exposes `eligibility.reasons`. Cost, alert and paper results retain their own typed evidence rather than a fictitious universal metric schema. Exact-event OFI and snapshot-derived flow have different names/capabilities; trades alone feed CVD.
 
@@ -752,6 +839,33 @@ inside observed coverage followed by reappearance is replenishment; disappearanc
 outside truncated coverage is not. Heartbeats, unchanged snapshots, revision
 changes and cohort replacement do not create reusable liquidity.
 
+For an active run, a scoped canonical source loss freezes Paper at its last valid
+prefix when affected active keys have pending-order or open-perpetual dependencies.
+An unscoped observation loss freezes an active run even without those dependencies.
+A nonfreezing scoped loss still invalidates affected current, source and delayed
+books before arrivals, while retaining subscriptions and consumed-depth
+reservations. Departures instead retire affected keys when they do not freeze
+accounting. Frozen runs retain their historical observations, clock and delivery,
+with loss provenance; later market progress cannot make them executable.
+
+Retained projection books, heartbeats and unrelated callbacks cannot rearm missing
+observations. Recovery requires a native book update after the loss boundary,
+matching the delivered Book's transaction identity and final as-of, then passes
+through feed delay. Each controlled replay/recorded transaction has one stream/key
+and contiguous event indexes; its whole-projection book tuple is not fresh evidence
+for other keys. A control-only callback may refresh quality of an existing
+observation, but cannot replace its accepted frontier or lexical depth. A newer
+same-authority native book update invalidates retained current, source and delayed
+depth even when no Book is published. Native sequence-invalid controls also
+invalidate that authority; a stale retained healthy Book or heartbeat cannot
+repair it. Explicit baseline installation is separate authority, not permission
+for a callback to invent creation inputs.
+When the native reducer has no published Book, a direct `PaperEngine.on_batch`
+caller with affirmative invalidity evidence for the current stream must pass
+`bookless_invalid=True`. `ReplaySession` supplies that evidence for matching
+native epoch and segment; the ordinary three-argument observer call remains
+unchanged for healthy controls.
+
 Spot balances, orders, fills and positions retain exact native assets/venues,
 source clocks/deliveries and book key/revision/as-of. Spot accounting remains
 average-cost; initial inventory basis is unknown, so affected basis/P&L is null.
@@ -829,15 +943,25 @@ frontier omits wall time, command dates project already received same-clock
 evidence; no today's-wall-time substitution is allowed. Per-instrument
 `PaperFundingCursor.through_wall_ns` prevents duplicate settlement across
 checkpoint/restore; full reset reconstructs from commands and delivered history.
+Opening or reopening perpetual exposure initializes that cursor from the run's
+same-clock anchor plus elapsed monotonic time, rather than a skewed later receive
+wall time; receive-wall skew cannot move the cursor past unsettled boundaries.
+This accounting projection is separate from replay clock witnesses, which never
+substitute for observer delivery history.
 At a boundary, payment is marked settlement value times signed funding rate
 times position direction. Positive `amount` debits isolated collateral;
 negative credits it. A missing eligible mark records null amount and
 `funding_mark_unavailable_payment_unresolved`, not zero payment or guessed mark.
 
 Due catch-up is preflighted against the 10,000 funding-record bound **before**
-monetary projection mutation. Overflow raises `funding_catchup_limit`; runtime
-and replay catch that specific error, freeze only paper, and continue non-paper
-observations. Frozen snapshots retain the last valid accounting delivery/clock,
+monetary projection mutation. Command replay uses the actual state left by preceding
+commands, not unapplied intentions. If an over-bound estimate is ambiguous because
+pending arrivals could change exposure, an isolated accounting projection resolves
+earlier arrivals in order before rejecting it. Genuine overflow remains atomic:
+it raises `funding_catchup_limit` without changing the active accounting prefix.
+A dependent source gap freezes first, without funding its missing interval.
+Runtime and replay catch that specific funding error, freeze only paper, and
+continue non-paper observations. Frozen snapshots retain the last valid accounting delivery/clock,
 with `paper_frozen` and the cause; queries do not advance them. Orders, time and
 observer mutation cannot silently skip funding. Checkpoints preserve
 `frozen_reason`. At capacity, `none` and exhausted finite schedules remain usable;
@@ -863,17 +987,36 @@ records preserve exact values. The embedded runtime without a state directory
 instead uses temporary storage. These databases supplement immutable recording
 files, not replace them.
 
-Paper persists full run configuration/captured metadata, ordered commands and
-the latest genuine transition archive per run. Archive queries are read-only
-historical accounting (`archived_not_live_projection`); advancing genuine
-transitions may replace the stored latest snapshot, but rewinds, failed resume,
-fresh child configuration and later chart frontiers cannot rewrite that historical
-accounting into an earlier/invented state. Stale command revisions are disclosed
-as `archive_command_revision_superseded`. No archive seeds active replay state.
+Paper persists full run configuration/captured metadata, exact creation inputs,
+ordered commands and the latest genuine transition archive per run. Creation
+inputs retain active book-key order and the exact accepted Book tuple, including
+lexical Decimal representation and an empty tuple. Run and baseline are inserted
+atomically. A SHA-256 binding covers the normalized immutable initial `PaperRun`
+(revision zero) and exact lexical baseline bytes; it detects inconsistent evidence,
+not authenticated authorship or general database tampering.
+
+Archive queries are read-only historical accounting (`archived_not_live_projection`).
+Genuine forward transitions may replace the latest snapshot, but rewinds, failed
+resume, fresh child configuration and later chart frontiers cannot rewrite it into
+an earlier/invented state. Freeze evidence may be published at the unchanged
+accounting frontier; once frozen, that archive cannot be replaced by a later or
+unfrozen reconstruction. Reconstructing the same economic transition at a later
+callback preserves its original archive clock/delivery cut when command revision
+and all other evidence, including lexical bytes, are unchanged.
+Stale command revisions are disclosed as
+`archive_command_revision_superseded`. No archive seeds active replay state.
 
 Historical run lists use a separate `PaperStore(read_only=True)` on the catalog
 worker, not the analytical owner's connection. It opens SQLite `mode=ro`,
-requires the current schema and never creates or migrates history storage.
+accepts Paper SQLite `user_version` 2 or 3 and never creates or migrates history
+storage. Paper's independent schema version is 3: writers accept versions 0/1/2/3
+and transactionally upgrade 0/1/2 to 3. This is not the recording storage version
+or tagged wire version. Migration creates baseline storage without inferring
+creation authority for older runs. Historical summaries and archives remain
+readable without a baseline; loading a run for reconstruction requires one.
+Missing evidence, including version-2 or migrated runs without a baseline row,
+raises `paper_run_baseline_unavailable`; malformed, inconsistent or mismatched
+evidence raises `paper_run_baseline_invalid`.
 `list_run_summaries` validates the entire durable `PaperRun` before caching its
 small summary by SHA-256 of payload bytes, not command revision. Every query
 reads the current database command revision. This LRU is bounded to 1,000
@@ -886,6 +1029,32 @@ source clock and delivery, including after a cohort switch or funding freeze.
 A frozen engine requires current books and a non-backward delivery. Reset clears
 the freeze for genuine reconstruction, not automatic continuation after skipped
 input. Old commands and historical accounting remain separate.
+Configuration captures only the accepted creation inputs: omitted `books` uses
+Paper's then-current source observations, not retained books from the surrounding
+projection; explicit `books=()` means no books. Inputs outside active book scope
+are excluded. Missing or invalidated observations stay absent. Explicitly supplied
+in-scope Books are retained as supplied, including ineligible diagnostic evidence;
+acceptance is not fill eligibility. Thus, after a loss has removed a Book from
+Paper while the projection retains it, implicit or explicitly empty configuration
+cannot regain that Book on reopen. Explicitly supplying `(book,)` is a different
+creation input and may legitimately permit fills if normal eligibility passes.
+
+Reset/reopen activates from this stored baseline, never from the callback at the
+creation delivery or a later callback. A run created at delivery zero activates
+during reset and can replay delivery-zero commands; the core permits this with an
+explicit creation clock. The runtime command path still requires a source
+observation to obtain its clock. A positive-delivery run stays inactive before its
+creation cut and activates at that cut using its stored creation clock and inputs.
+Earlier losses cannot veto this independent run; matching clock values alone do
+not authorize early activation. Feed delay starts at creation, not the Book's old
+as-of or the time of reopen, and activation reschedules the baseline before
+commands can consume it. Later controls cannot substitute a reconstructed
+frontier, and recovery still requires the matching native update described above.
+Reopen requires constructor book streams covering the baseline's active keys and
+exact lexical descriptor matches to the run's pinned instruments for those keys.
+Constructor/replacement streams are transport, not metadata-version authority for
+the accounting prefix. The run's captured versions seed that authority; command
+versions join only when their commands are applied, never from future commands.
 
 New clients do not auto-adopt runs. Replay/demo resume checks native source
 identity and independently rebuilds a candidate through the current cursor.
@@ -895,8 +1064,24 @@ until the source catches up or configuration creates a fresh child.
 Frozen, unconfigured, inactive, stale-revision, wrong-clock or delivery-incomplete
 candidates reject atomically with `paper_resume_incomplete_accounting_prefix`.
 Failed staging/durable publication leaves the active projection unchanged.
-Successful cutover pauses playback and increments generation. Archives do not
-supply future fills; pending future commands prevent backward archive publication.
+Successful cutover pauses playback and increments generation. Candidates suppress
+archive writes until explicit publication; pending future commands prevent archive
+publication. Archives never supply future fills.
+
+Paper checkpoints retain the accounting prefix, source/current/delayed books,
+reservations and freeze reason, but are not creation authority. Restore requires
+matching run/revision, a valid activation and applied-command cut, compatible
+active book scope and bounded delayed evidence. Restore rebuilds version authority
+from the run, applied commands and saved checkpoint instruments, not later transport
+descriptors or unapplied commands. Stable failures include
+`checkpoint_run_revision_mismatch`, `checkpoint_activation_mismatch` and
+`checkpoint_command_cut_mismatch`; incompatible baseline scope uses
+`paper_run_baseline_invalid`. These checks do not prove arbitrary checkpoint
+accounting equals replay from the beginning. Runtime observer-backed seek rebuilds
+that prefix rather than adopting persisted Paper checkpoints. Historical archives
+are not repaired or certified by the baseline correction, and legacy runs cannot
+be reconstructed by guessing their missing inputs. Dynamic live cohort changes
+are not a durable replay history across owners; live archives remain audit-only.
 
 Tagged durable wire stays strict. Only exact recognized pre-perpetual shapes
 receive defaults: `PaperConfig` missing both model collections;
@@ -905,8 +1090,9 @@ perpetual collections; `PaperCheckpoint` missing `perpetual_positions`,
 `funding_payments`, `funding_cursors`, `liquidations`, `frozen_reason`.
 Partially migrated shapes, other missing fields, unknown fields and numeric
 decimal fields still fail. Native Instrument identity compatibility remains
-separate. SQLite accepts schema versions 0/1/2 and retains version 2; derived
-accounting/checkpoint values round-trip under `DERIVED_DECIMAL_POLICY`.
+separate. Derived accounting/checkpoint values round-trip under
+`DERIVED_DECIMAL_POLICY`; historical wire compatibility does not supply missing
+creation-baseline authority.
 
 Recording identity includes session ID and immutable manifest hash; demo
 identity hashes its source descriptor. Live identity includes clock and client

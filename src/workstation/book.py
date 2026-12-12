@@ -238,6 +238,30 @@ class ReducerState:
             raise ValueError("checkpoint state missing book")
 
 
+def _same_book_spelling(left: Book | ReducerState, right: Book) -> bool:
+    for left_levels, right_levels in (
+        (left.bids, right.bids),
+        (left.asks, right.asks),
+    ):
+        if len(left_levels) != len(right_levels) or any(
+            a.price.compare_total(b.price) != 0
+            or a.quantity.compare_total(b.quantity) != 0
+            for a, b in zip(left_levels, right_levels)
+        ):
+            return False
+    for left_value, right_value in (
+        (left.quality.coverage.worst_bid, right.quality.coverage.worst_bid),
+        (left.quality.coverage.worst_ask, right.quality.coverage.worst_ask),
+    ):
+        if left_value is not right_value and (
+            left_value is None
+            or right_value is None
+            or left_value.compare_total(right_value) != 0
+        ):
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class BookCheckpoint:
     schema_version: int
@@ -904,7 +928,7 @@ class BookReducer:
         )
 
     def restore(self, checkpoint: BookCheckpoint) -> None:
-        from .wire import loads
+        from .wire import dumps, loads
 
         if (
             checkpoint.metadata_version != self.instrument.metadata_version
@@ -917,6 +941,21 @@ class BookReducer:
         state = loads(checkpoint.reducer_state, ReducerState)
         if state.book != checkpoint.book or state.segment_id != checkpoint.segment_id:
             raise ValueError("inconsistent checkpoint book")
+        book = checkpoint.book
+        if book is not None and state.book is not None:
+            # Embedded copies must retain identical Decimal spelling. The outer
+            # book may instead be wholly canonicalized by checkpoint serialization.
+            if not _same_book_spelling(state, state.book):
+                raise ValueError("inconsistent checkpoint book spelling")
+            # Keep exact copies free of serialization work. On mismatch, compare
+            # decoded canonical Decimals: small values use exponent notation when
+            # re-encoded lexically even though canonical JSON uses fixed notation.
+            # Accept only a complete canonical book, never a per-field mixture.
+            # _restore_state always adopts the validated embedded lexical state.
+            if not _same_book_spelling(state.book, book):
+                canonical_book = loads(dumps(state.book), Book)
+                if not _same_book_spelling(canonical_book, book):
+                    raise ValueError("inconsistent checkpoint book spelling")
         event = state.last_event
         if (
             checkpoint.session_id,

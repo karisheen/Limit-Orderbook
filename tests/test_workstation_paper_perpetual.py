@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 
 from src.workstation.costs import FeeSchedule, InventoryBalance
-from src.workstation.events import Control, Gap
+from src.workstation.events import Control, Gap, synthetic_envelope
 from src.workstation.instruments import AssetIdentity, synthetic_instrument
 from src.workstation.paper import (
     PaperConfig,
@@ -24,6 +24,7 @@ from src.workstation.perpetual import PaperFundingEvent
 from src.workstation.precision import DERIVED_DECIMAL_POLICY
 from src.workstation.quality import ClockReading, EligibilityPolicy
 from src.workstation.recording import RecordedBatch
+from src.workstation.replay import ReplayClock
 from src.workstation.wire import to_wire, from_wire, loads
 from test_workstation_paper import observation, deliver
 
@@ -289,6 +290,110 @@ def test_periodic_funding_direction_timing_and_checkpoint_idempotency(
     replay.advance_time(end)
     assert replay.snapshot(end) == engine.snapshot(end)
     store.close()
+
+
+@pytest.mark.parametrize("peer_wall", (102, 1000))
+def test_peer_wall_time_cannot_repeat_or_skip_funding_after_reopen(tmp_path, peer_wall):
+    i = instrument()
+    model = PaperFundingModel(
+        i.instrument_id,
+        "events",
+        "explicit receive-clock regression",
+        1,
+        events=(
+            PaperFundingEvent(110, D(".001")),
+            PaperFundingEvent(130, D(".001")),
+        ),
+    )
+    store, engine, stream, book, at = setup(
+        tmp_path, cfg=config(i, fee=".001", funding=model)
+    )
+    try:
+        peer_i = replace(
+            i, instrument_id="synthetic:perpetual:ETH-USD", native_symbol="ETH-USD"
+        )
+        peer, _, _ = observation(peer_i)
+        peer = replace(
+            peer, stream_id="peer-trades", key=replace(peer.key, channel="trades")
+        )
+        engine.replace_streams((stream, peer), books=(book,), now=at)
+        _, _, initial = observation(i, asks=(("100", "10"),), bids=(("99", "10"),))
+        clock = ReplayClock()
+        clock.advance(initial.events[0])
+        assert at == ClockReading(at.clock_id, 100, 100)
+        assert submit(engine, i, at).filled_quantity == 1
+        tick = synthetic_envelope(
+            peer_i,
+            Control("heartbeat"),
+            key=peer.key,
+            stream_id=peer.stream_id,
+            ordinal=2,
+            mono_ns=120,
+            receive_wall_ns=peer_wall,
+        )
+        second = RecordedBatch(2, (tick,))
+        clock.advance(tick)
+        engine.on_batch(second, (book,), clock)
+        now = clock.reading
+        assert now is not None
+        paid = engine.snapshot(now).funding_payments
+        assert len(paid) == 1 and paid[0].amount == D(".099")
+        assert paid[0].at == ClockReading(at.clock_id, 110, 110)
+        assert (
+            submit(engine, i, now, side="sell", reduce_only=True).filled_quantity == 1
+        )
+        assert position(engine, now).quantity == 0
+        assert free(engine, now) == D("998.702")
+        assert submit(engine, i, now).filled_quantity == 1
+        reopened = engine.snapshot(now)
+        assert reopened.funding_payments == paid
+        assert len(reopened.fills) == 3
+        assert position(engine, now).quantity == 1
+        assert position(engine, now).fees_paid == D(".299")
+        assert position(engine, now).funding_paid == D(".099")
+        assert position(engine, now).realized_pnl == D("-1")
+        assert position(engine, now).isolated_collateral == D("10")
+        assert free(engine, now) == D("988.602")
+
+        # Restore at the reopen boundary, then cross a genuinely future event:
+        # a peer's ahead wall must not move the cursor past the unpaid schedule.
+        saved = engine.checkpoint()
+        resumed = PaperEngine(
+            (stream, peer), store, engine.source_id, run_id=reopened.run.run_id
+        )
+        resumed.restore(saved)
+        resumed.advance_time(now)
+        assert resumed.snapshot(now) == reopened
+        future_tick = replace(
+            tick, ingest_ordinal=3, receive_mono_ns=130, receive_wall_ns=peer_wall + 10
+        )
+        third = RecordedBatch(3, (future_tick,))
+        clock.advance(future_tick)
+        for observer in (engine, resumed):
+            observer.on_batch(third, (book,), clock)
+        end = clock.reading
+        assert end is not None
+        complete = engine.snapshot(end)
+        assert [p.at.wall_ns for p in complete.funding_payments] == [110, 130]
+        assert [p.amount for p in complete.funding_payments] == [D(".099"), D(".099")]
+        assert len(complete.fills) == 3 and not complete.liquidations
+        assert position(engine, end).fees_paid == D(".299")
+        assert position(engine, end).funding_paid == D(".198")
+        assert position(engine, end).isolated_collateral == D("9.901")
+        assert free(engine, end) == D("988.602")
+        assert resumed.snapshot(end) == complete
+        archived = store.archived_snapshot(reopened.run.run_id)
+        engine.reset()
+        clock.reset()
+        for batch in (initial, second, third):
+            clock.advance(batch.events[0])
+            engine.on_batch(batch, (book,), clock)
+        assert engine.snapshot(end) == complete
+        engine.advance_time(end)
+        assert engine.snapshot(end) == complete
+        assert store.archived_snapshot(reopened.run.run_id) == archived
+    finally:
+        store.close()
 
 
 def test_dated_inverse_funding_and_unresolved_mark_are_not_zero_payments(tmp_path):
@@ -869,7 +974,7 @@ def test_real_default_hyperliquid_descriptor_uses_native_token_settlement(tmp_pa
     store.close()
 
 
-def test_legacy_database_payloads_resume_and_archive_without_descriptor_rewrite(
+def test_legacy_nested_payloads_with_exact_baseline_resume_without_descriptor_rewrite(
     tmp_path,
 ):
     import json
@@ -910,6 +1015,8 @@ def test_legacy_database_payloads_resume_and_archive_without_descriptor_rewrite(
         visit(value)
         return json.dumps(value).encode()
 
+    # Only nested wire fields are legacy. The separate exact run baseline remains
+    # intact; this is not evidence that a historical database can invent one.
     with sqlite3.connect(tmp_path / "paper.sqlite") as db:
         for table in ("runs", "commands", "archives"):
             for rowid, payload in db.execute(
@@ -1127,8 +1234,9 @@ def test_partial_liquidation_records_eligibility_transitions_without_clock_churn
         Control("source_change", "new_connection"),
     ),
 )
+@pytest.mark.parametrize("fresh_book", (False, True))
 def test_perpetual_gap_preserves_exposure_before_missed_funding_and_risk(
-    tmp_path, payload
+    tmp_path, payload, fresh_book
 ):
     i = instrument()
     model = PaperFundingModel(
@@ -1146,8 +1254,17 @@ def test_perpetual_gap_preserves_exposure_before_missed_funding_and_risk(
     _, crash_book, batch = observation(
         i, mono=200, delivery=2, bids=(("80", "10"),), asks=(("81", "10"),)
     )
-    event = replace(batch.events[0], payload=payload)
-    later = deliver(engine, crash_book, RecordedBatch(2, (event,)))
+    event = replace(
+        batch.events[0], payload=payload, connection_epoch=0 if fresh_book else 1
+    )
+    clock = ReplayClock()
+    clock.observe_frontier(at)
+    clock.advance(event)
+    engine.on_batch(
+        RecordedBatch(2, (event,)), (crash_book if fresh_book else book,), clock
+    )
+    later = clock.reading
+    assert later is not None
     frozen = engine.snapshot(later)
     assert frozen.at == at and frozen.delivery_index == 1
     assert frozen.orders == prefix.orders and frozen.fills == prefix.fills
@@ -1233,6 +1350,746 @@ def test_departed_perpetual_observation_never_rejoins_as_repaired_history(tmp_pa
     assert engine.snapshot(later) == frozen
     assert not frozen.liquidations and not frozen.funding_payments
     store.close()
+
+
+def retained_perpetual_book_after_trade_gap():
+    i = instrument()
+    stream, book, initial = observation(i, asks=(("100", "4"),), bids=(("99", "4"),))
+    trades = replace(
+        stream, stream_id="perpetual-trades", key=replace(stream.key, channel="trades")
+    )
+    gap = synthetic_envelope(
+        i,
+        Gap("missing_native_book", affected_streams=(stream.stream_id,)),
+        key=trades.key,
+        stream_id=trades.stream_id,
+        ordinal=2,
+        mono_ns=200,
+        receive_wall_ns=200,
+    )
+    return i, (stream, trades), book, (initial, RecordedBatch(2, (gap,)))
+
+
+@pytest.mark.parametrize("baseline", ("implicit", "empty"))
+@pytest.mark.parametrize("restart", ("reset", "checkpoint", "reopen"))
+def test_new_perpetual_run_after_trade_gap_has_no_invented_exposure(
+    tmp_path, baseline, restart
+):
+    i, streams, retained, batches = retained_perpetual_book_after_trade_gap()
+    model = PaperFundingModel(
+        i.instrument_id,
+        "events",
+        "explicit absent-baseline funding",
+        1,
+        events=(
+            PaperFundingEvent(300, D(".01")),
+            PaperFundingEvent(400, D(".02")),
+            PaperFundingEvent(500, D(".01")),
+        ),
+    )
+    path = tmp_path / "absent-perpetual-baseline.sqlite"
+    store = PaperStore(path)
+    source = "synthetic:absent-perpetual-baseline"
+    engine = PaperEngine(streams, store, source)
+    try:
+        for batch in batches:
+            at = deliver(engine, retained, batch)
+        options = {} if baseline == "implicit" else {"books": ()}
+        run_id = engine.configure(
+            config(i, fee=".001", funding=model),
+            now=at,
+            delivery_index=2,
+            **options,
+        )
+        rejected = submit(engine, i, at)
+        assert rejected.status == "cancelled" and rejected.filled_quantity == 0
+        assert "instrument_not_observed" in rejected.reasons
+        saved = engine.checkpoint()
+        if restart == "checkpoint":
+            engine = PaperEngine(streams, store, source, run_id=run_id)
+            engine.restore(saved)
+        else:
+            if restart == "reopen":
+                store.close()
+                store = PaperStore(path)
+                engine = PaperEngine(streams, store, source, run_id=run_id)
+            else:
+                engine.reset()
+            deliver(engine, retained, batches[0])
+            early = engine.snapshot(ClockReading(at.clock_id, 100, 100))
+            assert not early.orders and not early.fills and not early.balances
+            deliver(engine, retained, batches[1])
+
+        end = ClockReading(at.clock_id, 300, 300)
+        engine.advance_time(end)
+        snap = engine.snapshot(end)
+        assert snap.delivery_index == 2 and snap.at == end
+        assert [(o.status, o.filled_quantity) for o in snap.orders] == [
+            ("cancelled", D(0))
+        ]
+        assert not snap.fills and not snap.perpetual_positions
+        assert not snap.funding_payments and not snap.liquidations
+        assert [(b.asset_id, b.available) for b in snap.balances] == [
+            (i.settlement.asset_id, D(1000))
+        ]
+        state = loads(
+            engine.checkpoint(), PaperCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY
+        )
+        assert not state.books and not state.source_books and not state.delayed
+        assert not state.reservations and not state.funding_cursors
+        assert state.applied == 1
+
+        # Genuine later native evidence may open exposure, but cannot retroactively
+        # fill the cancelled command or charge funding for the missing interval.
+        _, fresh, third = observation(
+            i, mono=400, delivery=3, asks=(("101", "2"),), bids=(("100", "2"),)
+        )
+        opened = deliver(engine, fresh, third)
+        assert submit(engine, i, opened).filled_quantity == 1
+        end = ClockReading(at.clock_id, 500, 500)
+        engine.advance_time(end)
+        snap = engine.snapshot(end)
+        assert len(snap.fills) == 1 and snap.fills[0].at == opened
+        fill = snap.fills[0]
+        assert fill.quantity == 1 and fill.notional_quote == 101
+        assert fill.fee_amount == D(".101") and fill.book_asof == fresh.asof
+        assert [(c.price, c.native_quantity) for c in fill.consumed_levels] == [
+            (D(101), D(1))
+        ]
+        p = snap.perpetual_positions[0]
+        assert (
+            p.quantity == 1 and p.entry_price == 101 and p.initial_margin == D("10.1")
+        )
+        assert p.isolated_collateral == D("9.1") and p.funding_paid == 1
+        assert p.fees_paid == D(".101") and p.realized_pnl == 0 and p.debt == 0
+        assert free(engine, end) == D("989.799")
+        assert [
+            (f.at, f.quantity, f.mark_price, f.amount) for f in snap.funding_payments
+        ] == [(end, D(1), D(100), D(1))]
+        state = loads(
+            engine.checkpoint(), PaperCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY
+        )
+        assert [
+            (c.instrument_id, c.through_wall_ns) for c in state.funding_cursors
+        ] == [(i.instrument_id, 500)]
+        assert [
+            (r.side, r.price, r.displayed, r.consumed) for r in state.reservations
+        ] == [("buy", D(101), D(2), D(1))]
+        engine.advance_time(end)
+        assert engine.snapshot(end) == snap
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("restart", ("reset", "reopen"))
+def test_cancelled_same_cut_commands_do_not_invent_periodic_funding(tmp_path, restart):
+    i, streams, retained, batches = retained_perpetual_book_after_trade_gap()
+    model = PaperFundingModel(
+        i.instrument_id, "periodic", "exact command-cut funding", 1, D(".001"), 1, 201
+    )
+    path = tmp_path / "cancelled-command-cut.sqlite"
+    store = PaperStore(path)
+    source = "synthetic:cancelled-command-cut"
+    engine = PaperEngine(streams, store, source)
+    try:
+        for batch in batches:
+            at = deliver(engine, retained, batch)
+        run_id = engine.configure(
+            config(i, funding=model), now=at, delivery_index=2, books=()
+        )
+        end = ClockReading(at.clock_id, 10201, 10201)
+        for command_at in (at, end):
+            order = engine.submit(
+                PaperOrderRequest(i.instrument_id, "buy", D(1)),
+                now=command_at,
+                delivery_index=2,
+            )
+            assert order.status == "cancelled" and order.filled_quantity == 0
+            assert "instrument_not_observed" in order.reasons
+        expected = engine.snapshot(end)
+        assert len(expected.orders) == 2
+        assert not expected.fills and not expected.perpetual_positions
+        assert not expected.funding_payments and not expected.liquidations
+
+        if restart == "reopen":
+            store.close()
+            store = PaperStore(path)
+            engine = PaperEngine(streams, store, source, run_id=run_id)
+        else:
+            engine.reset()
+        for batch in batches:
+            deliver(engine, retained, batch)
+        assert engine.snapshot(end) == expected
+        assert store.archived_snapshot(run_id) == replace(
+            expected, reasons=(*expected.reasons, "archived_not_live_projection")
+        )
+
+        # Later native evidence starts real exposure, with no invented charges
+        # for either cancelled intention or the long empty interval.
+        _, fresh, third = observation(
+            i, mono=10202, delivery=3, asks=(("100", "4"),), bids=(("99", "4"),)
+        )
+        opened = deliver(engine, fresh, third)
+        order = engine.submit(
+            PaperOrderRequest(i.instrument_id, "buy", D(1)),
+            now=opened,
+            delivery_index=3,
+        )
+        assert order.filled_quantity == 1
+        due = ClockReading(at.clock_id, 10203, 10203)
+        engine.advance_time(due)
+        continued = engine.snapshot(due)
+        assert continued.orders[:2] == expected.orders
+        assert len(continued.fills) == 1 and continued.fills[0].at == opened
+        assert [
+            (payment.at, payment.quantity, payment.amount)
+            for payment in continued.funding_payments
+        ] == [(due, D(1), D(".099"))]
+        assert continued.perpetual_positions[0].quantity == 1
+        assert continued.perpetual_positions[0].isolated_collateral == D("9.901")
+        assert continued.balances[0].available == D(990)
+        assert store.archived_snapshot(run_id) == replace(
+            continued, reasons=(*continued.reasons, "archived_not_live_projection")
+        )
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("delivery", (0, 1))
+@pytest.mark.parametrize("baseline", ("empty", "nonmarketable"))
+@pytest.mark.parametrize("continuation", ("command", "callback"))
+def test_delayed_cancelled_creation_cut_has_no_periodic_exposure(
+    tmp_path, delivery, baseline, continuation
+):
+    i = instrument()
+    stream, book, initial = observation(i, mono=200)
+    at = ClockReading(initial.events[0].clock_id, 200, 200)
+    model = PaperFundingModel(
+        i.instrument_id,
+        "periodic",
+        "delayed creation-cut funding",
+        1,
+        D(".001"),
+        1,
+        201,
+    )
+    path = tmp_path / "delayed-cancelled-cut.sqlite"
+    store = PaperStore(path)
+    source = "synthetic:delayed-cancelled-cut"
+    engine = PaperEngine((stream,), store, source)
+    try:
+        if delivery:
+            assert deliver(engine, book, initial) == at
+        run_id = engine.configure(
+            config(i, fee=".001", funding=model, order_latency_ns=50),
+            now=at,
+            delivery_index=delivery,
+            books=() if baseline == "empty" else (book,),
+        )
+        request = PaperOrderRequest(
+            i.instrument_id, "buy", D(1), order_type="limit", limit_price=D(99)
+        )
+        pending = engine.submit(request, now=at, delivery_index=delivery)
+        assert pending.status == "pending" and pending.filled_quantity == 0
+        arrived = ClockReading(at.clock_id, 250, 250)
+        engine.advance_time(arrived)
+        cancelled = engine.snapshot(arrived)
+        assert cancelled.orders[0].status == "cancelled"
+        assert cancelled.orders[0].filled_quantity == 0
+        if baseline == "empty":
+            assert "instrument_not_observed" in cancelled.orders[0].reasons
+        assert not cancelled.fills and not cancelled.perpetual_positions
+        assert not cancelled.funding_payments and not cancelled.liquidations
+        assert [(b.asset_id, b.available) for b in cancelled.balances] == [
+            (i.settlement.asset_id, D(1000))
+        ]
+
+        saved = engine.checkpoint()
+        engine = PaperEngine((stream,), store, source, run_id=run_id)
+        engine.restore(saved)
+        assert engine.snapshot(arrived) == cancelled
+        later = ClockReading(at.clock_id, 10251, 10251)
+        next_delivery = delivery + 1
+        if continuation == "command":
+            second = engine.submit(request, now=later, delivery_index=delivery)
+            assert second.status == "pending" and second.filled_quantity == 0
+            end = ClockReading(at.clock_id, 10301, 10301)
+            engine.advance_time(end)
+        else:
+            _, fresh, callback = observation(
+                i, mono=later.mono_ns, delivery=next_delivery
+            )
+            end = deliver(engine, fresh, callback)
+            next_delivery += 1
+        expected = engine.snapshot(end)
+        assert expected.orders[:1] == cancelled.orders
+        assert all(
+            order.status == "cancelled" and order.filled_quantity == 0
+            for order in expected.orders
+        )
+        assert len(expected.orders) == (2 if continuation == "command" else 1)
+        assert expected.balances == cancelled.balances
+        assert not expected.fills and not expected.perpetual_positions
+        assert not expected.funding_payments and not expected.liquidations
+        archived = store.archived_snapshot(run_id)
+        persisted = expected if continuation == "command" else cancelled
+        assert archived == replace(
+            persisted, reasons=(*persisted.reasons, "archived_not_live_projection")
+        )
+
+        store.close()
+        store = PaperStore(path)
+        engine = PaperEngine((stream,), store, source, run_id=run_id)
+        if delivery:
+            deliver(engine, book, initial)
+        if continuation == "callback":
+            deliver(engine, fresh, callback)
+        engine.advance_time(end)
+        assert engine.snapshot(end) == expected
+        assert store.archived_snapshot(run_id) == archived
+
+        # Only fresh native evidence and a new intention can create exposure.
+        opened = move(
+            engine,
+            i,
+            mono=end.mono_ns + 1,
+            delivery=next_delivery,
+            bid="100",
+            ask="101",
+        )
+        assert submit(engine, i, opened).status == "pending"
+        filled_at = ClockReading(at.clock_id, opened.mono_ns + 50, opened.wall_ns + 50)
+        engine.advance_time(filled_at)
+        filled = engine.snapshot(filled_at)
+        assert filled.orders[:-1] == expected.orders
+        assert filled.orders[-1].status == "filled"
+        assert len(filled.fills) == 1 and filled.fills[0].at == filled_at
+        assert filled.fills[0].notional_quote == 101
+        assert filled.fills[0].fee_amount == D(".101")
+        assert filled.fills[0].book_asof.receive_mono_ns == opened.mono_ns
+        assert not filled.funding_payments
+        due = ClockReading(at.clock_id, filled_at.mono_ns + 1, filled_at.wall_ns + 1)
+        engine.advance_time(due)
+        funded = engine.snapshot(due)
+        assert [
+            (payment.at, payment.quantity, payment.mark_price, payment.amount)
+            for payment in funded.funding_payments
+        ] == [(due, D(1), D(100), D(".1"))]
+        p = funded.perpetual_positions[0]
+        assert p.quantity == 1 and p.entry_price == 101
+        assert p.initial_margin == D("10.1") and p.isolated_collateral == 10
+        assert p.funding_paid == D(".1") and p.fees_paid == D(".101")
+        assert p.realized_pnl == 0 and p.debt == 0
+        assert free(engine, due) == D("989.799") and not funded.liquidations
+        engine.advance_time(due)
+        assert engine.snapshot(due) == funded
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("restart", ("reset", "reopen"))
+@pytest.mark.parametrize("opening_quantity", ("1", "2"))
+def test_delayed_close_creation_cut_bounds_periodic_funding(
+    tmp_path, restart, opening_quantity
+):
+    i = instrument()
+    stream, book, initial = observation(i, mono=200, asks=(("100", "2"),))
+    at = ClockReading(initial.events[0].clock_id, 200, 200)
+    model = PaperFundingModel(
+        i.instrument_id, "periodic", "delayed close funding", 1, D(".001"), 1, 501
+    )
+    path = tmp_path / "delayed-close-cut.sqlite"
+    store = PaperStore(path)
+    source = "synthetic:delayed-close-cut"
+    engine = PaperEngine((stream,), store, source)
+    try:
+        run_id = engine.configure(
+            config(i, funding=model, order_latency_ns=50),
+            now=at,
+            delivery_index=0,
+            books=(book,),
+        )
+        assert submit(engine, i, at, opening_quantity).status == "pending"
+        opened_at = ClockReading(at.clock_id, 250, 250)
+        engine.advance_time(opened_at)
+        assert position(engine, opened_at).quantity == D(opening_quantity)
+        assert (
+            submit(engine, i, opened_at, side="sell", reduce_only=True).status
+            == "pending"
+        )
+        closed_at = ClockReading(at.clock_id, 300, 300)
+        engine.advance_time(closed_at)
+        closed = engine.snapshot(closed_at)
+        assert [(f.at, f.quantity, f.notional_quote) for f in closed.fills] == [
+            (opened_at, D(opening_quantity), D(opening_quantity) * 100),
+            (closed_at, D(1), D(99)),
+        ]
+        assert all(f.fee_amount == 0 and f.book_asof == book.asof for f in closed.fills)
+        assert all(order.status == "filled" for order in closed.orders)
+        p = closed.perpetual_positions[0]
+        assert p.quantity == D(opening_quantity) - 1
+        assert p.initial_margin == p.isolated_collateral == p.quantity * 10
+        assert p.realized_pnl == -1 and p.funding_paid == p.fees_paid == p.debt == 0
+        assert closed.balances[0].available == D(999) - p.isolated_collateral
+        assert not closed.funding_payments and not closed.liquidations
+
+        later = ClockReading(at.clock_id, 11000, 11000)
+        if p.quantity:
+            # A partial close cannot waive catch-up for the unit still held.
+            before = engine.checkpoint()
+            archived = store.archived_snapshot(run_id)
+            with pytest.raises(PaperError, match="funding_catchup_limit"):
+                submit(engine, i, later)
+            assert engine.checkpoint() == before
+            with pytest.raises(PaperError, match="funding_catchup_limit"):
+                engine.advance_time(later)
+            assert engine.checkpoint() == before
+            assert engine.snapshot(closed_at) == closed
+            assert engine.frozen_reason is None
+            assert store.archived_snapshot(run_id) == archived
+
+            if restart == "reopen":
+                store.close()
+                store = PaperStore(path)
+                engine = PaperEngine((stream,), store, source, run_id=run_id)
+            else:
+                engine.reset()
+            engine.advance_time(opened_at)
+            staged = engine.snapshot(opened_at)
+            assert staged.perpetual_positions[0].quantity == D(opening_quantity)
+            assert staged.fills == closed.fills[:1]
+            assert [order.status for order in staged.orders] == ["filled", "pending"]
+            assert staged.orders[-1].filled_quantity == 0
+            before = engine.checkpoint()
+
+            # The staged partial close still leaves one unit exposed.
+            with pytest.raises(PaperError, match="funding_catchup_limit"):
+                submit(engine, i, later)
+            assert engine.checkpoint() == before
+            with pytest.raises(PaperError, match="funding_catchup_limit"):
+                engine.advance_time(later)
+            assert engine.checkpoint() == before
+            assert engine.snapshot(opened_at) == staged
+            assert engine.frozen_reason is None
+            assert store.archived_snapshot(run_id) == archived
+            return
+
+        assert submit(engine, i, later).status == "pending"
+        expected = engine.snapshot(later)
+        assert expected.orders[:2] == closed.orders
+        assert expected.orders[-1].filled_quantity == 0
+        assert expected.fills == closed.fills
+        assert expected.balances == closed.balances
+        assert expected.perpetual_positions == closed.perpetual_positions
+        assert not expected.funding_payments and not expected.liquidations
+        archived = store.archived_snapshot(run_id)
+        assert archived == replace(
+            expected, reasons=(*expected.reasons, "archived_not_live_projection")
+        )
+        if restart == "reopen":
+            store.close()
+            store = PaperStore(path)
+            engine = PaperEngine((stream,), store, source, run_id=run_id)
+        else:
+            engine.reset()
+        engine.advance_time(later)
+        assert engine.snapshot(later) == expected
+        assert store.archived_snapshot(run_id) == archived
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("delivery", (0, 1))
+@pytest.mark.parametrize("exposure", ("pending", "active"))
+@pytest.mark.parametrize("operation", ("clock", "command", "callback"))
+def test_delayed_creation_cut_funding_overflow_is_atomic(
+    tmp_path, delivery, exposure, operation
+):
+    i = instrument()
+    stream, book, initial = observation(i, mono=200)
+    at = ClockReading(initial.events[0].clock_id, 200, 200)
+    model = PaperFundingModel(
+        i.instrument_id, "periodic", "atomic delayed funding", 1, D(".001"), 1, 201
+    )
+    store = PaperStore(tmp_path / "delayed-overflow.sqlite")
+    engine = PaperEngine((stream,), store, "synthetic:delayed-overflow")
+    try:
+        if delivery:
+            deliver(engine, book, initial)
+        run_id = engine.configure(
+            config(i, funding=model, order_latency_ns=50),
+            now=at,
+            delivery_index=delivery,
+            books=(book,),
+        )
+        assert submit(engine, i, at).status == "pending"
+        if exposure == "active":
+            at = ClockReading(at.clock_id, 250, 250)
+            engine.advance_time(at)
+        before = engine.checkpoint()
+        snapshot = engine.snapshot(at)
+        assert snapshot.orders[0].status == (
+            "pending" if exposure == "pending" else "filled"
+        )
+        archived = store.archived_snapshot(run_id)
+        later = ClockReading(at.clock_id, 10251, 10251)
+        _, fresh, callback = observation(i, mono=10251, delivery=delivery + 1)
+        with pytest.raises(PaperError, match="funding_catchup_limit"):
+            if operation == "clock":
+                engine.advance_time(later)
+            elif operation == "command":
+                submit(engine, i, later)
+            else:
+                deliver(engine, fresh, callback)
+        assert engine.checkpoint() == before
+        assert engine.snapshot(at) == snapshot
+        assert engine.frozen_reason is None
+        assert store.archived_snapshot(run_id) == archived
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("order_latency", (0, 50))
+def test_periodic_overflow_precedes_discontinuity_mutation(tmp_path, order_latency):
+    i = instrument()
+    model = PaperFundingModel(
+        i.instrument_id,
+        "periodic",
+        "atomic discontinuity funding",
+        1,
+        D(".001"),
+        1,
+        101,
+    )
+    store, engine, stream, book, at = setup(
+        tmp_path, cfg=config(i, funding=model, order_latency_ns=order_latency)
+    )
+    try:
+        peer_i = replace(
+            i, instrument_id="synthetic:perpetual:ETH-USD", native_symbol="ETH-USD"
+        )
+        peer, _, _ = observation(peer_i)
+        peer = replace(
+            peer, stream_id="peer-trades", key=replace(peer.key, channel="trades")
+        )
+        engine.replace_streams((stream, peer), books=(book,), now=at)
+        order = engine.submit(
+            PaperOrderRequest(i.instrument_id, "buy", D(1)),
+            now=at,
+            delivery_index=1,
+        )
+        assert order.status == ("pending" if order_latency else "filled")
+        before = engine.checkpoint()
+        snapshot = engine.snapshot(at)
+        event = synthetic_envelope(
+            peer_i,
+            Gap("missing_trade_observations"),
+            key=peer.key,
+            stream_id=peer.stream_id,
+            ordinal=2,
+            mono_ns=10201,
+            receive_wall_ns=10201,
+        )
+        with pytest.raises(PaperError, match="funding_catchup_limit"):
+            deliver(engine, book, RecordedBatch(2, (event,)))
+        assert engine.checkpoint() == before
+        assert engine.frozen_reason is None
+        assert store.archived_snapshot(snapshot.run.run_id) == replace(
+            snapshot, reasons=(*snapshot.reasons, "archived_not_live_projection")
+        )
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("feed_latency", (0, 50))
+@pytest.mark.parametrize(
+    "restart", ("reset", "checkpoint_before", "checkpoint_after", "reopen")
+)
+def test_explicit_perpetual_baseline_release_and_funding_survive_restart(
+    tmp_path, feed_latency, restart
+):
+    i, streams, retained, batches = retained_perpetual_book_after_trade_gap()
+    model = PaperFundingModel(
+        i.instrument_id,
+        "events",
+        "explicit accepted-baseline funding",
+        1,
+        events=(
+            PaperFundingEvent(250, D(".01")),
+            PaperFundingEvent(350, D(".01")),
+            PaperFundingEvent(450, D(".02")),
+        ),
+    )
+    path = tmp_path / "accepted-perpetual-baseline.sqlite"
+    store = PaperStore(path)
+    source = "synthetic:accepted-perpetual-baseline"
+    engine = PaperEngine(streams, store, source)
+
+    def assert_funded_boundary(observer):
+        boundary = ClockReading(at.clock_id, 350, 350)
+        snap = observer.snapshot(boundary)
+        assert snap.at == boundary and snap.delivery_index == 2
+        assert [o.filled_quantity for o in snap.orders] == [D(1), D(1)]
+        assert [o.status for o in snap.orders] == ["filled", "filled"]
+        assert [
+            (f.at.mono_ns, f.quantity, f.notional_quote, f.fee_amount)
+            for f in snap.fills
+        ] == [
+            (250, D(1), D(100), D(".1")),
+            (350, D(1), D(100), D(".1")),
+        ]
+        assert all(f.book_asof == retained.asof for f in snap.fills)
+        assert [
+            [(c.price, c.native_quantity) for c in f.consumed_levels]
+            for f in snap.fills
+        ] == [[(D(100), D(1))], [(D(100), D(1))]]
+        p = snap.perpetual_positions[0]
+        assert p.quantity == 2 and p.entry_price == 100 and p.initial_margin == 20
+        assert p.isolated_collateral == D("19.01") and p.funding_paid == D(".99")
+        assert p.fees_paid == D(".2") and p.realized_pnl == 0 and p.debt == 0
+        assert free(observer, boundary) == D("979.8") and not snap.liquidations
+        assert [
+            (f.at, f.quantity, f.mark_price, f.amount) for f in snap.funding_payments
+        ] == [(boundary, D(1), D(99), D(".99"))]
+        state = loads(
+            observer.checkpoint(),
+            PaperCheckpoint,
+            decimal_policy=DERIVED_DECIMAL_POLICY,
+        )
+        assert [
+            (c.instrument_id, c.through_wall_ns) for c in state.funding_cursors
+        ] == [(i.instrument_id, 350)]
+        assert [
+            (r.side, r.price, r.displayed, r.consumed) for r in state.reservations
+        ] == [("buy", D(100), D(4), D(2))]
+        assert not state.delayed and state.applied == 2
+        return snap
+
+    try:
+        for batch in batches:
+            at = deliver(engine, retained, batch)
+        run_id = engine.configure(
+            config(
+                i,
+                fee=".001",
+                funding=model,
+                feed_latency_ns=feed_latency,
+                order_latency_ns=50,
+            ),
+            now=at,
+            delivery_index=2,
+            books=(retained,),
+        )
+        assert submit(engine, i, at).status == "pending"
+        before_release = ClockReading(at.clock_id, 249, 249)
+        engine.advance_time(before_release)
+        assert not engine.snapshot(before_release).fills
+        assert not engine.snapshot(before_release).perpetual_positions
+        assert free(engine, before_release) == 1000
+        state = loads(
+            engine.checkpoint(), PaperCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY
+        )
+        if feed_latency:
+            assert not state.books
+            assert [(d.book, d.available_at) for d in state.delayed] == [
+                (retained, ClockReading(at.clock_id, 250, 250))
+            ]
+        else:
+            assert state.books == (retained,) and not state.delayed
+        if restart.startswith("checkpoint"):
+            pending = engine.checkpoint()
+            engine = PaperEngine(streams, store, source, run_id=run_id)
+            engine.restore(pending)
+            engine.advance_time(before_release)
+            assert not engine.snapshot(before_release).fills
+        release = ClockReading(at.clock_id, 250, 250)
+        engine.advance_time(release)
+        assert position(engine, release).quantity == 1
+        assert position(engine, release).isolated_collateral == 10
+        assert free(engine, release) == D("989.9")
+        opened = engine.snapshot(release)
+        assert len(opened.fills) == 1 and opened.fills[0].at == release
+        assert not opened.funding_payments
+        state = loads(
+            engine.checkpoint(), PaperCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY
+        )
+        assert [
+            (c.instrument_id, c.through_wall_ns) for c in state.funding_cursors
+        ] == [(i.instrument_id, 250)]
+        second_at = ClockReading(at.clock_id, 300, 300)
+        engine.advance_time(second_at)
+        assert submit(engine, i, second_at).status == "pending"
+        before = engine.checkpoint()
+        boundary = ClockReading(at.clock_id, 350, 350)
+        engine.advance_time(boundary)
+        expected = assert_funded_boundary(engine)
+        after = engine.checkpoint()
+
+        if restart.startswith("checkpoint"):
+            engine = PaperEngine(streams, store, source, run_id=run_id)
+            engine.restore(before if restart == "checkpoint_before" else after)
+        else:
+            if restart == "reopen":
+                store.close()
+                store = PaperStore(path)
+                engine = PaperEngine(streams, store, source, run_id=run_id)
+            else:
+                engine.reset()
+            deliver(engine, retained, batches[0])
+            early = engine.snapshot(ClockReading(at.clock_id, 100, 100))
+            assert not early.balances and not early.orders and not early.fills
+            deliver(engine, retained, batches[1])
+        engine.advance_time(boundary)
+        assert assert_funded_boundary(engine) == expected
+        engine.advance_time(boundary)
+        assert assert_funded_boundary(engine) == expected
+
+        # Continuation charges only the two held units, then releases the
+        # funded collateral on a real reduce-only close using the remaining bids.
+        future = ClockReading(at.clock_id, 450, 450)
+        engine.advance_time(future)
+        snap = engine.snapshot(future)
+        assert [
+            (f.at.wall_ns, f.quantity, f.amount) for f in snap.funding_payments
+        ] == [(350, D(1), D(".99")), (450, D(2), D("3.96"))]
+        assert position(engine, future).quantity == 2
+        assert position(engine, future).isolated_collateral == D("15.05")
+        assert position(engine, future).funding_paid == D("4.95")
+        assert free(engine, future) == D("979.8")
+        assert (
+            submit(engine, i, future, "2", "sell", reduce_only=True).status == "pending"
+        )
+        closed_at = ClockReading(at.clock_id, 500, 500)
+        engine.advance_time(closed_at)
+        closed = engine.snapshot(closed_at)
+        p = closed.perpetual_positions[0]
+        assert p.quantity == 0 and p.initial_margin == 0 and p.isolated_collateral == 0
+        assert p.realized_pnl == -2 and p.funding_paid == D("4.95")
+        assert p.fees_paid == D(".398") and p.debt == 0
+        assert free(engine, closed_at) == D("992.652")
+        assert len(closed.fills) == 3 and not closed.liquidations
+        fill = closed.fills[-1]
+        assert (
+            fill.at == closed_at and fill.quantity == 2 and fill.notional_quote == 198
+        )
+        assert fill.fee_amount == D(".198") and fill.book_asof == retained.asof
+        assert [(c.price, c.native_quantity) for c in fill.consumed_levels] == [
+            (D(99), D(2))
+        ]
+        state = loads(
+            engine.checkpoint(), PaperCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY
+        )
+        assert [
+            (c.instrument_id, c.through_wall_ns) for c in state.funding_cursors
+        ] == [(i.instrument_id, 450)]
+        assert sorted(
+            (r.side, r.price, r.displayed, r.consumed) for r in state.reservations
+        ) == [("buy", D(100), D(4), D(2)), ("sell", D(99), D(4), D(2))]
+        assert closed.funding_payments == snap.funding_payments
+        engine.advance_time(closed_at)
+        assert engine.snapshot(closed_at) == closed
+    finally:
+        store.close()
 
 
 def test_gap_boundary_precedes_funding_catchup_preflight(tmp_path):

@@ -3,8 +3,10 @@
 import asyncio
 from dataclasses import replace
 from decimal import Decimal
+import fcntl
 import gzip
 import json
+import shutil
 import sqlite3
 import threading
 import time
@@ -474,15 +476,57 @@ def test_total_budget_rejects_initialization(tmp_path):
         recorder_at(tmp_path, limits=RecorderLimits(managed_budget_bytes=1))
 
 
-def test_retention_preserves_active_and_open_reader_sessions(tmp_path):
+def test_fresh_writer_is_invisible_to_historical_lock_discovery(tmp_path):
+    recorder = recorder_at(tmp_path)
+    active = recorder.path / ".active-v3"
+    try:
+        assert active.is_file()
+        assert not active.is_symlink()
+        assert active.read_bytes() == b"P"
+        identity = active.stat()
+        assert list(tmp_path.glob("*/.active")) == []
+        with active.open("rb") as pending:
+            for mode in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(pending, mode | fcntl.LOCK_NB)
+        for allow_incomplete in (False, True):
+            with pytest.raises(RecordingError):
+                RecordingReader(recorder.path, allow_incomplete=allow_incomplete)
+        assert recover_recordings(tmp_path) == ()
+    finally:
+        manifest = asyncio.run(recorder.finalize())
+    assert manifest.complete
+    assert active.read_bytes() == b"C"
+    committed = active.stat()
+    assert (committed.st_dev, committed.st_ino) == (identity.st_dev, identity.st_ino)
+    assert list(tmp_path.glob("*/.active")) == []
+    with RecordingReader(recorder.path) as reader:
+        assert reader.manifest == manifest
+
+
+@pytest.mark.parametrize("complete", [False, True])
+@pytest.mark.parametrize("lock_name", [".active-v3", ".active"])
+def test_retention_preserves_active_and_open_reader_sessions(
+    tmp_path, lock_name, complete
+):
     first = Recorder(
         tmp_path,
         session_id="first",
         clock_id="clock",
         limits=RecorderLimits(retention_max_sessions=1),
     )
-    assert asyncio.run(first.finalize()).complete
-    reader = RecordingReader(first.path)
+    if not complete:
+        first.mark_incomplete("synthetic_capture_gap")
+    assert asyncio.run(first.finalize()).complete is complete
+    assert (first.path / ".active-v3").read_bytes() == b"C"
+    if lock_name == ".active":
+        (first.path / ".active-v3").rename(first.path / lock_name)
+        (first.path / lock_name).write_bytes(b"")
+    reader = RecordingReader(first.path, allow_incomplete=not complete)
+    with (first.path / lock_name).open("rb") as active:
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert recover_recordings(tmp_path) == ()
     second = Recorder(
         tmp_path,
         session_id="second",
@@ -675,14 +719,38 @@ def test_initial_metadata_reservation_respects_managed_budget(tmp_path):
     assert sum(p.stat().st_size for p in root.rglob("*") if p.is_file()) <= 128 * 1024
 
 
-def test_recovery_reconciles_manifest_before_catalog_crash(tmp_path):
-    path, manifest, _, _ = capture(tmp_path)
+@pytest.mark.parametrize("lock_name", [".active-v3", ".active"])
+def test_recovery_reconciles_manifest_before_catalog_crash(tmp_path, lock_name):
+    path, manifest, _, event = capture(tmp_path)
+    if lock_name == ".active":
+        # Pre-review schema-3 captures used the historical empty lock file.
+        (path / ".active-v3").rename(path / lock_name)
+        (path / lock_name).write_bytes(b"")
+    lock_bytes = (path / lock_name).read_bytes()
+    manifest_bytes = (path / "manifest.json").read_bytes()
     with sqlite3.connect(tmp_path / "catalog.sqlite3") as db:
         db.execute(
             "UPDATE sessions SET state='active',bytes=0 WHERE session_id=?",
             (manifest.session_id,),
         )
+    with RecordingReader(path) as reader:
+        assert next(reader.iter_batches()).events == (event,)
+        with (path / lock_name).open("rb") as active:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert recover_recordings(tmp_path) == ()
+        with sqlite3.connect(tmp_path / "catalog.sqlite3") as db:
+            assert db.execute(
+                "SELECT state FROM sessions WHERE session_id=?",
+                (manifest.session_id,),
+            ).fetchone() == ("active",)
     assert recover_recordings(tmp_path) == ()
+    assert (path / lock_name).read_bytes() == lock_bytes
+    assert (path / "manifest.json").read_bytes() == manifest_bytes
+    if lock_name == ".active":
+        assert not (path / ".active-v3").exists()
+    else:
+        assert not (path / ".active").exists()
     actual_size = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
     with sqlite3.connect(tmp_path / "catalog.sqlite3") as db:
         row = db.execute(
@@ -719,7 +787,7 @@ def test_retention_counts_actual_files_not_catalog_estimates(tmp_path):
     assert asyncio.run(successor.finalize()).complete
 
 
-def test_schema_two_groups_rows_without_splitting_transactions(tmp_path, monkeypatch):
+def test_schema_three_groups_rows_without_splitting_transactions(tmp_path, monkeypatch):
     import pyarrow.parquet as pq
 
     first, second = fixture_stream(), fixture_stream("second-stream")
@@ -737,7 +805,7 @@ def test_schema_two_groups_rows_without_splitting_transactions(tmp_path, monkeyp
         expected.append(event)
     manifest = asyncio.run(recorder.finalize())
     assert manifest.complete, manifest.incomplete_reasons
-    assert manifest.schema_version == 2
+    assert manifest.schema_version == 3
     files = [f for f in manifest.files if f.kind == "normalized"]
     assert len(files) == 4
     assert all(1 < f.row_count <= 4 for f in files)
@@ -919,7 +987,7 @@ def test_retention_recovers_durable_deletion_without_evicting_newer_session(
 
     def interrupted_removal(path):
         if interruption_stage == "partial":
-            (path / ".active").unlink()
+            (path / ".active-v3").unlink()
             (path / "manifest.json").unlink()
         elif interruption_stage == "after":
             original_rmtree(path)
@@ -1103,6 +1171,131 @@ def test_failed_manifest_seal_is_terminal_even_at_reason_capacity(
     assert not manifest.complete
     assert recorder.health.terminal_failure
     assert "finalization_failed:OSError" in manifest.incomplete_reasons
+
+
+def test_post_manifest_rename_finalize_timeout_crash_copy_is_not_promoted(
+    tmp_path, monkeypatch
+):
+    entered, release = threading.Event(), threading.Event()
+    recorder = recorder_at(tmp_path / "live", limits=RecorderLimits(finalize_timeout=2))
+    raw, event = fixture_message(fixture_stream())
+    recorder.append_raw(raw)
+    recorder.append_events((event,))
+    sync_dir = recording._sync_dir
+
+    def blocked_manifest_sync(path):
+        if path == recorder.path and (path / "manifest.json").exists():
+            entered.set()
+            if not release.wait(10):
+                raise OSError("synthetic manifest sync barrier expired")
+        sync_dir(path)
+
+    monkeypatch.setattr(recording, "_sync_dir", blocked_manifest_sync)
+    snapshot_root = tmp_path / "crash"
+    snapshot_root.mkdir()
+    abandoned = snapshot_root / recorder.path.name
+
+    async def bounded_finalize():
+        return await asyncio.wait_for(recorder.finalize(), timeout=5)
+
+    try:
+        manifest = asyncio.run(bounded_finalize())
+        assert entered.is_set(), "writer must reach the post-manifest-rename boundary"
+        assert not manifest.complete
+        assert "finalize_timeout" in manifest.incomplete_reasons
+        assert recorder.health.terminal_failure
+        assert recorder._thread.is_alive()
+        assert (recorder.path / ".active-v3").read_bytes() == b"P"
+        assert list((tmp_path / "live").glob("*/.active")) == []
+        with (recorder.path / ".active-v3").open("rb") as pending:
+            for mode in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(pending, mode | fcntl.LOCK_NB)
+        for allow_incomplete in (False, True):
+            with pytest.raises(RecordingError):
+                RecordingReader(recorder.path, allow_incomplete=allow_incomplete)
+        published = (recorder.path / "manifest.json").read_bytes()
+        assert json.loads(published)["complete"] is True
+        # Copy only this fresh synthetic session, never the live root catalog.
+        # The copy represents a crash before the blocked writer can clean up.
+        shutil.copytree(recorder.path, abandoned)
+        assert recover_recordings(tmp_path / "live") == ()
+    finally:
+        release.set()
+        recorder._thread.join(5)
+    assert not recorder._thread.is_alive()
+    assert (recorder.path / ".active-v3").read_bytes() == b"P"
+    assert (abandoned / ".active-v3").read_bytes() == b"P"
+    assert list((tmp_path / "live").glob("*/.active")) == []
+    assert list(snapshot_root.glob("*/.active")) == []
+    assert (abandoned / "manifest.json").read_bytes() == published
+    for allow_incomplete in (False, True):
+        with pytest.raises(RecordingError):
+            RecordingReader(abandoned, allow_incomplete=allow_incomplete)
+    (quarantined,) = recover_recordings(snapshot_root)
+    assert quarantined.name.startswith(f"quarantine-{recorder.path.name}-")
+    assert not abandoned.exists()
+    assert (quarantined / ".active-v3").read_bytes() == b"P"
+    assert (quarantined / "manifest.json").read_bytes() == published
+    with sqlite3.connect(snapshot_root / "catalog.sqlite3") as db:
+        assert (
+            db.execute(
+                "SELECT session_id FROM sessions WHERE state IN ('complete','incomplete')"
+            ).fetchall()
+            == []
+        )
+
+
+@pytest.mark.parametrize("status", [b"", b"P", b"X", b"CC", b"C\n"])
+def test_uncommitted_or_malformed_status_after_owner_loss_is_quarantined(
+    tmp_path, status
+):
+    path, _, _, _ = capture(tmp_path)
+    active = path / ".active-v3"
+    active.write_bytes(status)
+    published = (path / "manifest.json").read_bytes()
+    assert json.loads(published)["complete"] is True
+    with active.open("rb") as unowned:
+        fcntl.flock(unowned, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(unowned, fcntl.LOCK_UN)
+    for allow_incomplete in (False, True):
+        with pytest.raises(RecordingError):
+            RecordingReader(path, allow_incomplete=allow_incomplete)
+    (quarantined,) = recover_recordings(tmp_path)
+    assert not path.exists()
+    assert quarantined.name.startswith(f"quarantine-{path.name}-")
+    assert (quarantined / ".active-v3").read_bytes() == status
+    assert (quarantined / "manifest.json").read_bytes() == published
+    for allow_incomplete in (False, True):
+        with pytest.raises(RecordingError):
+            RecordingReader(quarantined, allow_incomplete=allow_incomplete)
+    with sqlite3.connect(tmp_path / "catalog.sqlite3") as db:
+        assert (
+            db.execute(
+                "SELECT session_id FROM sessions WHERE state IN ('complete','incomplete')"
+            ).fetchall()
+            == []
+        )
+
+
+@pytest.mark.parametrize(
+    "invalid_lock", ["new_symlink", "historical_symlink", "ambiguous"]
+)
+def test_reader_rejects_symlink_and_ambiguous_ownership_locks(tmp_path, invalid_lock):
+    path, _, _, _ = capture(tmp_path / "captures")
+    active = path / ".active-v3"
+    if invalid_lock == "ambiguous":
+        (path / ".active").touch()
+    else:
+        if invalid_lock == "historical_symlink":
+            active.rename(path / ".active")
+            active = path / ".active"
+            active.write_bytes(b"")
+        external = tmp_path / "external-lock"
+        active.rename(external)
+        active.symlink_to(external)
+    with pytest.raises(RecordingError):
+        RecordingReader(path)
 
 
 def test_queue_byte_boundary_counts_shared_immutable_fields_per_occurrence(

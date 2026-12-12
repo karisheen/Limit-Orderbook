@@ -797,7 +797,9 @@ of evidence, not one readiness score.
    These are user models, not exchange risk tiers or automatic Context funding.
 4. Check the explicit new-run/fork intent and activate **Create new paper run**
    or **Create explicit fork**. A fork records its parent but starts from entered
-   funds, not copied accounting. The checkbox is not itself a configuration.
+   funds, not copied accounting or restored archive projections. The checkbox is
+   not itself a configuration. The runtime API still requires a delivered source
+   clock; wait for source delivery before configuring Paper.
 5. Prepare **Market IOC** or **Marketable limit IOC** in exact native quantity:
    spot base units or the perpetual's declared base/contract units. Buy opens
    long or closes short; sell opens short or closes long. An opposite order
@@ -897,9 +899,20 @@ exposure or fabricated continuity. Keep the old read-only audit.
 
 **Open read-only archived audit** is separate from active accounting. Retaining
 `--state-dir` preserves run assumptions, commands and accounting across process
-restart. **Resume this run at cursor** reconstructs a matching demo/replay prefix
-before a new-generation cutover; live archives cannot resume under a new owner.
-Frozen/incomplete candidates cannot replace the active ledger. Historical
+restart. Before a writer migrates `paper.sqlite3` to version 3, preserve the
+complete `--state-dir`; older software must use a distinct state directory.
+This is Paper accounting persistence, not market recording: recording formats
+are unchanged, and a recording cannot replace missing Paper creation data.
+
+**Resume this run at cursor** requires exact accepted creation data, including
+the original active streams and accepted books (even an empty set), to reconstruct
+a matching demo/replay prefix before a new-generation cutover. Older runs without
+that data remain queryable where archives exist, but cannot resume. Missing or
+invalid data returns HTTP 422 `paper_run_baseline_unavailable` or
+`paper_run_baseline_invalid`, without disturbing current ownership or accounting.
+Explicit configuration instead starts independent accounting from entered funds;
+it does not restore archived projections. Live archives cannot resume under a
+new owner. Frozen/incomplete candidates cannot replace the active ledger. Historical
 prefixes can be resumed, but future recorded commands fence new mutations until
 an explicit fork. Rewind before creation leaves intent only, not an active run.
 Funding/liquidation lists expose bounded windows with totals/omissions; archived

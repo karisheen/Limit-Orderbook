@@ -16,15 +16,19 @@ import gzip
 from hashlib import sha256
 import io
 import json
+import mmap
 import os
 from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import sys
 import threading
 import time
 from typing import BinaryIO, Generic, Iterator, TypeVar, cast
+import weakref
+import zlib
 
 from . import wire
 from .book import BookCheckpoint
@@ -39,8 +43,12 @@ from .events import (
 )
 from .instruments import Instrument
 
-STORAGE_SCHEMA_VERSION = 2
+STORAGE_SCHEMA_VERSION = 3
 _MANIFEST_LIMIT = 16 * 1024 * 1024
+_BATCH_SELECT = (
+    "SELECT delivery,stream,ordinal,first_event,last_event,path,row_group,"
+    "row_offset,event_count,receive_wall_ns,receive_mono_ns FROM batches "
+)
 _CONFIG_KEYS = frozenset({"poll_interval", "dedup_capacity", "max_levels", "dex"})
 _TERMINAL_FAILURE_PREFIXES = (
     "writer_failed",
@@ -113,6 +121,20 @@ class RecordedCheckpoint:
     delivery_index: int
     checkpoint: BookCheckpoint
     observer_state: bytes = b""
+
+
+@dataclass(frozen=True)
+class _DecodedCheckpoint:
+    delivery_index: int
+    checkpoint: BookCheckpoint
+    digest: bytes
+    payload_bytes: int
+    path: str
+    row_offset: int
+
+
+_CheckpointReference = tuple[weakref.ReferenceType[BookCheckpoint], int, bytes, int]
+_PendingCheckpoint = tuple[RecordedCheckpoint, bytes, str, _CheckpointReference | None]
 
 
 @dataclass(frozen=True)
@@ -350,6 +372,28 @@ def _encode(value):
     return wire.to_wire(value, canonical=False)
 
 
+def _read_bounded(
+    handle: BinaryIO | gzip.GzipFile, bound: int, oversized_message: str
+) -> bytes:
+    first_size = min(64 * 1024, bound + 1)
+    value = handle.read(first_size)
+    if len(value) > bound:
+        raise RecordingError(oversized_message)
+    if len(value) < first_size:
+        return value
+    with io.BytesIO() as output:
+        output.write(value)
+        size = len(value)
+        while True:
+            chunk = handle.read(min(256 * 1024, bound + 1 - size))
+            size += len(chunk)
+            if size > bound:
+                raise RecordingError(oversized_message)
+            if not chunk:
+                return output.getvalue()
+            output.write(chunk)
+
+
 def _decode_manifest(payload: bytes) -> SessionManifest:
     from typing import get_type_hints, get_args, get_origin
 
@@ -388,7 +432,7 @@ def _decode_manifest(payload: bytes) -> SessionManifest:
     try:
         result = decode(json.loads(payload), SessionManifest)
         if (
-            result.schema_version != STORAGE_SCHEMA_VERSION
+            result.schema_version not in (2, STORAGE_SCHEMA_VERSION)
             or result.wire_schema_version != wire.WIRE_SCHEMA_VERSION
             or result.merge_order != "normalized_callback_delivery_index"
             or result.capture_scope != "declared_streams_only"
@@ -498,6 +542,47 @@ def _catalog(root: Path) -> sqlite3.Connection:
     return db
 
 
+def _capture_marker(path: Path, handle: BinaryIO | None = None) -> Path | None:
+    """Select exactly one regular ownership marker, including historical stores."""
+    marker = None
+    for name in (".active", ".active-v3"):
+        candidate = path / name
+        try:
+            metadata = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(metadata.st_mode):
+            raise RecordingError("unsafe capture ownership marker")
+        if marker is not None:
+            raise RecordingError("ambiguous capture ownership markers")
+        marker = candidate
+    if handle is not None and (
+        marker is None
+        or not os.path.samestat(os.fstat(handle.fileno()), marker.lstat())
+    ):
+        raise RecordingError("capture ownership marker changed")
+    return marker
+
+
+def _open_capture_marker(marker: Path, *, readonly: bool = False) -> BinaryIO:
+    flags = os.O_RDONLY if readonly else os.O_RDWR
+    descriptor = os.open(marker, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise RecordingError("unsafe capture ownership marker")
+        return os.fdopen(descriptor, "rb" if readonly else "r+b")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _capture_committed(marker: Path, handle: BinaryIO) -> bool:
+    """Read publication state only while holding the stable marker's flock."""
+    return marker.name == ".active" or (
+        marker.name == ".active-v3" and os.pread(handle.fileno(), 2, 0) == b"C"
+    )
+
+
 def _reconcile_retention(root: Path, db: sqlite3.Connection) -> set[str]:
     """Finish durable deletion intents and discard missing finalized rows."""
     locked: set[str] = set()
@@ -519,14 +604,16 @@ def _reconcile_retention(root: Path, db: sqlite3.Connection) -> set[str]:
             raise RecordingError("retention target is not a managed directory")
         handle: BinaryIO | None = None
         try:
-            active = _safe(path, ".active")
-            if active.exists():
-                handle = active.open("r+b")
+            active = _capture_marker(path)
+            if active is not None:
+                handle = _open_capture_marker(active)
                 try:
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     locked.add(relative)
                     continue
+                _capture_marker(path, handle)
+            # A durable deletion intent may outlive its already-deleted marker.
             shutil.rmtree(path)
             _sync_dir(root)
             db.execute("DELETE FROM sessions WHERE session_id=?", (session,))
@@ -553,16 +640,23 @@ def recover_recordings(root: str | Path) -> tuple[Path, ...]:
                 or child.name in pending_deletions
             ):
                 continue
-            active = child / ".active"
-            if not active.exists() or active.is_symlink():
+            active = _capture_marker(child)
+            if active is None:
                 continue
-            with active.open("r+b") as handle:
+            with _open_capture_marker(active) as handle:
                 try:
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     continue
+                active = _capture_marker(child, handle)
                 manifest = child / "manifest.json"
-                if manifest.exists():
+                # A sealed manifest alone is not a publication decision. Only
+                # the committed byte on the locked v3 inode permits recovery.
+                if (
+                    active is not None
+                    and _capture_committed(active, handle)
+                    and manifest.exists()
+                ):
                     fcntl.flock(handle, fcntl.LOCK_UN)
                     try:
                         with RecordingReader(child, allow_incomplete=True) as reader:
@@ -575,6 +669,7 @@ def recover_recordings(root: str | Path) -> tuple[Path, ...]:
                             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         except BlockingIOError:
                             continue
+                        _capture_marker(child, handle)
                     else:
                         db.execute(
                             "INSERT INTO sessions VALUES (?,?,?,?,?) "
@@ -592,6 +687,7 @@ def recover_recordings(root: str | Path) -> tuple[Path, ...]:
                         continue
                 destination = root / f"quarantine-{child.name}-{time.time_ns()}"
                 os.replace(child, destination)
+                _sync_dir(root)
                 db.execute(
                     "UPDATE sessions SET state='quarantined', path=? WHERE session_id=?",
                     (destination.name, child.name),
@@ -662,7 +758,7 @@ class Recorder:
         self._queue_bytes = self._high_count = self._high_bytes = 0
         self._inflight_count = self._inflight_bytes = 0
         self._reasons: list[str] = []
-        self._closing = self._done = self._abandon = False
+        self._closing = self._done = self._abandon = self._published = False
         self._delivery = 0
         self._gaps: list[EventEnvelope] = []
         self._last_disk_check = float("-inf")
@@ -679,6 +775,7 @@ class Recorder:
         self._pending: dict[StreamId, list[tuple[RecordedBatch, bytes]]] = {}
         self._pending_count = 0
         self._aux_paths: dict[str, str] = {}
+        self._checkpoint_anchors: dict[str, _CheckpointReference] = {}
         self._pending_bytes = 0
         self._raw_handle: BinaryIO | None = None
         self._raw_info: _RawFileStats | None = None
@@ -689,15 +786,27 @@ class Recorder:
         self._reserve_disk(initialization_bytes)
         self.path = _safe(self.root, session_id)
         self.path.mkdir()
-        self._active = (self.path / ".active").open("x+b")
-        fcntl.flock(self._active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self._active = (self.path / ".active-v3").open("x+b")
+        publication: mmap.mmap | None = None
         try:
+            fcntl.flock(self._active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._active.write(b"P")
+            self._active.flush()
+            os.fsync(self._active.fileno())
+            publication = mmap.mmap(
+                self._active.fileno(),
+                1,
+                flags=mmap.MAP_SHARED,
+                prot=mmap.PROT_READ | mmap.PROT_WRITE,
+            )
+            self._publication = publication
             for subdir in ("raw", "normalized", "checkpoints"):
                 (self.path / subdir).mkdir()
             self._initialize_index()
             for spec in streams:
                 self._register(spec)
             _atomic(self.path / "session.json", initial_payload)
+            _sync_dir(self.root)
             with _catalog(self.root) as db:
                 db.execute(
                     "INSERT INTO sessions VALUES (?,?,?,?,0)",
@@ -719,13 +828,17 @@ class Recorder:
                 poll_interval=float(dict(config).get("poll_interval", "2")),
             )
             self._check_disk(force=True)
+            self._thread = threading.Thread(
+                target=self._run, name=f"recorder-{session_id}", daemon=True
+            )
+            self._thread.start()
         except BaseException:
-            self._active.close()
+            try:
+                if publication is not None:
+                    publication.close()
+            finally:
+                self._active.close()
             raise
-        self._thread = threading.Thread(
-            target=self._run, name=f"recorder-{session_id}", daemon=True
-        )
-        self._thread.start()
 
     @property
     def _db(self) -> sqlite3.Connection:
@@ -748,7 +861,7 @@ class Recorder:
                 CREATE INDEX batch_ordinal ON batches(ordinal,delivery);
                 CREATE TABLE checkpoints(delivery INTEGER, stream TEXT, path TEXT,
                     row_offset INTEGER, aux_path TEXT,
-                    PRIMARY KEY(delivery,stream));
+                    PRIMARY KEY(delivery,stream DESC)) WITHOUT ROWID;
                 CREATE TABLE files(path TEXT PRIMARY KEY, metadata BLOB NOT NULL);
             """)
             db.execute(
@@ -919,13 +1032,16 @@ class Recorder:
                 ):
                     break
                 path = _safe(self.root, relative)
-                active = _safe(path, ".active")
-                if not active.exists():
+                active = _capture_marker(path)
+                if active is None:
                     continue
-                with active.open("r+b") as handle:
+                with _open_capture_marker(active) as handle:
                     try:
                         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
+                        continue
+                    active = _capture_marker(path, handle)
+                    if active is None or not _capture_committed(active, handle):
                         continue
                     # Catalog path must identify exactly this managed session.
                     if path.name != session or not (path / "manifest.json").is_file():
@@ -1176,7 +1292,8 @@ class Recorder:
                 tuple(
                     RecordedCheckpoint(delivery, checkpoint, state)
                     for checkpoint in checkpoints
-                )
+                ),
+                share=True,
             )
 
     def _write_checkpoint_aux(self, state: bytes) -> str:
@@ -1198,9 +1315,15 @@ class Recorder:
 
     def _write_checkpoint(self, record: RecordedCheckpoint) -> None:
         self._write_checkpoint_group((record,))
+        self._db.execute(
+            "INSERT OR IGNORE INTO metadata(key,value) VALUES (?,?)",
+            (f"explicit:{record.delivery_index}", "1"),
+        )
 
-    def _write_checkpoint_group(self, records: tuple[RecordedCheckpoint, ...]) -> None:
-        pending: list[tuple[RecordedCheckpoint, bytes, str]] = []
+    def _write_checkpoint_group(
+        self, records: tuple[RecordedCheckpoint, ...], *, share: bool = False
+    ) -> None:
+        pending: list[_PendingCheckpoint] = []
         pending_bytes = 0
         byte_target = min(self.limits.checkpoint_group_bytes, self.limits.max_row_bytes)
         previous_state: bytes | None = None
@@ -1220,7 +1343,39 @@ class Recorder:
                 (record.delivery_index, cp.stream_id),
             ).fetchone():
                 continue
-            payload = wire.dumps((record.delivery_index, cp), canonical=False) + b"\n"
+            anchor = self._checkpoint_anchors.get(str(cp.stream_id)) if share else None
+            new_anchor: _CheckpointReference | None = None
+            if (
+                anchor is not None
+                and anchor[0]() is cp
+                and anchor[1] < record.delivery_index
+            ):
+                # Full logical size still grows when the delivery gains a digit.
+                logical_bytes = (
+                    anchor[3]
+                    + 1
+                    + len(str(record.delivery_index))
+                    - len(str(anchor[1]))
+                )
+                if logical_bytes > self.limits.max_row_bytes:
+                    raise RecordingError("oversized checkpoint")
+                payload = (
+                    wire.dumps(
+                        (record.delivery_index, anchor[1], anchor[2]), canonical=False
+                    )
+                    + b"\n"
+                )
+            else:
+                payload = (
+                    wire.dumps((record.delivery_index, cp), canonical=False) + b"\n"
+                )
+                if share:
+                    new_anchor = (
+                        weakref.ref(cp),
+                        record.delivery_index,
+                        sha256(memoryview(payload)[:-1]).digest(),
+                        len(payload) - 1,
+                    )
             if len(payload) > self.limits.max_row_bytes:
                 raise RecordingError("oversized checkpoint")
             if pending and (
@@ -1241,18 +1396,16 @@ class Recorder:
                     record.observer_state,
                     auxiliary_path,
                 )
-            pending.append((record, payload, auxiliary_path))
+            pending.append((record, payload, auxiliary_path, new_anchor))
             pending_bytes += len(payload)
         if pending:
             self._flush_checkpoints(pending)
 
-    def _flush_checkpoints(
-        self, rows: list[tuple[RecordedCheckpoint, bytes, str]]
-    ) -> None:
+    def _flush_checkpoints(self, rows: list[_PendingCheckpoint]) -> None:
         self._checkpoint_sequence += 1
         path = self.path / "checkpoints" / f"{self._checkpoint_sequence:08d}.jsonl.gz"
         compressed = gzip.compress(
-            b"".join(payload for _, payload, _ in rows), compresslevel=3, mtime=0
+            b"".join(payload for _, payload, _, _ in rows), compresslevel=3, mtime=0
         )
         self._reserve_disk(len(compressed) + 512)
         _atomic(path, compressed)
@@ -1262,14 +1415,14 @@ class Recorder:
             len(rows),
             tuple(
                 record.checkpoint.ordinal
-                for record, _, _ in rows
+                for record, _, _, _ in rows
                 if record.checkpoint.ordinal is not None
             ),
-            tuple(record.delivery_index for record, _, _ in rows),
+            tuple(record.delivery_index for record, _, _, _ in rows),
             str(rows[0][0].checkpoint.stream_id) if len(rows) == 1 else None,
         )
         relative = str(path.relative_to(self.path))
-        for offset, (record, _, auxiliary_path) in enumerate(rows):
+        for offset, (record, _, auxiliary_path, anchor) in enumerate(rows):
             self._db.execute(
                 "INSERT INTO checkpoints VALUES (?,?,?,?,?)",
                 (
@@ -1280,6 +1433,8 @@ class Recorder:
                     auxiliary_path,
                 ),
             )
+            if anchor is not None:
+                self._checkpoint_anchors[str(record.checkpoint.stream_id)] = anchor
         self._checkpoint_count += len(rows)
 
     def _run(self):
@@ -1315,25 +1470,37 @@ class Recorder:
                 "writer_failed:" + type(exc).__name__ + ":" + str(exc)[:160]
             )
         finally:
-            if self._raw_handle is not None:
-                self._raw_handle.close()
-                self._raw_handle = None
-            if self._connection is not None:
-                self._connection.close()
-                self._connection = None
-            if not self._abandon:
-                self._finish()
-            if self._abandon:
-                (self.path / "manifest.json").unlink(missing_ok=True)
-            self._active.close()
-            with self._condition:
-                self._queue.clear()
-                self._pending.clear()
-                self._queue_bytes = self._pending_bytes = 0
-                self._pending_count = 0
-                self._inflight_count = self._inflight_bytes = 0
-                self._done = True
-                self._condition.notify_all()
+            try:
+                if self._raw_handle is not None:
+                    self._raw_handle.close()
+                    self._raw_handle = None
+                if self._connection is not None:
+                    self._connection.close()
+                    self._connection = None
+                if not self._abandon:
+                    self._finish()
+                if not self._published:
+                    (self.path / "manifest.json").unlink(missing_ok=True)
+            except BaseException as exc:
+                self.mark_incomplete("finalization_failed:" + type(exc).__name__)
+                with self._condition:
+                    if not self._abandon and not self._published:
+                        self._manifest = self._make_manifest()
+            finally:
+                try:
+                    try:
+                        self._publication.close()
+                    finally:
+                        self._active.close()
+                finally:
+                    with self._condition:
+                        self._queue.clear()
+                        self._pending.clear()
+                        self._queue_bytes = self._pending_bytes = 0
+                        self._pending_count = 0
+                        self._inflight_count = self._inflight_bytes = 0
+                        self._done = True
+                        self._condition.notify_all()
 
     def _make_manifest(self):
         return SessionManifest(
@@ -1363,9 +1530,9 @@ class Recorder:
             return await self._finalize()
 
     async def _finalize(self) -> SessionManifest:
-        if self._manifest is not None and (self._done or self._abandon):
-            return self._manifest
         with self._condition:
+            if self._manifest is not None and (self._done or self._abandon):
+                return self._manifest
             self._closing = True
             self._condition.notify_all()
         deadline = time.monotonic() + self.limits.finalize_timeout
@@ -1373,17 +1540,17 @@ class Recorder:
         # asyncio.run shutdown). The owned daemon remains locked until it exits.
         while self._thread.is_alive() and time.monotonic() < deadline:
             await asyncio.sleep(min(0.01, max(0, deadline - time.monotonic())))
-        if self._thread.is_alive():
-            self.mark_incomplete("finalize_timeout")
-            with self._condition:
+        with self._condition:
+            # Publication and timeout choose one outcome under the same lock.
+            # Cleanup after a committed publication cannot turn it into a timeout.
+            if not self._done and not self._published:
                 self._abandon = True
-            self._manifest = self._make_manifest()
+                self.mark_incomplete("finalize_timeout")
+                self._manifest = self._make_manifest()
+            elif self._manifest is None:
+                self.mark_incomplete("finalization_failed")
+                self._manifest = self._make_manifest()
             return self._manifest
-        self._thread.join(timeout=0)
-        if self._manifest is None:
-            self.mark_incomplete("finalization_failed")
-            self._manifest = self._make_manifest()
-        return self._manifest
 
     def _finish(self):
         try:
@@ -1397,8 +1564,8 @@ class Recorder:
                     self._raw_count + self._batch_count + self._checkpoint_count,
                 )
             )
-            self._manifest = self._make_manifest()
-            payload = _json(self._manifest.to_dict())
+            manifest = self._make_manifest()
+            payload = _json(manifest.to_dict())
             if len(payload) > _MANIFEST_LIMIT:
                 raise RecordingError("oversized manifest")
             # Initialization and batching reservations are conservative estimates.
@@ -1411,15 +1578,34 @@ class Recorder:
                 db.execute(
                     "UPDATE sessions SET state=?, bytes=? WHERE session_id=?",
                     (
-                        "complete" if self._manifest.complete else "incomplete",
+                        "complete" if manifest.complete else "incomplete",
                         _managed_bytes(self.path),
                         self.session_id,
                     ),
                 )
+            marker = _capture_marker(self.path, self._active)
+            if (
+                marker is None
+                or marker.name != ".active-v3"
+                or os.pread(self._active.fileno(), 2, 0) != b"P"
+            ):
+                raise RecordingError("capture publication marker changed")
+            with self._condition:
+                if self._abandon:
+                    return
+                # All data, the manifest and catalog are durable before this
+                # in-memory publication decision on the preallocated shared map.
+                # No filesystem calls or cleanup may exclude the deadline.
+                # C is not explicitly synced: power loss may conservatively
+                # leave P (or an invalid marker), which recovery quarantines.
+                self._publication[0] = ord("C")
+                self._manifest = manifest
+                self._published = True
         except Exception as exc:
             self.mark_incomplete("finalization_failed:" + type(exc).__name__)
-            self._manifest = self._make_manifest()
-            (self.path / "manifest.json").unlink(missing_ok=True)
+            with self._condition:
+                if not self._abandon:
+                    self._manifest = self._make_manifest()
 
 
 def _parquet_schema():
@@ -1461,24 +1647,38 @@ class RecordingReader:
         if supplied.is_symlink():
             raise RecordingError("symlink capture root")
         self.path = supplied.resolve(strict=True)
-        self._active = _safe(self.path, ".active").open("rb")
+        active = _capture_marker(self.path)
+        if active is None:
+            raise FileNotFoundError(self.path / ".active")
+        self._active = _open_capture_marker(active, readonly=True)
         self._connection: sqlite3.Connection | None = None
         self._caches_ready = False
+        self._verified = False
         try:
             try:
                 fcntl.flock(self._active, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise RecordingError("capture is still active") from exc
+            active = _capture_marker(self.path, self._active)
             with _safe(self.path, "manifest.json").open("rb") as handle:
-                self.manifest = _decode_manifest(handle.read(_MANIFEST_LIMIT + 1))
+                if active is None or not _capture_committed(active, self._active):
+                    raise RecordingError("capture publication is pending or invalid")
+                self.manifest = _decode_manifest(
+                    _read_bounded(handle, _MANIFEST_LIMIT, "oversized manifest")
+                )
             self._raw_cache = _ReaderCache[RawFrame](self.manifest.limits)
             self._group_cache = _ReaderCache[list[dict[str, object]]](
                 self.manifest.limits
             )
             self._aux_cache = _ReaderCache[bytes](self.manifest.limits)
             self._batch_cache = _ReaderCache[RecordedBatch](self.manifest.limits)
-            self._checkpoint_cache = _ReaderCache[tuple[bytes, ...]](
-                self.manifest.limits
+            self._checkpoint_cache = _ReaderCache[
+                tuple[bytes, ...] | _DecodedCheckpoint
+            ](self.manifest.limits)
+            self._file_paths = _ReaderCache[tuple[Path, ...]](self.manifest.limits)
+            self._file_paths.capacity = min(self._file_paths.capacity, 128)
+            self._file_paths.byte_capacity = min(
+                self._file_paths.byte_capacity, 256 * 1024
             )
             self._caches_ready = True
             self._specs = {s.stream_id: s for s in self.manifest.streams}
@@ -1513,23 +1713,50 @@ class RecordingReader:
         self.close()
 
     def close(self) -> None:
+        self._verified = False
         if self._caches_ready:
             self._raw_cache.clear()
             self._group_cache.clear()
             self._batch_cache.clear()
             self._checkpoint_cache.clear()
             self._aux_cache.clear()
+            self._file_paths.clear()
             self._caches_ready = False
         if self._connection is not None:
             self._connection.close()
             self._connection = None
         self._active.close()
 
-    def _file(self, relative, kind):
+    def _file(self, relative: str, kind: str) -> Path:
         item = self._file_map.get(relative)
         if item is None or item.kind != kind:
             raise RecordingError("index references undeclared capture file")
-        return _safe(self.path, relative)
+        key = (relative, 0)
+        paths = self._file_paths.get(key)
+        if paths is not None:
+            # Retain construction only, never a successful safety check.
+            for path in paths:
+                if path.is_symlink():
+                    raise RecordingError("symlink capture path")
+            return paths[-1]
+        result = _safe(self.path, relative)
+        # Noncanonical manifest paths remain supported without retaining every
+        # prefix of an arbitrarily deep path.
+        if len(relative) <= 256:
+            count = len(Path(relative).parts)
+            if count <= 3:
+                components = [result]
+                while len(components) < count:
+                    components.append(components[-1].parent)
+                paths = tuple(reversed(components))
+                # Path objects retain parsed components and rendered strings;
+                # include those plus their internal bookkeeping, not just the
+                # shallow object sizes counted by _size.
+                size = _size(paths) + sum(
+                    _size(path.parts) + _size(str(path)) + 256 for path in paths
+                )
+                self._file_paths.put(key, paths, size)
+        return result
 
     def _read_gzip(self, path, *, offset=0, length=None):
         bound = self.manifest.limits.max_row_bytes
@@ -1546,11 +1773,10 @@ class RecordingReader:
                 source = handle
             try:
                 with gzip.GzipFile(fileobj=source) as compressed:
-                    value = compressed.read(bound + 1)
-                    if len(value) > bound:
-                        raise RecordingError("oversized decompressed row")
-                    return value
-            except (OSError, EOFError) as exc:
+                    return _read_bounded(
+                        compressed, bound, "oversized decompressed row"
+                    )
+            except (OSError, EOFError, zlib.error) as exc:
                 raise RecordingError("corrupt/truncated gzip") from exc
 
     def raw_frame(self, stream_id: str, ordinal: int) -> RawFrame | None:
@@ -1637,9 +1863,31 @@ class RecordingReader:
             wall,
             mono,
         ) = row
+        if (
+            any(
+                type(value) is not int
+                for value in (delivery, first, last, number, offset, count)
+            )
+            or delivery <= 0
+            or not isinstance(ordinal, str)
+            or str(int(ordinal)) != ordinal
+        ):
+            raise RecordingError("invalid batch index identity")
         cached = self._batch_cache.get((relative, delivery))
         if cached is not None:
             self._file(relative, "normalized")
+            event = cached.events[0]
+            if (
+                cached.delivery_index != delivery
+                or event.stream_id != stream
+                or str(event.ingest_ordinal) != ordinal
+                or first != 0
+                or last != len(cached.events) - 1
+                or count != len(cached.events)
+                or str(event.receive_wall_ns) != wall
+                or str(event.receive_mono_ns) != mono
+            ):
+                raise RecordingError("cached batch index mismatch")
             return cached
         try:
             rows = self._group_rows(relative, number)
@@ -1707,11 +1955,56 @@ class RecordingReader:
         ):
             raise ValueError("invalid delivery range")
         rows = self._db.execute(
-            "SELECT * FROM batches WHERE delivery>=? AND (? IS NULL OR delivery<=?) ORDER BY delivery",
+            _BATCH_SELECT
+            + "WHERE delivery>=? AND (? IS NULL OR delivery<=?) ORDER BY delivery",
             (start_delivery, stop_delivery, stop_delivery),
         )
         for row in rows:
             yield self._batch(row)
+
+    def _clock_witnesses(self, stop_delivery: int) -> tuple[RecordedBatch, ...] | None:
+        if not self._verified or not self.manifest.complete:
+            return None
+        if (
+            type(stop_delivery) is not int
+            or not 0 < stop_delivery <= self.manifest.batch_count
+        ):
+            return None
+        if stop_delivery > len(self._batch_cache.entries):
+            return None
+        first: RecordedBatch | None = None
+        maximum: RecordedBatch | None = None
+        last: RecordedBatch | None = None
+        maximum_mono = -1
+        checked: set[str] = set()
+        count = 0
+        for delivery, relative in self._db.execute(
+            "SELECT delivery,path FROM batches WHERE delivery<=? ORDER BY delivery",
+            (stop_delivery,),
+        ):
+            if delivery != count + 1:
+                return None
+            batch = self._batch_cache.get((relative, delivery))
+            if batch is None or batch.delivery_index != delivery:
+                return None
+            if relative not in checked:
+                self._file(relative, "normalized")
+                checked.add(relative)
+            count += 1
+            if first is None:
+                first = batch
+            mono = batch.events[0].receive_mono_ns
+            if mono > maximum_mono:
+                maximum, maximum_mono = batch, mono
+            last = batch
+        if count != stop_delivery:
+            return None
+        # Verification proves contiguous deliveries and a single clock domain.
+        witnesses: list[RecordedBatch] = []
+        for batch in (first, maximum, last):
+            if batch is not None and all(batch is not earlier for earlier in witnesses):
+                witnesses.append(batch)
+        return tuple(witnesses)
 
     def resolve_delivery(self, ordinal: int, event_index: int = 0) -> int:
         if ordinal < 0 or event_index < 0:
@@ -1746,21 +2039,98 @@ class RecordingReader:
         path = self._file(relative, "checkpoint")
         cached = self._checkpoint_cache.get((relative, 0))
         if cached is not None:
-            return cached
+            return cast(tuple[bytes, ...], cached)
         payload = self._read_gzip(path)
         if not payload.endswith(b"\n"):
             raise RecordingError("truncated checkpoint row group")
-        rows = tuple(payload.splitlines())
-        if not 1 <= len(rows) <= self.manifest.limits.checkpoint_group_count:
+        limits = self.manifest.limits
+        if self.manifest.schema_version >= 3:
+            split_rows = payload.split(
+                b"\n", maxsplit=limits.checkpoint_group_count + 1
+            )
+            if len(split_rows) > limits.checkpoint_group_count + 1:
+                raise RecordingError("checkpoint row group count outside bounds")
+            split_rows.pop()
+            rows = tuple(split_rows)
+        else:
+            rows = tuple(payload.splitlines())
+        if not 1 <= len(rows) <= limits.checkpoint_group_count:
             raise RecordingError("checkpoint row group count outside bounds")
         if len(rows) != self._file_map[relative].row_count:
             raise RecordingError("checkpoint row group count mismatch")
+        if (
+            self.manifest.schema_version >= 3
+            and len(rows) > 1
+            and len(payload) > min(limits.checkpoint_group_bytes, limits.max_row_bytes)
+        ):
+            raise RecordingError("oversized checkpoint row group")
         self._checkpoint_cache.put((relative, 0), rows, _size(rows))
         return rows
 
-    def iter_checkpoints(
-        self, *, before_delivery: int | None = None
-    ) -> Iterator[RecordedCheckpoint]:
+    def _checkpoint_value(
+        self, relative: str, offset: int, *, reference_stream: str | None = None
+    ) -> _DecodedCheckpoint | tuple[int, int, bytes]:
+        if type(offset) is not int or offset < 0:
+            raise RecordingError("checkpoint row offset outside group")
+        if reference_stream is not None:
+            cached = self._checkpoint_cache.get((reference_stream, -1))
+            if (
+                isinstance(cached, _DecodedCheckpoint)
+                and cached.path == relative
+                and cached.row_offset == offset
+            ):
+                self._file(relative, "checkpoint")
+                return cached
+        payloads = self._checkpoint_rows(relative)
+        if offset >= len(payloads):
+            raise RecordingError("checkpoint row offset outside group")
+        payload = payloads[offset]
+        value = wire.loads(
+            payload,
+            tuple[int, BookCheckpoint] | tuple[int, int, bytes]
+            if self.manifest.schema_version >= 3
+            else tuple[int, BookCheckpoint],
+            max_bytes=self.manifest.limits.max_row_bytes,
+        )
+        if len(value) == 3:
+            return cast(tuple[int, int, bytes], value)
+        position, checkpoint = value
+        decoded = _DecodedCheckpoint(
+            position,
+            checkpoint,
+            sha256(payload).digest(),
+            len(payload),
+            relative,
+            offset,
+        )
+        if reference_stream is not None:
+            self._checkpoint_cache.put((reference_stream, -1), decoded, _size(decoded))
+        return decoded
+
+    def _checkpoint_metadata(
+        self, value: _DecodedCheckpoint, delivery: int, stream: str
+    ) -> None:
+        checkpoint = value.checkpoint
+        spec = (
+            None
+            if checkpoint.stream_id is None
+            else self._specs.get(checkpoint.stream_id)
+        )
+        if (
+            value.delivery_index != delivery
+            or checkpoint.stream_id != stream
+            or spec is None
+            or checkpoint.session_id != self.manifest.session_id
+            or checkpoint.metadata_version != spec.instrument.metadata_version
+        ):
+            raise RecordingError("checkpoint index/metadata mismatch")
+
+    def _checkpoint_records(
+        self, before_delivery: int | None
+    ) -> Iterator[tuple[RecordedCheckpoint, str, str]]:
+        # Descending aliases often share a very old anchor. Retain only one
+        # proven batch-free interval per stream rather than rescan its prefix.
+        proven: dict[str, tuple[int, int]] = {}
         rows = self._db.execute(
             "SELECT delivery,stream,path,row_offset,aux_path FROM checkpoints WHERE (? IS NULL OR delivery<=?) "
             "ORDER BY delivery DESC,stream",
@@ -1768,27 +2138,118 @@ class RecordingReader:
         )
         for delivery, stream, relative, offset, auxiliary_path in rows:
             try:
-                payloads = self._checkpoint_rows(relative)
-                if not 0 <= offset < len(payloads):
-                    raise RecordingError("checkpoint row offset outside group")
-                position, checkpoint = wire.loads(
-                    payloads[offset],
-                    tuple[int, BookCheckpoint],
-                    max_bytes=self.manifest.limits.max_row_bytes,
-                )
+                if self.manifest.schema_version >= 3 and (
+                    type(delivery) is not int
+                    or not 0 <= delivery <= self.manifest.batch_count
+                ):
+                    raise RecordingError("checkpoint delivery outside capture")
+                value = self._checkpoint_value(relative, offset)
+                if isinstance(value, _DecodedCheckpoint):
+                    self._checkpoint_metadata(value, delivery, stream)
+                else:
+                    position, origin, digest = value
+                    if (
+                        position != delivery
+                        or not 0 <= origin < delivery
+                        or len(digest) != 32
+                    ):
+                        raise RecordingError("invalid checkpoint reference")
+                    anchor = self._db.execute(
+                        "SELECT path,row_offset,aux_path FROM checkpoints "
+                        "WHERE delivery=? AND stream=?",
+                        (origin, stream),
+                    ).fetchone()
+                    if anchor is None:
+                        raise RecordingError("missing checkpoint reference anchor")
+                    value = self._checkpoint_value(
+                        anchor[0], anchor[1], reference_stream=stream
+                    )
+                    if not isinstance(value, _DecodedCheckpoint):
+                        raise RecordingError("checkpoint reference chain")
+                    self._checkpoint_metadata(value, origin, stream)
+                    if value.digest != digest:
+                        raise RecordingError("checkpoint reference digest mismatch")
+                    interval = proven.get(stream)
+                    if interval is None or not (
+                        interval[0] <= origin < delivery <= interval[1]
+                    ):
+                        upper = delivery
+                        if (
+                            interval is not None
+                            and interval[0] <= delivery <= interval[1]
+                        ):
+                            upper = interval[0]
+                        if (
+                            self._db.execute(
+                                "SELECT 1 FROM batches WHERE delivery>? AND delivery<=? "
+                                "AND stream=? LIMIT 1",
+                                (origin, upper, stream),
+                            ).fetchone()
+                            is not None
+                        ):
+                            raise RecordingError(
+                                "checkpoint reference crosses stream batch"
+                            )
+                        proven[stream] = (
+                            origin,
+                            interval[1]
+                            if interval is not None
+                            and interval[0] <= delivery <= interval[1]
+                            else delivery,
+                        )
+                    if (
+                        value.payload_bytes + 1 + len(str(delivery)) - len(str(origin))
+                        > self.manifest.limits.max_row_bytes
+                    ):
+                        raise RecordingError("oversized checkpoint")
+                    self._file(anchor[2], "checkpoint_aux")
                 state = self._checkpoint_aux(auxiliary_path)
             except (ValueError, TypeError) as exc:
                 raise RecordingError("invalid checkpoint") from exc
-            spec = self._specs.get(stream)
+            yield (
+                RecordedCheckpoint(delivery, value.checkpoint, state),
+                relative,
+                auxiliary_path,
+            )
+
+    def iter_checkpoints(
+        self, *, before_delivery: int | None = None
+    ) -> Iterator[RecordedCheckpoint]:
+        for record, _, _ in self._checkpoint_records(before_delivery):
+            yield record
+
+    def _check_checkpoint_prefix(self, records: tuple[RecordedCheckpoint, ...]) -> bool:
+        for record in records:
+            checkpoint = record.checkpoint
             if (
-                position != delivery
-                or checkpoint.stream_id != stream
-                or spec is None
-                or checkpoint.session_id != self.manifest.session_id
-                or checkpoint.metadata_version != spec.instrument.metadata_version
+                record.delivery_index <= 0
+                or checkpoint.stream_id not in self._specs
+                or checkpoint.ordinal is None
+                or checkpoint.event_index is None
+                or not 0 <= checkpoint.event_index <= 2**63 - 1
+                or self._db.execute(
+                    "SELECT 1 FROM batches WHERE ordinal=? AND delivery>0 "
+                    "AND delivery<=? AND stream=? AND first_event<=? AND last_event>=? "
+                    "LIMIT 1",
+                    (
+                        str(checkpoint.ordinal),
+                        record.delivery_index,
+                        checkpoint.stream_id,
+                        checkpoint.event_index,
+                        checkpoint.event_index,
+                    ),
+                ).fetchone()
+                is None
             ):
-                raise RecordingError("checkpoint index/metadata mismatch")
-            yield RecordedCheckpoint(position, checkpoint, state)
+                raise ValueError("checkpoint position is not in its delivery prefix")
+        return (
+            bool(records)
+            and self._db.execute(
+                "SELECT 1 FROM metadata WHERE key=?",
+                (f"explicit:{records[0].delivery_index}",),
+            ).fetchone()
+            is not None
+        )
 
     def query_history(
         self,
@@ -1859,7 +2320,8 @@ class RecordingReader:
             result: list[EventEnvelope] = []
             for (delivery,) in deliveries:
                 row = self._db.execute(
-                    "SELECT * FROM batches WHERE delivery=?", (delivery,)
+                    _BATCH_SELECT + "WHERE delivery=?",
+                    (delivery,),
                 ).fetchone()
                 if row is None:
                     raise RecordingError("query/catalog mismatch")
@@ -1872,12 +2334,14 @@ class RecordingReader:
             db.close()
 
     def verify(self) -> None:
+        self._verified = False
         manifest = self.manifest
         self._raw_cache.clear()
         self._group_cache.clear()
         self._aux_cache.clear()
         self._batch_cache.clear()
         self._checkpoint_cache.clear()
+        self._file_paths.clear()
         if (
             len(self._file_map) != len(manifest.files)
             or len(manifest.files) > manifest.limits.max_files
@@ -1901,6 +2365,26 @@ class RecordingReader:
                 adapter_for_stream(spec)
             if self._db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RecordingError("catalog integrity check failed")
+            # Do not trust declared SQL constraints: a rewritten catalog can
+            # retain the rows and hashes while dropping its unique indexes.
+            # Contiguous deliveries below already prove batch uniqueness, and
+            # each normalized physical row must match that unique delivery.
+            # Raw ordinals are global; checkpoint logical and physical identities
+            # need independent checks because references can share book state.
+            for table, columns in (
+                ("metadata", "key"),
+                ("files", "path"),
+                ("raw", "ordinal"),
+                ("checkpoints", "delivery,stream"),
+                ("checkpoints", "path,row_offset"),
+            ):
+                if (
+                    self._db.execute(
+                        f"SELECT 1 FROM {table} GROUP BY {columns} HAVING count(*)>1 LIMIT 1"
+                    ).fetchone()
+                    is not None
+                ):
+                    raise RecordingError("duplicate catalog identity")
             for key, value in (
                 ("session_id", manifest.session_id),
                 ("clock_id", manifest.clock_id),
@@ -1953,6 +2437,8 @@ class RecordingReader:
             for stream, ordinal, relative, offset, length in self._db.execute(
                 "SELECT stream,ordinal,path,offset,length FROM raw ORDER BY path,offset"
             ):
+                if not isinstance(ordinal, str) or str(int(ordinal)) != ordinal:
+                    raise RecordingError("invalid raw ordinal identity")
                 self.raw_frame(stream, int(ordinal))
                 if (
                     offset != raw_ends.get(relative, 0)
@@ -1967,7 +2453,7 @@ class RecordingReader:
             ):
                 raise RecordingError("unindexed raw bytes")
             gaps = []
-            for row in self._db.execute("SELECT * FROM batches ORDER BY delivery"):
+            for row in self._db.execute(_BATCH_SELECT + "ORDER BY delivery"):
                 batch = self._batch(row)
                 batch_count += 1
                 if batch.delivery_index != batch_count:
@@ -2001,11 +2487,7 @@ class RecordingReader:
                         raise RecordingError(
                             "raw/normalized receive provenance mismatch"
                         )
-            for record in self.iter_checkpoints():
-                relative, auxiliary_path = self._db.execute(
-                    "SELECT path,aux_path FROM checkpoints WHERE delivery=? AND stream=?",
-                    (record.delivery_index, record.checkpoint.stream_id),
-                ).fetchone()
+            for record, relative, auxiliary_path in self._checkpoint_records(None):
                 if record.delivery_index > batch_count:
                     raise RecordingError("checkpoint beyond normalized history")
                 add(relative, record.checkpoint.ordinal, record.delivery_index)
@@ -2037,5 +2519,13 @@ class RecordingReader:
                 )
             ):
                 raise RecordingError("contradictory completeness metadata")
-        except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
+        except (
+            OSError,
+            sqlite3.Error,
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+        ) as exc:
             raise RecordingError("capture verification failed") from exc
+        self._verified = True
