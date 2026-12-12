@@ -773,12 +773,15 @@ class Recorder:
         self._checkpoint_count = 0
         self._manifest: SessionManifest | None = None
         self._pending: dict[StreamId, list[tuple[RecordedBatch, bytes]]] = {}
+        # Worker-owned; at most one target per stream, retained after flushing.
+        self._group_targets: dict[StreamId, int] = {}
         self._pending_count = 0
         self._aux_paths: dict[str, str] = {}
         self._checkpoint_anchors: dict[str, _CheckpointReference] = {}
         self._pending_bytes = 0
         self._raw_handle: BinaryIO | None = None
         self._raw_info: _RawFileStats | None = None
+        self._raw_bytes = 0
         self._connection: sqlite3.Connection | None = None
         self._raw_sequence = self._parquet_sequence = self._checkpoint_sequence = 0
         self._enforce_retention(initialization_bytes)
@@ -814,6 +817,7 @@ class Recorder:
                 )
             # Imports and dependency failures surface before any feed lease starts.
             import pyarrow as pa
+            import pyarrow.parquet  # noqa: F401
             import duckdb  # noqa: F401
 
             # Arrow's first Python-to-table conversion lazily loads conversion
@@ -998,6 +1002,9 @@ class Recorder:
         now = time.monotonic()
         if not force and now - self._last_disk_check < 1:
             return
+        # Reservations cover buffered writes until actual file sizes replace them.
+        if self._raw_handle is not None:
+            self._raw_handle.flush()
         self._disk_free = shutil.disk_usage(self.root).free
         if self._disk_free < self.limits.min_free_bytes:
             raise RecordingError("low_disk")
@@ -1085,17 +1092,19 @@ class Recorder:
         if len(payload) > self.limits.max_row_bytes:
             raise RecordingError("oversized raw row")
         compressed = gzip.compress(payload, compresslevel=3, mtime=0)
-        self._reserve_disk(len(compressed) + 512)
+        compressed_size = len(compressed)
+        self._reserve_disk(compressed_size + 512)
         if (
             self._raw_handle is not None
-            and self._raw_handle.tell() + len(compressed)
-            > self.limits.raw_rotation_bytes
+            and self._raw_bytes + compressed_size > self.limits.raw_rotation_bytes
         ):
             self._close_raw()
         if self._raw_handle is None:
             self._raw_sequence += 1
             relative = f"raw/{self._raw_sequence:08d}.jsonl.gz"
-            self._raw_handle = (self.path / (relative + ".partial")).open("xb")
+            self._raw_handle = (self.path / (relative + ".partial")).open(
+                "xb", buffering=64 * 1024
+            )
             self._raw_info = _RawFileStats(
                 relative, 0, frame.ingest_ordinal, frame.ingest_ordinal
             )
@@ -1103,8 +1112,10 @@ class Recorder:
         if info is None or handle is None:
             raise RecordingError("raw writer state is not initialized")
         relative = info.path
-        offset = handle.tell()
-        handle.write(compressed)
+        offset = self._raw_bytes
+        if handle.write(compressed) != compressed_size:
+            raise RecordingError("short raw write")
+        self._raw_bytes += compressed_size
         self._db.execute(
             "INSERT INTO raw VALUES (?,?,?,?,?,?)",
             (
@@ -1112,7 +1123,7 @@ class Recorder:
                 str(frame.ingest_ordinal),
                 relative,
                 offset,
-                len(compressed),
+                compressed_size,
                 frame.payload_sha256,
             ),
         )
@@ -1138,6 +1149,32 @@ class Recorder:
         )
         self._raw_handle = None
         self._raw_info = None
+        self._raw_bytes = 0
+
+    def _event_group_target(self, stream_id: StreamId) -> int:
+        limit = self.limits.parquet_batch_count
+        if limit < 16:
+            return limit
+        target = self._group_targets.get(stream_id)
+        if target is not None:
+            return target
+        spread = limit // 16
+        soft = limit - spread
+        if len(self._pending[stream_id]) < soft:
+            return limit
+        # Plan only observed near-full first groups, including streams registered
+        # after startup. Four-stream waves span at most the final 1/16 of the cap;
+        # one cohort stays full, otherwise the first/last use the full/early cap.
+        eligible = [
+            stream
+            for stream, items in self._pending.items()
+            if stream not in self._group_targets and len(items) >= soft - 1
+        ]
+        cohorts = (len(eligible) + 3) // 4
+        steps = max(1, cohorts - 1)
+        for index, stream in enumerate(eligible):
+            self._group_targets[stream] = limit - (index // 4) * spread // steps
+        return self._group_targets[stream_id]
 
     def _write_events(self, batch: RecordedBatch) -> None:
         first = batch.events[0]
@@ -1190,7 +1227,9 @@ class Recorder:
             or batch.delivery_index % self.limits.checkpoint_interval_batches == 0
         ):
             self._save_projection(batch.delivery_index)
-        if len(self._pending[first.stream_id]) >= self.limits.parquet_batch_count:
+        if len(self._pending[first.stream_id]) >= self._event_group_target(
+            first.stream_id
+        ):
             self._flush_events(first.stream_id)
         if (
             self._pending_count >= self.limits.parquet_buffer_count
@@ -1202,9 +1241,23 @@ class Recorder:
         import pyarrow as pa
         import pyarrow.parquet as pq
 
-        streams = tuple(self._pending) if stream_id is None else (stream_id,)
+        limit = self.limits.parquet_batch_count
+        streams = list(self._pending) if stream_id is None else [stream_id]
+        if stream_id is not None and limit >= 16:
+            # Share the existing commit with at most three one-row-short peers.
+            # Select before popping so pending order stays deterministic and safe.
+            for peer, items in self._pending.items():
+                if (
+                    peer != stream_id
+                    and len(items) == self._group_targets.get(peer, limit) - 1
+                ):
+                    streams.append(peer)
+                    if len(streams) == 4:
+                        break
         for stream in streams:
             items = self._pending.pop(stream)
+            # Pressure/final flushes also consume the first-group plan forever.
+            self._group_targets[stream] = limit
             self._parquet_sequence += 1
             partition = (
                 self.path / "normalized" / sha256(stream.encode()).hexdigest()[:24]
