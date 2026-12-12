@@ -4,6 +4,8 @@ import type { CandleHistory } from '../src/candle-model';
 import type { RecordingMutationResponse, RecordingsResponse } from '../src/workflow-api';
 import { distribution, frameNow, primary, test, type Controlled, type Station } from './pr10-controlled';
 
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+
 const peer = 'kraken:spot-v2:spot:ETH/USD';
 type Probe = {
   expected: { instrument: string; generation: string | null; session: string | null };
@@ -245,6 +247,44 @@ for (const width of [1440, 390]) {
       await page.addInitScript(observePresentation);
       await page.evaluate(observePresentation);
       const first = await ready(controlled, page, station.frame.session_id);
+      // This controlled feed is already synthetic; do not present its cross-clock
+      // wall delta as a live latency measurement or infer severity from its size.
+      expect(first.source).toMatchObject({ mode: 'live', synthetic: true });
+      await expect(page.locator('.statusbar-source')).toHaveText('Synthetic live');
+      await expect(page.getByTestId('primary-timing')).toHaveText('Timing · synthetic');
+      await expect(page.getByTestId('primary-timing').locator('.tone-warn, .tone-critical')).toHaveCount(0);
+      const coverageSummary = page.locator('.display-status > summary');
+      await coverageSummary.focus();
+      await coverageSummary.press('Enter');
+      const coverage = page.locator('.display-status > .display-status-content');
+      await expect(coverage).toBeVisible();
+      await expect(coverage).toContainText('Primary clock observation · Synthetic live');
+      await expect(coverage).toContainText('Synthetic/demo timestamps do not establish live exchange latency');
+      await expect(coverage).toContainText('Clock synchronization is unverified even when the delta is zero or positive');
+      await expect(coverage).toContainText('Latest retained non-history primary print');
+      // Capture the visible drawer once. The latest print keeps advancing, so
+      // correlate this immutable presentation with retained native evidence,
+      // never with the latest row from a different asynchronous cut.
+      const clockSnapshot = await coverage.evaluate(element =>
+        Array.from(element.children, child => child.textContent ?? '').join('\n'));
+      const clockFrame = await frameNow(controlled, first.session_id);
+      expect(clockFrame).toMatchObject({ session_id: first.session_id, generation: first.generation,
+        source: { id: first.source.id }, selection: { instrument_id: primary } });
+      expect(clockSnapshot).toContain(`ID: ${clockFrame.source.id} · session: ${clockFrame.session_id} · generation: ${clockFrame.generation} · primary: ${primary}`);
+      const identity = /Latest retained non-history primary print · stream: ([^\n]+?) · trade: ([^\n]+)/.exec(clockSnapshot);
+      expect(identity, 'Visible clock observation identifies its exact native print').not.toBeNull();
+      const clockPrint = clockFrame.analytics!.tape.find(item => !item.trade.is_subscription_history &&
+        item.stream_id === identity![1] && (item.trade.trade_id ?? item.trade.dedup_key) === identity![2]);
+      expect(clockPrint, 'The displayed print remains in the subsequent same-scope native tape').toBeDefined();
+      const reference = clockPrint!.asof;
+      expect(reference.exchange_event_wall_ns, 'Controlled print has an exchange timestamp').not.toBeNull();
+      expect(clockSnapshot).toContain(`Receive wall: ${reference.receive_wall_ns} ns · exchange event wall: ${reference.exchange_event_wall_ns} ns`);
+      expect(clockSnapshot).toContain(`Native reference session: ${reference.session_id} · clock: ${reference.clock_id} · receive monotonic: ${reference.receive_mono_ns} ns · ordinal: ${reference.ingest_ordinal} · event: ${reference.event_index}`);
+      const signedDeltaMs = Number(BigInt(reference.receive_wall_ns) - BigInt(reference.exchange_event_wall_ns!)) / 1_000_000;
+      expect(clockSnapshot).toContain(`Observed wall delta: ${signedDeltaMs} ms`);
+      await coverageSummary.press('Escape');
+      await expect(coverage).not.toBeVisible();
+      await expect(coverageSummary).toBeFocused();
       const initialStatus = await (await controlled.api.get('/__pr10/status')).json();
       expect(initialStatus.physical_key_count).toBe(2);
       expect(initialStatus.socket_count).toBe(2);
@@ -277,6 +317,8 @@ for (const width of [1440, 390]) {
       const painted = page.getByTestId('market-charts').filter({ visible: true }).first();
       await painted.scrollIntoViewIfNeeded();
       await expect(painted).toHaveAttribute('data-painted-view-id', /.+/);
+      await expect(page.getByTestId('chart-freshness').filter({ visible: true }).first())
+        .toContainText('Synthetic live');
       await page.getByRole('tab', { name: 'Native book & tape', exact: true }).click();
       const marketPanes = page.getByRole('tablist', { name: 'Market panes', exact: true });
       if (width === 390) await marketPanes.getByRole('tab', { name: 'Book', exact: true }).click();

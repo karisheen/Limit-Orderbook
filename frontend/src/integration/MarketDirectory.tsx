@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import type { Frame } from '../api';
 import { venueLabel } from '../format';
 import { selectableInstrument } from '../instrument-metadata';
-import { bookObservationDetails, channelObservation, displayedChannel, loadMarketPins, MarketObservationMemory, observeMarketPins, retainedChannelObservation, updateMarketPin } from '../market-watchlist';
+import { bookObservationDetails, channelObservation, displayedChannel, loadMarketPins, MarketObservationMemory, observationAge, observeMarketPins, retainedChannelObservation, updateMarketPin } from '../market-watchlist';
 import type { RetainedMarketObservation } from '../market-watchlist';
 import { searchPickerGroups } from '../picker-search';
 import { traderReason } from '../terminal-incident';
@@ -33,8 +33,8 @@ function useObservationNow(live: boolean): number {
   return performance.now();
 }
 
-function ReadinessLanes({ readiness, connected, live, receivedAt, now }: {
-  readiness: Readiness | undefined; connected: boolean; live: boolean; receivedAt: number | null; now: number;
+function ReadinessLanes({ readiness, connected, live, receivedAt, now, compact = false }: {
+  readiness: Readiness | undefined; connected: boolean; live: boolean; receivedAt: number | null; now: number; compact?: boolean;
 }) {
   return <div className="market-readiness-lanes">
     {(['book', 'trades'] as const).map(kind => {
@@ -42,14 +42,16 @@ function ReadinessLanes({ readiness, connected, live, receivedAt, now }: {
       const eligible = connected && channel?.eligible === true && channel.state === 'current';
       return <span key={kind} data-readiness-channel={kind} data-state={!channel ? 'not-checked' : connected ? channel.state : 'disconnected'} data-eligible={eligible} data-observation-age-ns={channel?.age_ns ?? undefined} className={eligible ? 'positive' : 'warning'}>{channelObservation(channel, kind, connected)}</span>;
     })}
-    {readiness && [...new Set([...readiness.book.reasons, ...readiness.trades.reasons].map(traderReason))].map(reason => <small key={reason}>{reason}</small>)}
+    {!compact && readiness && [...new Set([...readiness.book.reasons, ...readiness.trades.reasons].map(traderReason))].map(reason => <small key={reason}>{reason}</small>)}
   </div>;
 }
 
 function HistoricalReadinessLanes({ observation, now }: { observation: RetainedMarketObservation | undefined; now: number }) {
   return <div className="market-readiness-lanes">
     <small>{observation ? 'Not subscribed now / previously observed in this session' : 'Not checked this session / no retained observation'}</small>
-    {(['book', 'trades'] as const).map(kind => <span key={kind} data-readiness-channel={kind} data-state={observation ? 'historical' : 'not-checked'} data-eligible={false} className="warning">{retainedChannelObservation(observation?.[kind], kind, now)}</span>)}
+    {(['book', 'trades'] as const).map(kind => <span key={kind} data-readiness-channel={kind} data-state={observation ? 'historical' : 'not-checked'} data-eligible={false} className="warning">{observation?.[kind]
+      ? `${kind === 'book' ? 'Book · last qualified book' : 'Trades · last actual print'} · ${observationAge(observation[kind]!.ageNs)} at native measurement · historical only, not actionable`
+      : retainedChannelObservation(undefined, kind, now)}</span>)}
   </div>;
 }
 
@@ -66,6 +68,14 @@ export function MarketReadinessBand() {
       <ReadinessLanes readiness={frame.market_readiness?.find(row => row.instrument_id === id)} connected={connected} live receivedAt={terminal.frameReceivedAt} now={now} />
     </div>)}
   </section>;
+}
+
+function MarketInspection({ children }: { children: () => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details className="market-row-inspection" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Inspect market</summary>
+    {open && <div className="market-inspection-body">{children()}</div>}
+  </details>;
 }
 
 export function MarketDirectory({ searchRef, onSelect, active }: { searchRef: RefObject<HTMLInputElement | null>; onSelect: () => void; active: boolean }) {
@@ -92,6 +102,7 @@ export function MarketDirectory({ searchRef, onSelect, active }: { searchRef: Re
   const [quote, setQuote] = useState('');
   const [market, setMarket] = useState('');
   const [pageIndex, setPageIndex] = useState(0);
+  const [discoveryVisited, setDiscoveryVisited] = useState(false);
   const [operations, setOperations] = useState<Record<string, { pending: boolean; message: string }>>({});
   const pending = useRef(new Set<string>());
   const scope = `${frame?.session_id ?? ''}:${frame?.generation ?? ''}`;
@@ -120,7 +131,7 @@ export function MarketDirectory({ searchRef, onSelect, active }: { searchRef: Re
   }])), [byId]);
   const searchedIds = useMemo(() => {
     if (!active) return [];
-    const ids = view === 'pinned' ? pins : [...byId.keys()];
+    const ids = view === 'pinned' ? pins : [...byId.keys(), ...pins.filter(id => !byId.has(id))];
     const rows = ids.flatMap(id => {
       const row = metadataRows.get(id);
       const item = row?.item;
@@ -161,14 +172,16 @@ export function MarketDirectory({ searchRef, onSelect, active }: { searchRef: Re
     }
   };
   const live = terminal.selectionMode === 'live';
+  useEffect(() => {
+    if (active && view === 'all' && live) setDiscoveryVisited(true);
+  }, [active, view, live]);
   return <>
     <div className="panel-toolbar" aria-label="Market directory views">
       <button aria-pressed={view === 'pinned'} onClick={() => setChosenView('pinned')}>Pinned markets</button>
       <button aria-pressed={view === 'all'} onClick={() => setChosenView('all')}>Discover all</button>
     </div>
     <label>Search instruments<input ref={searchRef} aria-label="Search instruments" aria-controls="instrument-results" placeholder="Symbol, venue, quote…" type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
-    <p className="caption">{frame ? `${frame.source.label} · ${frame.source.mode}` : 'Catalog discovery · no admitted session'}. Pinning, filtering and inspection do not subscribe. Catalog metadata is not current market readiness.</p>
-    {active && view === 'all' && live && <VenueDiscovery />}
+    <p className="caption market-directory-source">{frame ? `${frame.source.label} · ${frame.source.mode}${frame.source.synthetic ? ' · SYNTHETIC' : ''}` : 'Catalog discovery · no admitted session'}. Browsing does not subscribe. Book and trades qualify independently.</p>
     {storageError && <p role="status" className="warning">Pins remain in memory; browser storage could not save them.</p>}
     <div id="instrument-results" className="native-watchlist"><Panel title={view === 'pinned' ? 'Pinned markets' : 'Discover all'} extra={<span className="muted">{filtered.length}</span>}>
       <div className="instrument-filters">
@@ -184,7 +197,7 @@ export function MarketDirectory({ searchRef, onSelect, active }: { searchRef: Re
           const primary = id === frame?.selection.instrument_id;
           const compared = frame?.selection.comparison_ids?.includes(id) ?? false;
           const context = frame?.selection.context_ids?.includes(id) ?? false;
-          const book = frame?.book?.instrument_id === id ? frame.book : null;
+          const book = frame?.book?.instrument_id === id ? frame.book : undefined;
           const currentReadiness = readiness.get(id);
           // A selected lane without a readiness row is still pending, not departed.
           const departed = observationLive && !primary && !compared && !context && !currentReadiness;
@@ -192,24 +205,30 @@ export function MarketDirectory({ searchRef, onSelect, active }: { searchRef: Re
           const canAttempt = !!item && selectableInstrument(item) && item.data_access !== 'unsupported';
           const contextSupported = item?.venue === 'hyperliquid' && item.api_family === 'info' &&
             (item.market_type === 'perpetual' && item.dex_namespace === 'default' || item.market_type === 'spot' && item.dex_namespace === 'spot');
-          return <article className="market-directory-row" key={id}>
+          return <article className="market-directory-row" key={id} data-market-role={primary ? 'current' : compared ? 'comparison' : context ? 'context' : 'candidate'}>
             <button className={`instrument ${primary ? 'selected' : ''}`} title={id} data-instrument-id={id} aria-pressed={primary} disabled={!item || terminal.busy || terminal.selectionPending || (!!frame && !connected) || frame?.status === 'seeking' || (live && !canAttempt)} onClick={() => { onSelect(); void selectInstrument(id); }}>
-              <span><strong>{item?.native_symbol ?? id}</strong><small>{item ? `${venueLabel(item.venue)} · ${item.api_family}` : 'Pinned identity · not listed in this catalog'}</small></span>
-              <span><small>{item ? `${item.market_type} · quote ${item.quote.ticker} · settlement ${item.settlement?.ticker ?? 'not declared'}` : 'Listing and metadata unverified'}</small><small>{item ? `${item.data_access === 'blocked' ? 'Data blocked' : item.data_access === 'unsupported' ? 'Data unsupported' : selectableInstrument(item) ? 'Catalog candidate · untested unless observed below' : item.status} · ${item.metadata_status === 'verified' ? 'catalog metadata verified' : 'metadata unverified'}` : 'No substitute selected'}</small></span>
+              <span><strong>{item?.native_symbol ?? id}</strong><small className="market-role">{primary ? 'Current' : compared ? 'Comparison' : context ? 'Context' : 'Select'}</small></span>
+              <small>{item ? `${venueLabel(item.venue)} · ${item.market_type} · ${item.quote.ticker}` : 'Pinned identity · not listed in this catalog'}</small>
+              {item && (item.data_access === 'blocked' || item.data_access === 'unsupported' || !selectableInstrument(item) || item.metadata_status !== 'verified') && <small className="warning">{item.data_access === 'blocked' ? 'Data blocked' : item.data_access === 'unsupported' ? 'Data unsupported' : !selectableInstrument(item) ? item.status : 'Metadata unverified'}</small>}
+              {!item && <small className="warning">Listing and metadata unverified · no substitute selected</small>}
             </button>
-            <small className="market-exact-id">{id}</small>
             {departed ? <HistoricalReadinessLanes observation={historical} now={now} />
-              : <ReadinessLanes readiness={currentReadiness} connected={connected} live={observationLive} receivedAt={terminal.frameReceivedAt} now={now} />}
-            <small>{departed ? historical?.bookDetails ?? 'No retained book mode / depth observation'
-              : bookObservationDetails(book, currentReadiness?.book)}</small>
-            {item && <details className="market-row-inspection"><summary>Inspect market</summary>
-              <dl className="metadata"><dt>Exact product</dt><dd>{id}</dd><dt>Quote asset</dt><dd>{item.quote.asset_id}</dd><dt>Settlement asset</dt><dd>{item.settlement?.asset_id ?? 'Not declared'}</dd><dt>Metadata</dt><dd>{item.metadata_status === 'verified' ? 'Catalog metadata verified; not live readiness' : 'Unverified; streaming candidate only'}</dd><dt>Tick / lot</dt><dd>{item.tick_size ?? 'Unknown'} / {item.lot_size ?? 'Unknown'}</dd><dt>Native quantity unit</dt><dd>{item.quantity_unit}</dd><dt>Context capability</dt><dd>{contextSupported ? item.market_type === 'spot' ? 'Mid and mark; explicit admission required' : 'Mid, mark, oracle, funding and native open interest; explicit admission required' : 'No supported context declared'}</dd></dl>
-            </details>}
+              : <ReadinessLanes readiness={currentReadiness} connected={connected} live={observationLive} receivedAt={terminal.frameReceivedAt} now={now} compact />}
             <div className="market-row-actions">
               <button aria-label={`${pinSet.has(id) ? 'Unpin' : 'Pin'} ${id}`} aria-pressed={pinSet.has(id)} onClick={() => togglePin(id)}>{pinSet.has(id) ? 'Unpin' : 'Pin'}</button>
               {live && !primary && <button disabled={!frame || !connected || terminal.selectionPending || operations[`market:${id}`]?.pending || (!compared && !canAttempt)} onClick={() => void compare(id, !compared, 'market')}>{compared ? 'Remove comparison' : 'Add comparison'}</button>}
               {live && (context || contextSupported) && <button disabled={!frame || !connected || terminal.selectionPending || operations[`context:${id}`]?.pending || (!context && !canAttempt)} onClick={() => void compare(id, !context, 'context')}>{context ? 'Remove context' : 'Add context'}</button>}
             </div>
+            <MarketInspection>{() => <>
+              <dl className="metadata"><dt>Exact product</dt><dd>{id}</dd><dt>API family</dt><dd>{item?.api_family ?? 'Not listed'}</dd><dt>Quote asset</dt><dd>{item?.quote.asset_id ?? 'Unverified'}</dd><dt>Settlement asset</dt><dd>{item?.settlement?.asset_id ?? 'Not declared'}</dd><dt>Metadata</dt><dd>{item?.metadata_status === 'verified' ? 'Catalog metadata verified; not live readiness' : 'Unverified; not proof of a listing'}</dd><dt>Tick / lot</dt><dd>{item?.tick_size ?? 'Unknown'} / {item?.lot_size ?? 'Unknown'}</dd><dt>Native quantity unit</dt><dd>{item?.quantity_unit ?? 'Unknown'}</dd><dt>Context capability</dt><dd>{contextSupported ? item?.market_type === 'spot' ? 'Mid and mark; explicit admission required' : 'Mid, mark, oracle, funding and native open interest; explicit admission required' : 'No supported context declared'}</dd></dl>
+              <p>{departed ? historical?.bookDetails ?? 'No retained book mode / depth observation' : bookObservationDetails(book, currentReadiness?.book)}</p>
+              {departed && (['book', 'trades'] as const).map(kind => <p key={kind}>{retainedChannelObservation(historical?.[kind], kind, now)}</p>)}
+              {currentReadiness && [...new Set([...currentReadiness.book.reasons, ...currentReadiness.trades.reasons].map(traderReason))].map(reason => <p key={reason}>{reason}</p>)}
+              <p className="caption">Exact session evidence only. Inspection and pinning do not acquire channels; selection, comparison and context are separate explicit requests. Raw channel diagnostics remain in System.</p>
+            </>}</MarketInspection>
+            {book && !book.quality.coverage.full_depth && <small className="market-row-warning warning">Bounded book coverage · {book.quality.coverage.retained_bid_levels} bid / {book.quality.coverage.retained_ask_levels} ask levels retained</small>}
+            {!book && currentReadiness?.book.reasons.some(reason => reason === 'bounded_depth' || reason === 'partial_depth_coverage') && <small className="market-row-warning warning">Partial book coverage · not the full order book</small>}
+            {currentReadiness?.book.reasons.includes('rest_snapshot_fallback') && <small className="market-row-warning warning">Snapshot fallback · not a qualified live book</small>}
             {(['market', 'context'] as const).map(kind => {
               const operation = operations[`${kind}:${id}`];
               return operation && <p key={kind} role="status">{operation.message}</p>;
@@ -219,5 +238,6 @@ export function MarketDirectory({ searchRef, onSelect, active }: { searchRef: Re
       </div>
       {pageCount > 1 && <nav className="panel-toolbar" aria-label="Instrument pages"><button aria-label="Previous instrument page" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>Prev</button><span>{page + 1} / {pageCount} · {pageSize}/page</span><button aria-label="Next instrument page" disabled={page + 1 >= pageCount} onClick={() => setPageIndex(page + 1)}>Next</button></nav>}
     </Panel></div>
+    {discoveryVisited && <div className="market-directory-discovery" hidden={!active || view !== 'all' || !live}><VenueDiscovery visible={active && view === 'all' && live} /></div>}
   </>;
 }

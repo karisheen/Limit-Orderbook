@@ -230,7 +230,10 @@ function SessionTerminal() {
     <div className="terminal terminal-shell" data-destination={destination}>
       <GlobalTooltip />
       <header className="command-header native-surface">
-        <span className="command-brand">Limit Orderbook</span>
+        <div className="command-brand">
+          <span className="command-wordmark">Limit Orderbook</span>
+          <span className="command-context"><strong>{destinationLabel}</strong><span>Synthetic</span></span>
+        </div>
         <FunctionDirectory onCommand={onCommand} chartAvailable={chartAvailable} />
         <div className="analytical-layout-row" hidden={!analytical && destination !== "simulation"}>
           <div className="command-layout-host" ref={setLayoutHost} hidden={!analytical} />
@@ -249,6 +252,8 @@ function SessionTerminal() {
         <div className="terminal-content">
           <div className="scope-strip">
             <TopBar>
+              <button id="desk-markets-trigger" className="desk-markets-trigger" type="button"
+                onClick={() => setRequest({ control: "instrument" })}>Browse markets</button>
               {(analytical || destination === "capture") && <FinancialHandoffEntry
                 origin={destination === "market" ? "Market" : destination === "microstructure" ? "Microstructure" : "Capture & Replay"}
                 scope={handoffScope} sourceLabel={terminal.frame?.source.label ?? "unavailable"} reason={handoffAuthority.reason}

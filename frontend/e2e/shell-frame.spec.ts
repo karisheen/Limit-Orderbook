@@ -3,8 +3,8 @@ import type { Catalog, Frame, NativeMarketData } from '../src/api';
 import type { WorkspacePreferences } from '../src/workspace';
 
 // Actual native offline sessions only: no routes or injected runtime app state.
-// Graphite/Paper keep their existing registered values; a new default must not
-// overwrite a saved v3 choice (especially Midnight, the previous default).
+// Graphite/Paper keep their existing registered values; fresh Midnight must not
+// overwrite any saved v3 choice.
 // Only the isolated v2 migration case starts with historical browser storageState.
 const themes = [
   ['dark', 'Midnight'], ['light', 'Daylight'], ['forest', 'Forest'],
@@ -101,10 +101,11 @@ async function sameOwner(page: Page, before: Frame, mutations: number) {
 const themeControl = (page: Page) => page.getByRole('combobox', { name: 'Theme', exact: true });
 const chartTabs = (page: Page) => page.getByRole('tablist', { name: 'Chart workspace', exact: true });
 
-test('fresh Graphite opens Price while preserving the balanced layout and independent theme choice', async ({ page }) => {
+test('fresh Midnight opens Price while preserving the balanced layout and independent theme choice', async ({ page }) => {
+  expect((await page.context().storageState()).origins).toEqual([]);
   const frame = await openDemo(page);
-  await expect(themeControl(page)).toHaveValue('dark-dull');
-  await expect(themeControl(page).getByRole('option', { name: 'Graphite', exact: true })).toHaveAttribute('value', 'dark-dull');
+  await expect(themeControl(page)).toHaveValue('dark');
+  await expect(themeControl(page).getByRole('option', { name: 'Midnight', exact: true })).toHaveAttribute('value', 'dark');
   await expect(chartTabs(page).getByRole('tab', { name: 'Price action', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('price-chart')).toBeVisible();
   for (const name of ['Chart panel', 'Order book panel', 'Book imbalance panel', 'Time & sales panel', 'Cumulative delta panel', 'Volume Z-score panel']) {
@@ -112,7 +113,7 @@ test('fresh Graphite opens Price while preserving the balanced layout and indepe
   }
   await expect.poll(async () => (await preferences(page)).workspace?.preset).toBe('balanced');
   const before = layout((await preferences(page)).workspace);
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark-dull');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   // Recommendations do not serialize consent to a chart view.
   expect(before.nativeView).toBeUndefined();
   const mutations = owners.get(page)!.mutations.length;
@@ -348,10 +349,10 @@ async function keyboardFocus(page: Page, control: Locator, key: 'Tab' | 'Shift+T
   }
 }
 
-for (const [value, label] of themes.filter(([value]) => value === 'dark-dull' || value === 'light-dull')) {
+for (const [value, label] of themes.filter(([value]) => value === 'dark' || value === 'dark-dull' || value === 'light-dull')) {
   test(`${label} shell controls have readable text, visible edges and real keyboard focus without idle animation`, async ({ page }) => {
     const frame = await openDemo(page);
-    await themeControl(page).selectOption(value);
+    if (value !== 'dark') await themeControl(page).selectOption(value);
     await expect(themeControl(page)).toHaveValue(value);
     // Keep the pointer away from samples: measure ordinary, not hover-only colors.
     await page.mouse.move(0, 0);
@@ -371,7 +372,7 @@ for (const [value, label] of themes.filter(([value]) => value === 'dark-dull' ||
       { control: page.getByRole('button', { name: 'Chart layers', exact: true }), textRequired: false },
     ];
     await expect(page.locator('html')).toHaveAttribute('data-theme', value);
-    await expect(page.locator('html')).toHaveCSS('color-scheme', value === 'dark-dull' ? 'dark' : 'light');
+    await expect(page.locator('html')).toHaveCSS('color-scheme', ['light', 'light-dull'].includes(value) ? 'light' : 'dark');
     for (const { control, textRequired } of controls) {
       await expect(control).toBeVisible();
       await expect(control).toBeEnabled();

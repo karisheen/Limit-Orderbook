@@ -6,6 +6,8 @@
 
 export type Theme = "dark" | "light" | "forest" | "futuristic" | "dark-dull" | "light-dull";
 
+export const DEFAULT_THEME: Theme = "dark";
+
 export interface ThemeTokens {
   "--bg-base": string;
   "--bg-chart": string;
@@ -290,7 +292,7 @@ export function isLightTheme(theme: Theme): boolean {
 }
 
 export function applyTheme(theme: Theme): void {
-  const tokens = THEMES[theme] ?? THEMES.dark;
+  const tokens = THEMES[theme] ?? THEMES[DEFAULT_THEME];
   const root = document.documentElement;
   for (const [prop, value] of Object.entries(tokens)) {
     root.style.setProperty(prop, value);

@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="referrer" content="no-referrer">
+  <title>Read the auction — owner walkthrough</title>
+  <style>
+    :root { color-scheme: dark; --page:#151719; --panel:#202326; --ink:#f1f2f3; --muted:#bfc5ca; --line:#59616a; --accent:#a9decf; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--page); color:var(--ink); font:17px/1.6 system-ui,sans-serif; }
+    main, header, footer { max-width:1060px; margin:auto; padding:1.4rem clamp(1rem,4vw,3rem); }
+    header { padding-bottom:.5rem; }
+    h1 { font-size:clamp(1.9rem,5vw,3.2rem); line-height:1.12; margin:.5rem 0 1rem; letter-spacing:-.035em; }
+    h2 { font-size:clamp(1.55rem,4vw,2.2rem); line-height:1.25; margin:.4rem 0 1rem; }
+    h3 { font-size:1.1rem; margin:1.4rem 0 .4rem; }
+    p { margin:.65rem 0; }
+    .eyebrow { color:var(--accent); font-size:.8rem; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
+    .muted, footer { color:var(--muted); }
+    .boundary { border-left:3px solid var(--accent); padding:.6rem 1rem; background:var(--panel); }
+    .steps { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.5rem; margin:1rem 0; }
+    button { background:var(--panel); color:var(--ink); border:1px solid var(--line); padding:.65rem .8rem; min-height:44px; font:inherit; cursor:pointer; border-radius:4px; }
+    .steps button { text-align:left; }
+    button[aria-current="step"] { border-color:var(--accent); box-shadow:inset 0 -3px var(--accent); }
+    button:disabled { opacity:.5; cursor:default; }
+    :focus-visible { outline:3px solid var(--accent); outline-offset:4px; }
+    a { color:var(--accent); text-underline-offset:.18em; }
+    kbd, code { font: .9em ui-monospace,monospace; overflow-wrap:anywhere; }
+    kbd { border:1px solid var(--line); border-radius:3px; padding:.05rem .25rem; }
+    li { margin:.65rem 0; }
+    ol { padding-left:1.4rem; }
+    .transport { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:1rem; margin:1.4rem 0; }
+    #step-status { font-variant-numeric:tabular-nums; }
+    article { border-top:1px solid var(--line); padding:1.4rem 0 .6rem; }
+    details { border-top:1px solid var(--line); margin-top:1rem; padding:1rem 0; }
+    summary { cursor:pointer; font-weight:650; min-height:44px; }
+    pre { padding:1rem; background:var(--panel); overflow:auto; font-size:.85rem; line-height:1.5; }
+    .gallery { border-top:1px solid var(--line); margin-top:1.4rem; padding-top:1rem; }
+    .captures { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:1rem; }
+    figure { margin:0; min-width:0; }
+    figure img { display:block; width:100%; height:auto; border:1px solid var(--line); }
+    figcaption { padding:.5rem 0 1rem; font-size:.9rem; color:var(--muted); }
+    [hidden] { display:none !important; }
+    @media (max-width:600px) { .steps { grid-template-columns:1fr 1fr; } main, header, footer { padding:1rem; } }
+    @media (prefers-color-scheme:light) { :root { color-scheme:light; --page:#f6f5f1; --panel:#e9e9e4; --ink:#202529; --muted:#4c555d; --line:#737d85; --accent:#1b6652; } }
+    @media print { .guide-controls { display:none !important; } article[hidden] { display:block !important; } article { break-inside:avoid; } }
+  </style>
+</head>
+<body>
+<header>
+  <p class="eyebrow">Native auction desk · offline owner guide</p>
+  <h1>Read the auction.<br>Keep the evidence in view.</h1>
+  <p>Four questions to take to the real terminal. This page only changes reading steps; it does not connect to a market, imitate a terminal, submit actions or record your answers.</p>
+  <p class="boundary"><strong>TEST ONLY · CONTROLLED · SYNTHETIC.</strong> Every authored scene, including controlled live and generated replay, is synthetic. No live qualification, trading edge or owner approval is implied.</p>
+</header>
+<main id="guide">
+  <nav class="guide-controls" aria-label="Walkthrough questions" hidden>
+    <p class="muted">Tab to a question and press Enter or Space. Within these question buttons, use Left/Right or Home/End. Previous and Next also work. No terminal shortcuts are captured by this page.</p>
+    <div class="steps">
+      <button type="button" data-step="0" aria-controls="market">1 · Which market?</button>
+      <button type="button" data-step="1" aria-controls="move">2 · What moved?</button>
+      <button type="button" data-step="2" aria-controls="flow">3 · Who traded?</button>
+      <button type="button" data-step="3" aria-controls="compare">4 · Can these legs be compared?</button>
+    </div>
+  </nav>
+  <noscript><p>JavaScript is off: all four steps remain readable below. The private image gallery requires JavaScript.</p></noscript>
+
+  <article id="market" aria-labelledby="market-heading">
+    <p class="eyebrow">01 / Choose an exact instrument</p>
+    <h2 id="market-heading" tabindex="-1">Which market am I actually reading?</h2>
+    <ol>
+      <li>Open <strong>Browse markets</strong> or <strong>Watchlist</strong>. Use <strong>Pinned markets</strong> for your saved identities or <strong>Discover all</strong> to browse the local catalog. Do not trigger venue discovery in an offline review.</li>
+      <li>Read venue, native symbol, spot/perpetual and quote. <strong>Inspect market</strong> is passive. <strong>Pin / Unpin</strong> only changes a browser-local shortcut; select the native row explicitly to change primary.</li>
+      <li>Read book and trade readiness separately. Metadata, a connected socket or a successful selection does not prove current observations. Unchecked is not healthy.</li>
+    </ol>
+    <p class="boundary"><strong>Decision:</strong> Can you name the exact venue/product/quote and explain both lanes? If a saved market is unavailable, keep its refusal visible. No automatic Binance/Bybit perpetual, other quote or demo fallback.</p>
+    <details><summary>Why not leave the scanner open?</summary><p>Discovery earns a compact table when choosing a market. The selected auction earns the main field afterward. A permanent scanner steals price width and can make catalog rows look like subscribed markets. Browsing or pinning never admits another feed.</p></details>
+    <section class="gallery" data-gallery="market" aria-label="Private discovery captures" hidden><h3>Private discovery comparison</h3><div class="captures"></div></section>
+  </article>
+
+  <article id="move" aria-labelledby="move-heading">
+    <p class="eyebrow">02 / Establish the price and clock</p>
+    <h2 id="move-heading" tabindex="-1">What moved, over which retained interval?</h2>
+    <ol>
+      <li>Open <strong>Market → Price</strong>. For replay choose <strong>Session trades</strong>. <strong>Auto source</strong> chooses session trades for demo/replay and venue history in live mode; the controlled live runner still supplies authored synthetic candles.</li>
+      <li>Use <strong>Fit</strong> to fit loaded history and <strong>Latest</strong> to follow the newest loaded bar. <strong>15m focus</strong>, <strong>Retained hour</strong> and <strong>Retained day</strong> only use available price context; disabled longer horizons are not an invitation to manufacture history.</li>
+      <li>Tab to <strong>Price action chart</strong>. Use <kbd>←</kbd>/<kbd>→</kbd> to inspect, <kbd>+</kbd>/<kbd>−</kbd> to zoom, <kbd>Home</kbd> to fit and <kbd>End</kbd> for latest. Read exact values, the bucket interval, forming/closed state, source and coverage.</li>
+      <li>Keep native book/tape nearby; use the explicit <strong>Book / Tape</strong> tabs on narrow screens. Open <strong>System</strong> when you need raw timing, generation and incident reasons.</li>
+    </ol>
+    <p class="boundary"><strong>Decision:</strong> Is this exchange-time venue OHLCV or projected receive-time session flow? Price can move while observed book/tape is stale. Longer candles do not extend depth retention; a closed candle is not a complete market interval.</p>
+    <details><summary>One auction field, not one invented clock</summary><p>Price and genuinely compatible studies share one time axis with separate value scales. Independent evidence retains its own clocks and exact inspection. All six themes, five presets and saved layouts remain presentation choices; none changes source, primary, cohort or replay ownership.</p></details>
+    <section class="gallery" data-gallery="move" aria-label="Private auction captures" hidden><h3>Private auction composition</h3><div class="captures"></div></section>
+  </article>
+
+  <article id="flow" aria-labelledby="flow-heading">
+    <p class="eyebrow">03 / Separate executions from resting size</p>
+    <h2 id="flow-heading" tabindex="-1">Who traded — and what side can we attribute?</h2>
+    <ol>
+      <li>Read the tape, then choose the shortcut with accessible name <strong>Inspect retained print</strong>. The <strong>Retained actual print</strong> selector exposes an individual retained execution with native identity and receive/exchange clocks. Inspecting it does not seek replay.</li>
+      <li>Use the shortcut with accessible name <strong>Inspect 2D resting + prints</strong> for the native time/price view. Read the exact evidence, not just the size or color of a mark. Sampled depth is an instant, not a persistent wall.</li>
+      <li>On <strong>Session trades</strong>, enable <strong>Trade delta</strong>. Hover price or use Left/Right on <strong>Price action chart</strong>. <strong>Trade delta at the inspected time</strong> gives Buy, Sell and Unknown in the base asset. At the matched PR9.1 cut, each minute includes unknown-side volume: its buy and sell amounts remain inspectable, but its exact delta is withheld. Missing precision is not zero either. The separate practice recording has minutes both with and without unknown-side volume.</li>
+    </ol>
+    <p class="boundary"><strong>Decision:</strong> Side attribution is not trader identity or intent. Delta is buy minus sell only when unknown mass is zero; otherwise it is unavailable. Absent attribution is not zero. Venue OHLCV never supplies this flow, and retained attributed volume never claims complete-market coverage.</p>
+    <details><summary>Reproduce a paused native scene</summary><p>Register the generated <code>pr91-native-depth-v1</code> recording and select it explicitly with <strong>Data source</strong>. Check its synthetic identity against your private receipt, then select Coinbase <strong>BTC-USD</strong>, interval <strong>1m</strong>.</p><p>Open <strong>Capture &amp; Replay</strong>, keep playback paused and enter the authorized cut in <strong>Seek delivery</strong>. Press <strong>Seek</strong> once and read back <strong>Admitted</strong>. A draft in <strong>Preview delivery</strong> is not an applied seek. The private matched scene uses <strong>D1518 / end-tick-251</strong> from one generated recording, before later deliberate gaps. The existing PR9.1 depth demonstration uses <strong>D1672</strong> and includes losses; these are different scenes, not interchangeable evidence.</p><p>Use <strong>Step</strong> only when you deliberately want another delivered transaction. A later valid book cannot repair a missing prefix. Never retry an ambiguous mutation blindly.</p></details>
+    <section class="gallery" data-gallery="flow" aria-label="Private replay and optional flow captures" hidden><h3>Replay baseline, then optional studies</h3><p class="muted">Before/after replay is the matched default PR9.1 pair. After-flow is candidate-only Trade delta on that source; practice-flow is a separate invented practice source with signed and ambiguous buckets. Neither optional study is matched defaults or a performance comparison.</p><div class="captures"></div></section>
+  </article>
+
+  <article id="compare" aria-labelledby="compare-heading">
+    <p class="eyebrow">04 / Link the reading, not the economics</p>
+    <h2 id="compare-heading" tabindex="-1">Can these legs actually be compared?</h2>
+    <ol>
+      <li>Open <strong>Compare markets</strong>. It opens the existing Context inspector without changing selection or subscriptions. <strong>Refresh context</strong> refreshes that existing query; it does not acquire another market.</li>
+      <li>Read <strong>Native prices by role</strong> and <strong>Spot and perpetual reference comparison</strong>. Keep each native quote, settlement, price role, clock and <strong>Eligible reference / Withheld</strong> status visible.</li>
+      <li>Check <strong>Eligible reference basis</strong> or <strong>Basis withheld</strong>. The pair’s shared reason applies to its reference rows, not to the displayed prices. Open <strong>Pair provenance &amp; native basis inputs</strong> for the exact observations and reasons. <strong>Full context tables, funding, basis, provenance &amp; market selection</strong> retains the detailed tables and explicit selection action.</li>
+      <li>If you actually want another native live-shaped scope, use the separate explicit <strong>Add comparison</strong> or <strong>Add context</strong> action on the intended market. This offline exercise permits only controlled inputs or already recorded context, never provider discovery.</li>
+    </ol>
+    <p class="boundary"><strong>Decision:</strong> Matching labels or screen positions do not align independent clocks, convert USD/USDT/USDC, or establish an executable spread. Preserve each leg's supplier, units, retention and continuity. A withheld comparison is a useful answer, not an empty slot to fill.</p>
+    <details><summary>Why not make the pair ledger the home screen?</summary><p>A linked ledger is useful when comparing exact legs. Price, book and tape answer the first auction question more directly. The selected desk makes comparisons an intentional next step; the private comparison scene uses recorded Hyperliquid context, not a newly acquired feed or cross-market profit claim.</p></details>
+    <section class="gallery" data-gallery="compare" aria-label="Private comparison capture" hidden><h3>Candidate-only comparison</h3><div class="captures"></div></section>
+  </article>
+
+  <div class="transport guide-controls" hidden>
+    <button id="previous" type="button">Previous question</button>
+    <span id="step-status" role="status" aria-live="polite" aria-atomic="true"></span>
+    <button id="next" type="button">Next question</button>
+  </div>
+
+  <details>
+    <summary>Start the real controlled terminal</summary>
+    <p>From the publication repository root, use its existing <code>.venv</code> and locked <code>frontend/node_modules</code>. Node 22.22.0/npm 10.9.4 is provisioned read-only in the neighboring B.2 tree. Absolute <code>UV_PROJECT_ENVIRONMENT</code> and <code>NODE_BIN</code> overrides are supported. No installs or writes/builds in the other checkout. These are instructions, not reported results; the full repository guide is <code>docs/trader-first-terminal/README.md</code>.</p>
+    <pre><code>set -e
+umask 077
+ROOT="$(pwd -P)"
+export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$ROOT/.venv}"
+export NODE_BIN="${NODE_BIN:-$ROOT/../limit-orderbook-b2-pr1/.tools/node/bin}"
+export PATH="$NODE_BIN:$PATH"
+PYTHON="$UV_PROJECT_ENVIRONMENT/bin/python"
+test -x "$PYTHON" &amp;&amp; test -x "$NODE_BIN/node" &amp;&amp; test -x "$NODE_BIN/npm" \
+  &amp;&amp; test -d "$ROOT/frontend/node_modules" || exit 1
+PRIVATE="$(mktemp -d "${TMPDIR:-/tmp}/auction-owner.XXXXXX")"
+PRIVATE="$(cd "$PRIVATE" &amp;&amp; pwd -P)"
+mkdir "$PRIVATE/home" "$PRIVATE/tmp"
+env -i PATH="$NODE_BIN:/usr/bin:/bin" HOME="$PRIVATE/home" TMPDIR="$PRIVATE/tmp" \
+  npm --prefix "$ROOT/frontend" run build &gt;"$PRIVATE/build.log" 2&gt;&amp;1
+env -i PATH="$NODE_BIN:/usr/bin:/bin" HOME="$PRIVATE/home" TMPDIR="$PRIVATE/tmp" \
+  PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m tools.pr10_controlled \
+  --port 8019 --state-dir "$PRIVATE/controlled" &gt;"$PRIVATE/controlled.log" 2&gt;&amp;1</code></pre>
+    <p><strong>Normal PR10 route:</strong> open <code>http://127.0.0.1:8019/?source=live</code> in an isolated profile. Require <strong>SYNTHETIC LIVE</strong>, Kraken BTC/USD and independent book/trade lanes. Fixtures are authored at startup; its test-only backend rejects non-loopback networking. Ctrl-C stops your server. Never deploy it.</p>
+    <p><strong>Replay alternative:</strong> after stopping your own PR10 server, retain the same terminal/tool setup and build. Generate one recording into an absent leaf under the private 0700 parent. PR9.1 tests withholding when every inspected bar includes unclassified trades. Practice is a separate TEST ONLY signed/ambiguous recording, not its matched replacement.</p>
+    <pre><code># PR9.1 control:
+uv run --locked --offline --no-sync python tools/pr91_native_population.py \
+  "$PRIVATE/native" &gt;"$PRIVATE/generate.log" 2&gt;&amp;1
+CAPTURE="$PRIVATE/native/pr91-native-depth-v1"
+
+# OR practice, instead of the two commands above:
+# uv run --locked --offline --no-sync python tools/trader_desk_population.py "$PRIVATE/practice"
+# CAPTURE="$PRIVATE/practice/trader-desk-practice-v1"
+
+unset LOB_INTELLIGENCE_ROOT
+uv run --locked --offline --no-sync python -m src.workstation.cli inspect \
+  "$CAPTURE" --limit 10 &gt;"$PRIVATE/inspect.json" 2&gt;"$PRIVATE/inspect.log"
+uv run --locked --offline --no-sync python -m src.workstation.cli serve \
+  --host 127.0.0.1 --port 8000 --state-dir "$PRIVATE/replay-state" \
+  --capture "$CAPTURE" &gt;"$PRIVATE/replay.log" 2&gt;&amp;1</code></pre>
+    <p>Open <code>http://127.0.0.1:8000/</code>, explicitly choose the generated recording in <strong>Data source</strong>, verify its private receipt, select Coinbase <strong>BTC-USD</strong> and <strong>1m</strong>, then use <strong>Seek delivery → 1518 → Seek</strong> while paused. Read back <strong>Admitted</strong>, then open <strong>Market → Price → Session trades → Trade delta</strong>. The separate PR9.1 D1672 loss demonstration remains described in question 3.</p>
+    <p>Practice's signed and ambiguous buckets are invented, not calibrated economics or qualification evidence. Later deliberate losses remain. Coinbase BTC-USD and Hyperliquid <strong>USDT quote / USDC settlement</strong> remain separate native legs with no FX conversion or executable-spread claim.</p>
+    <p>Stop on failure; never add <code>--allow-incomplete</code>. No public live source, <code>--network</code>, provider history, acquisition, Paper actions or injected production controls. Omitting <code>--network</code> is not a general network sandbox; retain an existing outbound restriction for strict offline enforcement. Keep state outside every checkout and stop only your own server.</p>
+  </details>
+  <details>
+    <summary>Private screenshots, design basis and limits</summary>
+    <p>This guide works without images. To view owner-only captures, copy this exact HTML into a private directory outside the repository and open it with <code>?captures=1</code>. Only fixed, relative local filenames are loaded, and only successful images are displayed. No arbitrary file path or remote image input is accepted.</p>
+    <p>Use <code>before-desktop.png</code>/<code>after-desktop.png</code>, <code>before-directory.png</code>/<code>after-directory.png</code>, <code>before-replay.png</code>/<code>after-replay.png</code>; optional <code>before-narrow.png</code>/<code>after-narrow.png</code>. <code>after-flow.png</code> is a <strong>new optional study, not matched defaults</strong>; <code>after-comparison.png</code> is candidate-only. Optional <code>practice-flow.png</code> is candidate-only practice from the separate <code>trader-desk-practice-v1</code> source, not the PR9.1 matched source or defaults. These filenames do not themselves certify matching inputs.</p>
+    <p>Capture ordinary production UI with synthetic labels intact. A matched pair needs the same source bytes, native selection, interval, cut, theme, viewport, preset and study settings, with independent server state and document owners. Preserve later losses, refusal states and private source/build provenance. Do not regenerate inputs or reset saved layouts to manufacture a comparison. Keep screenshots private; this page grants no publication permission.</p>
+    <p>The review basis is B.2 task navigation and PR9.1 measurement-first design. PR10 fixed inherited Binance replay loss disclosure: bootstrap synchronization or a fresh recovered book does <strong>not</strong> establish historical completeness. This is a carried-forward repair, not a current defect claimed here; raw/normalized replay agreement and successful seek do not erase loss. Partial coverage and deliberate gaps remain. No new measurements, owner acceptance, live readiness, sustained-performance or alpha claims are made.</p>
+    <p>Reference transfers and boundaries are documented in the repository owner guide: Velo chart/table, Bookmap, Quantower, TradingView, MMT, Sierra Chart Linking, CoinGlass and HyperTracker. Existing adapted order-flow work credits <strong>zadescoxp and contributors</strong> under its retained Apache-2.0 notices. No vendor assets or market data are embedded here.</p>
+  </details>
+</main>
+<footer>One native auction, four explainable answers. Inspection is not execution; a reference basis is not realizable profit.</footer>
+<script>
+  (() => {
+    const articles = Array.from(document.querySelectorAll('main > article'));
+    const buttons = Array.from(document.querySelectorAll('[data-step]'));
+    const previous = document.getElementById('previous');
+    const next = document.getElementById('next');
+    const status = document.getElementById('step-status');
+    let current = 0;
+    function show(index, focusHeading = false) {
+      current = Math.max(0, Math.min(articles.length - 1, index));
+      articles.forEach((article, i) => { article.hidden = i !== current; });
+      buttons.forEach((button, i) => {
+        if (i === current) button.setAttribute('aria-current', 'step');
+        else button.removeAttribute('aria-current');
+      });
+      previous.disabled = current === 0;
+      next.disabled = current === articles.length - 1;
+      status.textContent = `Question ${current + 1} of ${articles.length}`;
+      if (focusHeading) articles[current].querySelector('h2').focus();
+    }
+    buttons.forEach((button, i) => {
+      button.addEventListener('click', () => show(i, true));
+      button.addEventListener('keydown', event => {
+        let target;
+        if (event.key === 'ArrowRight') target = (i + 1) % buttons.length;
+        else if (event.key === 'ArrowLeft') target = (i + buttons.length - 1) % buttons.length;
+        else if (event.key === 'Home') target = 0;
+        else if (event.key === 'End') target = buttons.length - 1;
+        else return;
+        event.preventDefault();
+        show(target);
+        buttons[target].focus();
+      });
+    });
+    previous.addEventListener('click', () => show(current - 1, true));
+    next.addEventListener('click', () => show(current + 1, true));
+    document.querySelectorAll('.guide-controls').forEach(element => { element.hidden = false; });
+    show(0);
+
+    if (new URLSearchParams(location.search).get('captures') !== '1') return;
+    const captures = [
+      ['market', 'before-directory.png', 'Before · discovery, controlled synthetic input'],
+      ['market', 'after-directory.png', 'After · discovery, controlled synthetic input'],
+      ['move', 'before-desktop.png', 'Before · desktop auction, controlled synthetic input'],
+      ['move', 'after-desktop.png', 'After · desktop auction, controlled synthetic input'],
+      ['move', 'before-narrow.png', 'Before · optional narrow auction, controlled synthetic input'],
+      ['move', 'after-narrow.png', 'After · optional narrow auction, controlled synthetic input'],
+      ['flow', 'before-replay.png', 'Before · matched default synthetic replay, D1518 / end-tick-251, Coinbase BTC-USD, 1m'],
+      ['flow', 'after-replay.png', 'After · matched default synthetic replay, same source and cut, independent native session'],
+      ['flow', 'after-flow.png', 'Candidate only · Trade delta enabled on synthetic replay. New optional study, NOT matched defaults'],
+      ['flow', 'practice-flow.png', 'Candidate only · invented trader-desk-practice-v1 at D1518, Coinbase BTC-USD, 1m. Signed and ambiguous Trade delta; separate source, NOT matched PR9.1 defaults'],
+      ['compare', 'after-comparison.png', 'Candidate only · read-only comparison with recorded Hyperliquid context. Synthetic, not an executable spread'],
+    ];
+    captures.forEach(([step, filename, caption]) => {
+      const gallery = document.querySelector(`[data-gallery="${step}"]`);
+      const container = gallery.querySelector('.captures');
+      const figure = document.createElement('figure');
+      figure.hidden = true;
+      container.append(figure);
+      const image = new Image();
+      image.alt = caption;
+      image.addEventListener('load', () => {
+        const label = document.createElement('figcaption');
+        label.textContent = caption;
+        figure.append(image, label);
+        figure.hidden = false;
+        gallery.hidden = false;
+      }, { once:true });
+      image.addEventListener('error', () => { figure.remove(); }, { once:true });
+      image.src = filename;
+    });
+  })();
+</script>
+</body>
+</html>

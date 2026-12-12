@@ -31,3 +31,56 @@
 .signal-panel .signal-evidence { border-top: 1px solid var(--line); }
 .signal-panel .evidence { min-width: 0; max-width: 100%; }
 .signal-panel .evidence pre { max-width: 100%; }
+.signal-panel .signal-error { padding: 0 10px 8px; }
+.signal-panel .signal-error > .error { margin-inline: 0; }
+.signal-panel .signal-error summary { cursor: pointer; }
+.context-panel { container-type: inline-size; }
+.context-panel .context-scope { color: var(--text-secondary); }
+.context-panel .context-price-reader > h3 { font-size: 12px; color: var(--text-primary); }
+.context-panel .signal-table-scroll .context-price-table { min-width: 740px; }
+.context-panel .signal-table-scroll .context-comparison-table { min-width: 0; width: 100%; }
+.context-panel :is(.context-price-table, .context-comparison-table) :is(th, td) { vertical-align: top; padding: 6px 8px; }
+.context-panel .context-price-table th:first-child { width: 15%; }
+.context-panel .context-price-table th:nth-child(2) { width: 23%; }
+.context-panel .context-price-table th:nth-child(3) { width: 19%; }
+.context-panel .context-price-table th:nth-child(4) { width: 18%; }
+.context-panel .context-price-table th:last-child { width: 25%; }
+.context-panel .context-native-price { color: var(--text-primary); font-variant-numeric: tabular-nums; font-family: var(--font-mono, monospace); font-size: 12px; }
+.context-panel .context-native-price :is(small, span:not([data-reference-value])) { color: var(--text-secondary); font-family: inherit; font-size: 10px; font-weight: normal; }
+.context-panel .context-leg-label { color: var(--text-secondary); font-weight: 600; }
+.context-panel .context-comparison-table .context-pair-summary th { border-top: 1px solid var(--line); padding-block: 4px; text-align: left; font-weight: normal; }
+.context-panel .context-pair-markets { overflow-wrap: anywhere; }
+.context-panel .context-pair-markets b { color: var(--text-primary); }
+.context-panel .context-pair-reason { margin-top: 2px; }
+.context-panel .context-pair-reason > span { color: var(--text-secondary); }
+.context-panel .context-pair-reason :is(.context-reasons, .reasons, li) { display: inline; }
+.context-panel .context-pair-reason .context-reasons .reasons { margin: 0; padding: 0; }
+.context-panel .context-pair-reason li + li::before { content: ' · '; }
+.context-panel .context-comparison-table .context-pair-evidence td { padding-block: 3px; }
+.context-panel .context-pair-evidence .evidence { margin: 0; }
+.context-panel .context-pair-evidence .evidence summary { color: var(--text-secondary); cursor: pointer; }
+.context-panel .context-pair-evidence .evidence pre { font-weight: normal; }
+.context-panel .context-provenance { margin-top: 5px; font-weight: normal; }
+.context-panel .context-provenance summary { color: var(--text-secondary); cursor: pointer; }
+.context-panel .context-provenance[open] { overflow-wrap: anywhere; }
+.context-panel tr[data-eligible="false"] .context-native-price { color: var(--text-secondary); }
+.context-panel .context-reasons .reasons { margin: 5px 0; padding-left: 15px; }
+.context-panel > .context-reasons { padding: 0 10px 8px; }
+.context-panel .context-reasons summary { color: var(--text-secondary); cursor: pointer; }
+.context-panel .context-full-details { margin-top: 10px; }
+.context-panel .context-full-details > summary { color: var(--text-primary); cursor: pointer; }
+.context-panel :is(summary, .signal-table-scroll):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+@container (max-width: 620px) {
+  .context-panel .context-comparison-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .context-panel .context-comparison-table tbody { display: block; }
+  .context-panel .context-comparison-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border-bottom: 1px solid var(--line); }
+  .context-panel .context-comparison-table :is(.context-pair-summary, .context-pair-evidence) { display: block; }
+  .context-panel .context-comparison-table :is(.context-pair-summary th, .context-pair-evidence td) { display: block; }
+  .context-panel .context-comparison-table td { min-width: 0; border-bottom: 0; padding-block: 4px; }
+  .context-panel .context-comparison-table td:last-child { grid-column: 1 / -1; padding-top: 0; }
+  .context-panel .context-comparison-table td:last-child p { display: inline; margin-left: 8px; }
+}
+@media (max-width: 650px) {
+  .context-panel :is(.context-price-table, .context-comparison-table) :is(th, td) { padding-inline: 7px; }
+  .context-panel .context-full-details { padding-inline: 6px; }
+}

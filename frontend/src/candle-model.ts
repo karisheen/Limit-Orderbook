@@ -4,6 +4,7 @@ export interface PriceCandle {
   start_ns: string; end_ns: string;
   open: string; high: string; low: string; close: string; volume: string;
   closed: boolean;
+  flow?: { buy_base: string; sell_base: string; unknown_base: string; delta_base: string | null };
 }
 export type CandleSource = 'session_trades' | 'venue_ohlcv';
 export interface CandleRetention {
@@ -155,6 +156,7 @@ export function candleAtTime(candles: readonly Pick<PriceCandle, 'start_ns' | 'e
 
 interface Decimal { value: bigint; places: number }
 function decimal(text: string): Decimal {
+  if (typeof text !== 'string') throw new Error('Invalid candle decimal');
   const match = /^([+-]?)(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(text);
   if (!match) throw new Error('Invalid candle decimal');
   const exponent = Number(match[4] ?? 0);
@@ -253,6 +255,28 @@ export function validateCandles(data: CandleHistory): void {
     const places = Math.max(...fields.map(v => v.places));
     const [open, high, low, close, volume] = fields.map(v => atPlaces(v, places)) as [bigint, bigint, bigint, bigint, bigint];
     if (low <= 0n || open < low || close < low || high < open || high < close || volume < 0n || typeof candle.closed !== 'boolean') throw new Error('Invalid candle OHLCV envelope');
+    if ('flow' in candle) {
+      const flow = candle.flow;
+      if (data.source !== 'session_trades' || data.volume_unit !== 'base' || !flow || typeof flow !== 'object') {
+        throw new Error('Invalid candle flow source or payload');
+      }
+      const masses = [flow.buy_base, flow.sell_base, flow.unknown_base, candle.volume].map(decimal);
+      const massPlaces = Math.max(...masses.map(value => value.places));
+      const [buy, sell, unknown, total] = masses.map(value => atPlaces(value, massPlaces)) as [bigint, bigint, bigint, bigint];
+      if (buy < 0n || sell < 0n || unknown < 0n || buy + sell + unknown !== total) {
+        throw new Error('Invalid candle flow mass conservation');
+      }
+      if (unknown !== 0n) {
+        if (flow.delta_base !== null) throw new Error('Unknown candle flow cannot have a delta');
+      } else {
+        if (typeof flow.delta_base !== 'string') throw new Error('Known candle flow requires an exact delta');
+        const delta = decimal(flow.delta_base);
+        const deltaPlaces = Math.max(massPlaces, delta.places);
+        if (atPlaces(delta, deltaPlaces) !== (buy - sell) * 10n ** BigInt(deltaPlaces - massPlaces)) {
+          throw new Error('Invalid candle flow signed delta');
+        }
+      }
+    }
   }
   if (data.status === 'ready' && !data.candles.length || data.status !== 'ready' && data.candles.length) throw new Error('Inconsistent candle history status');
 }

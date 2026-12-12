@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
 import type { CandlePageRequest } from '../src/candle-api';
 import type { CandleHistory, PriceCandle } from '../src/candle-model';
+import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 // Test-only OHLCV transport fixtures, not market evidence. The app, native demo
 // session, subscriptions, source identity and Lightweight Charts renderer are real.
@@ -17,10 +18,12 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterEach(async ({ page, request }) => {
   const created = await Promise.all(sessions.get(page) ?? []);
-  await page.close();
-  for (const id of new Set(created.map(frame => frame.session_id))) {
-    const response = await request.delete(`/api/v1/sessions/${id}`);
-    expect(response.ok() || response.status() === 404).toBe(true);
+  try { await drainRoutes(page); } finally {
+    await page.close();
+    for (const id of new Set(created.map(frame => frame.session_id))) {
+      const response = await request.delete(`/api/v1/sessions/${id}`);
+      expect(response.ok() || response.status() === 404).toBe(true);
+    }
   }
 });
 
@@ -155,7 +158,7 @@ test('real renderer retains exact candles and detached viewport across two preci
   expect(observed.instrument_ids).toEqual([instrument.instrument_id]);
   expect(observed.source_identity).not.toBe('');
 
-  const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const gates = [routeGate(page), routeGate(page)];
   const olderRequests: string[] = [];
   let revision = 0;
   let newest = bars.slice(80);
@@ -172,7 +175,7 @@ test('real renderer retains exact candles and detached viewport across two preci
     history: { requested_before_ns: input.before_ns ?? null, next_before_ns: more ? candles[0]!.start_ns : null,
       state: more ? 'more' : 'exhausted', pagination: 'time', max_bars: 300, update_mode: 'poll', poll_interval_ms: 5000 },
   });
-  await page.route('**/api/v1/candles', async route => {
+  await trackedRoute(page, '**/api/v1/candles', async route => {
     const input = route.request().postDataJSON() as CandlePageRequest;
     if (input.source !== 'venue_ohlcv') { await route.continue(); return; }
     expect(input.session_id).toBe(observed.session_id);
@@ -260,6 +263,6 @@ test('real renderer retains exact candles and detached viewport across two preci
     expect(errors).toEqual([]);
   } finally {
     gates.forEach(gate => gate.resolve());
-    if (!page.isClosed()) await page.unroute('**/api/v1/candles');
+    await drainRoutes(page);
   }
 });

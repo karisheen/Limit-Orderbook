@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Catalog, Frame } from '../src/api';
 import type { IntelligenceView, Lane } from '../src/intelligence-client';
+import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 // Actual production HTTP handlers and native sessions. The isolated populated
 // fixture authors only controlled input; interception below delays real bytes.
@@ -100,6 +101,7 @@ const test = base.extend<{ isolated: Server }>({
     }
   }, { timeout: 60_000 }],
 });
+test.afterEach(async () => { await drainRoutes(); });
 
 type Owner = { page: Page; context: BrowserContext; frame: Frame; creates: Promise<Frame>[];
   writes: string[]; sockets: string[]; paper: string[]; reads: string[] };
@@ -640,12 +642,12 @@ test('late actual generations cannot repaint after replacement, pane hiding or n
     const failures: string[] = [];
     owner.page.on('requestfailed', request => { if (isView(request.url())) failures.push(request.url()); });
     for (const action of ['replace', 'hide', 'navigate'] as const) {
-      const held = Promise.withResolvers<void>();
+      const held = routeGate(owner.page);
       const captured = Promise.withResolvers<string | null>();
       const delivered = Promise.withResolvers<void>();
       releases.push(held.resolve);
       let delay = true;
-      await owner.page.route('**/api/v1/intelligence/view?*', async route => {
+      await trackedRoute(owner.page, '**/api/v1/intelligence/view?*', async route => {
         if (!delay) { await route.continue(); return; }
         delay = false;
         const response = await route.fetch({ maxRetries: 0, maxRedirects: 0 });
@@ -660,9 +662,8 @@ test('late actual generations cannot repaint after replacement, pane hiding or n
         });
         captured.resolve(requestedGeneration);
         await held.promise;
-        // Only delayed real bytes: an aborted consumer can already have closed
-        // this route. Never manufacture a replacement financial response.
-        await route.fulfill({ response }).catch(() => undefined);
+        // Only delayed real bytes. Never manufacture a replacement financial response.
+        await route.fulfill({ response });
         delivered.resolve();
       });
       await owner.page.getByRole('button', { name: 'Refresh current publication', exact: true }).click();
@@ -686,7 +687,7 @@ test('late actual generations cannot repaint after replacement, pane hiding or n
       const requests = owner.reads.length;
       await owner.page.waitForTimeout(300); // Bounded absence window; no polling expected.
       expect(owner.reads.length).toBe(requests);
-      await owner.page.unroute('**/api/v1/intelligence/view?*');
+      await drainRoutes(owner.page);
       if (action === 'hide') {
         await viewAfter(owner.page, () => owner.page.getByRole('tab', { name: 'Market intelligence', exact: true }).click());
       }
@@ -694,6 +695,7 @@ test('late actual generations cannot repaint after replacement, pane hiding or n
     await unchanged(owner, before);
   } finally {
     for (const release of releases) release();
-    await closeOwner(owner);
+    try { await drainRoutes(owner.page); }
+    finally { await closeOwner(owner); }
   }
 });

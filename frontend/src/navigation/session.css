@@ -147,17 +147,59 @@
   .statusbar .statusbar-meta { flex-basis: 100%; justify-content: start; }
 }
 
-/* Pinned identities and admitted channel lanes never imply subscriptions. */
-.native-controls.native-surface .market-directory-row { display: grid; gap: 5px; padding: 8px 0; border-bottom: 1px solid var(--border); }
-.native-controls.native-surface .market-directory-row > .instrument { width: 100%; }
-.native-controls.native-surface .market-exact-id { overflow-wrap: anywhere; color: var(--text-secondary); }
+/* Discovery is a transient blotter, never a replacement for the auction desk. */
+.session-band:has(.market-directory-disclosure[open]) { z-index: 30; }
+.native-controls.native-surface .market-directory-popover {
+  position: fixed;
+  inset: 56px auto auto 50%;
+  transform: translateX(-50%);
+  width: min(1100px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 112px);
+  padding: 10px;
+  box-shadow: 0 12px 40px var(--shadow);
+}
+.market-directory-heading { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.market-directory-heading > strong { font-size: 14px; }
+.market-directory-heading > button { margin-left: auto; }
+.native-controls.native-surface .market-directory-popover > .panel-toolbar { display: flex; gap: 6px; margin-block: 8px; }
+.native-controls.native-surface .market-directory-source { margin-block: 6px; font-size: 11px; }
+.native-controls.native-surface .market-directory-popover .instrument-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding: 6px 0; }
+.native-controls.native-surface .market-directory-popover .cohort-control { grid-column: auto; flex-direction: row; align-items: center; white-space: nowrap; overflow-wrap: normal; }
+.native-controls.native-surface .market-directory-popover .cohort-control select { flex: 1; min-width: 0; width: 0; }
+.native-controls.native-surface .market-directory-popover .instrument-list { max-height: 52dvh; padding: 3px 4px; }
+.native-controls.native-surface .market-directory-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) 152px max-content; align-items: start; gap: 4px 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.native-controls.native-surface .market-directory-row > * { min-width: 0; }
+.native-controls.native-surface .market-directory-row[data-market-role="current"] { background: var(--bg-active); }
+.native-controls.native-surface .market-directory-row > .instrument { grid-column: 1; grid-row: 1; width: 100%; min-height: 0; padding: 3px 6px; border: 0; }
+.native-controls.native-surface .market-directory-row > .instrument > small { display: block; font-size: 11px; }
+.native-controls.native-surface .market-directory-row > .instrument strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.market-role { flex: none; font-size: 10px; color: var(--text-secondary); }
 .market-readiness-lanes { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-.native-controls.native-surface .market-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.native-controls.native-surface .market-directory-row > .market-readiness-lanes { grid-column: 2; grid-row: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; font-size: 11px; line-height: 1.4; }
+.native-controls.native-surface .market-directory-row > .market-readiness-lanes > small { grid-column: 1 / -1; font-size: 10px; }
+.native-controls.native-surface .market-row-actions { grid-column: 3; grid-row: 1; display: flex; align-items: start; flex-wrap: wrap; gap: 4px; }
+.native-controls.native-surface .market-row-actions > button { max-width: 100%; }
+.native-controls.native-surface .market-row-inspection { grid-column: 4; grid-row: 1; min-width: 0; }
+.native-controls.native-surface .market-row-inspection > summary { white-space: nowrap; }
+.native-controls.native-surface .market-row-inspection[open] { grid-column: 1 / -1; grid-row: auto; padding: 4px 6px; border-top: 1px solid var(--border); }
+.market-inspection-body { min-width: 0; overflow-wrap: anywhere; }
+.market-inspection-body .metadata { margin-block: 6px; }
+.native-controls.native-surface .market-directory-row > :is(.market-row-warning, p[role="status"]) { grid-column: 1 / -1; margin: 0; font-size: 11px; }
+.market-directory-discovery { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .native-controls.native-surface .market-readiness-band { display: flex; flex: 1 1 320px; flex-wrap: wrap; gap: 6px 16px; min-width: 0; }
 .native-controls.native-surface .market-readiness-lane { min-width: 0; flex: 1 1 240px; overflow-wrap: anywhere; }
 .native-controls.native-surface .market-readiness-lane > strong { font-size: 11px; font-weight: 600; }
 .native-controls.native-surface .market-readiness-band .market-readiness-lanes > small { display: none; }
-@media (max-width: 700px) {
+@media (max-width: 800px) {
   .native-controls.native-surface .market-readiness-band { flex-basis: 100%; }
-  .native-controls.native-surface .market-directory-row > .instrument { flex-wrap: wrap; gap: 4px; }
+  .native-controls.native-surface .market-directory-popover { top: 8px; width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 8px; }
+  .market-directory-heading > .caption { display: none; }
+  .native-controls.native-surface .market-directory-popover .instrument-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .native-controls.native-surface .market-directory-popover .instrument-list { max-height: 50dvh; }
+  .native-controls.native-surface .market-directory-row { grid-template-columns: minmax(0, 1fr) 136px; gap: 4px 8px; }
+  .native-controls.native-surface .market-directory-row > .market-readiness-lanes { grid-column: 1 / -1; grid-row: 2; }
+  .native-controls.native-surface .market-row-actions { grid-column: 2; }
+  .native-controls.native-surface .market-row-inspection { grid-column: 1 / -1; grid-row: 3; }
+  .native-controls.native-surface .market-row-inspection[open] { grid-row: 3; }
 }

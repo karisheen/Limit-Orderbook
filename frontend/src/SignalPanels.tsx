@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { errorMessage } from './api';
+import type { Instrument, Reference } from './api';
 import type { AlertEvidenceResponse, AlertEvaluation, AlertKind, AlertRuleInput, AlertsResponse, ContextResponse, ResearchResponse, ResearchTrial, WorkflowPanelProps } from './workflow-api';
 import { Details, Empty, Panel, Reasons, Value } from './WorkflowUI';
 import { venueLabel } from './format';
 import { metadataVerified } from './instrument-metadata';
 import { ResearchComparison, ResearchReportView } from './ResearchReportView';
 import type { TrialPins } from './ResearchReportView';
+import { terminalSourceLabel, traderReason } from './terminal-incident';
 import './signal-panels.css';
 
 function panelScope({ frame }: WorkflowPanelProps) {
@@ -108,8 +110,15 @@ function TextField({ title, value, change, required = true, integer = false, typ
 function TableScroll({ title, children }: { title: string; children: ReactNode }) {
   return <div className="signal-table-scroll" role="region" aria-label={title} tabIndex={0}>{children}</div>;
 }
+function SignalError({ error }: { error: string }) {
+  return <div className="signal-error">
+    <p role="alert" className="error">{traderReason(error)}</p>
+    {error.includes('may already have committed') && <p className="caption">The action outcome is unknown. Refresh before retrying; no automatic retry was made.</p>}
+    <Details title="Error details — original cause" value={error} />
+  </div>;
+}
 function QueryStatus({ enabled, pending, error }: { enabled: boolean; pending: boolean; error: string | null }) {
-  return <>{error && <p role="alert" className="error">{error}</p>}{!enabled && <Empty>Unavailable while this panel is hidden, disconnected, or the native lifecycle is transitioning.</Empty>}{enabled && pending && <p className="caption" role="status">Requesting native data…</p>}</>;
+  return <>{error && <SignalError error={error} />}{!enabled && <Empty>Reads resume only when this panel is active and the native session is ready.</Empty>}{enabled && pending && <p className="caption" role="status">Requesting native data…</p>}</>;
 }
 const alertKinds: AlertKind[] = ['spread_shock', 'depth_shock', 'large_executed_print', 'event_ofi', 'best_quote_imbalance', 'persistent_displayed_liquidity', 'net_cost'];
 const kindName = (kind: string) => kind.replaceAll('_', ' ');
@@ -219,6 +228,172 @@ export function AlertsPanel(props: WorkflowPanelProps) {
   </Panel>;
 }
 
+const contextReasonCopy: Record<string, string> = {
+  clock_unavailable: 'The source clock is missing; reference freshness cannot be confirmed.',
+  clock_mismatch: 'These observations use different clocks. A synchronized comparison is withheld.',
+  fx_clock_mismatch: 'The FX quote uses a different clock. Converted comparison is withheld.',
+  clock_regression: 'The observation is ahead of the current source clock. Comparison is withheld.',
+  context_clock_regression: 'Reference timestamps moved backwards. Current reference eligibility is withheld.',
+  fx_clock_regression: 'The FX quote is ahead of the source clock. Converted comparison is withheld.',
+  asof_skew: 'The spot and perpetual observations are too far apart in time to compare.',
+  fx_asof_skew: 'The FX quote and market references are too far apart in time to compare.',
+  stale_fx: 'The FX quote is stale. No current converted comparison is available.',
+  unknown_fx_fees: 'FX conversion fees are missing. A costed comparison is withheld.',
+  reference_channel_not_subscribed: 'This source has no admitted mid-reference channel. Book and tape do not fill that gap.',
+  context_channel_not_subscribed: 'This source has no admitted mark/oracle channel. Book and tape do not fill that gap.',
+  perpetual_reference_channel_not_subscribed: 'The perpetual mid-reference channel is missing from this source.',
+  perpetual_context_channel_not_subscribed: 'The perpetual mark/oracle channel is missing from this source.',
+  missing_spot_book: 'No eligible spot book is available for the spot midpoint.',
+  ambiguous_spot_book: 'More than one spot book matches. No book was chosen for comparison.',
+  ambiguous_perpetual_reference: 'More than one perpetual reference matches. No reference was chosen for comparison.',
+  no_related_spot_perpetual_pair: 'No verified related spot/perpetual pair is available in this source. Separate native references may still be readable.',
+  incompatible_underlying_identity: 'The underlying assets are not verified as equivalent. Matching tickers are not enough.',
+  incompatible_market_type: 'These market types do not form a supported spot/perpetual comparison.',
+  reference_currency_mismatch: 'The reference currency does not match its native market quote currency.',
+  unsupported_reference_units: 'The reference units cannot be compared safely.',
+  context_continuity_reset: 'Reference continuity was reset. Earlier observations are not current evidence.',
+  missing_mark: 'No mark price was supplied.',
+  missing_oracle: 'No oracle price was supplied.',
+  missing_perpetual_mid: 'No perpetual midpoint was supplied.',
+  missing_perpetual_mark: 'No perpetual mark price was supplied.',
+  missing_perpetual_oracle: 'No perpetual oracle price was supplied.',
+};
+
+function ContextReasons({ reasons, codes = true, compact = false }: { reasons: readonly string[]; codes?: boolean; compact?: boolean }) {
+  if (!reasons.length) return null;
+  return <div className="context-reasons"><ul className="reasons">{[...new Set(reasons.map(reason =>
+    reason.startsWith('missing_fx:') ? compact ? 'Costed FX unavailable; USD, USDT and USDC are not interchangeable.' : 'No explicit costed FX conversion is available. USD, USDT and USDC are not interchangeable.'
+      : Object.hasOwn(contextReasonCopy, reason) ? contextReasonCopy[reason]! : traderReason(reason),
+  ))].map(reason => <li key={reason}>{reason}</li>)}</ul>
+    {codes && <Details title="Comparison reason codes" value={reasons} />}
+  </div>;
+}
+
+function ContextIdentity({ instrument }: { instrument: Instrument }) {
+  return <>{instrument.base.ticker}/{instrument.quote.ticker}<small>{venueLabel(instrument.venue)} · {instrument.market_type}</small></>;
+}
+
+function ContextDenomination({ instrument }: { instrument: Instrument }) {
+  return <>Quote: {instrument.quote.ticker}<small>Settlement: {instrument.settlement?.ticker ?? 'not specified'}</small>
+    <details className="context-provenance"><summary>Native asset identities</summary>
+      <p>Quote: {instrument.quote.asset_id}</p><p>Settlement: {instrument.settlement?.asset_id ?? 'not specified'}</p>
+      <p>{instrument.native_symbol} · {instrument.instrument_id}</p>
+      <p>Metadata {instrument.metadata_version} · {instrument.metadata_status}</p>
+    </details></>;
+}
+
+function ContextClock({ asof }: { asof: Reference | null }) {
+  return <small>{asof ? <>Clock {asof.clock_id} · received {asof.receive_mono_ns} ns</> : 'Observation clock unavailable'}</small>;
+}
+
+function ContextPriceReader({ snapshot }: { snapshot: ContextResponse['snapshot'] }) {
+  return <section className="context-price-reader" aria-label="Native price roles">
+    <h3>Price roles · separate native observations</h3>
+    <p className="caption">Separate mids, marks and oracles; not executable quotes. Exact identities and clocks are in each row’s provenance.</p>
+    {snapshot.watchlist.length === 0 && snapshot.contexts.length === 0
+      ? <Empty>No mid, mark or oracle observations are supplied by this source. Missing coverage is not a zero price.</Empty>
+      : <TableScroll title="Native prices by role"><table className="context-price-table">
+        <thead><tr><th scope="col">Price role</th><th scope="col">Native market</th><th scope="col">Observed reference</th><th scope="col">Quote / settlement</th><th scope="col">Evidence</th></tr></thead>
+        <tbody>
+          {snapshot.watchlist.map(item => <tr key={`reference:${item.stream_id}:${item.instrument.instrument_id}`} data-context-kind="reference" data-stream-id={item.stream_id} data-instrument-id={item.instrument.instrument_id} data-eligible={item.eligibility.eligible}>
+            <th scope="row">{item.instrument.market_type === 'spot' ? 'Spot' : item.instrument.market_type === 'perpetual' ? 'Perpetual' : 'Native'} {item.value?.kind === 'mid' ? 'mid' : 'reference'}<small>Reference only</small></th>
+            <td><ContextIdentity instrument={item.instrument} /></td>
+            <td className="context-native-price"><span data-reference-value="mid">{item.value?.price ?? 'Not supplied'}</span><small>{item.value?.currency === item.instrument.quote.asset_id || !item.value ? item.instrument.quote.ticker : item.value.currency}</small></td>
+            <td><ContextDenomination instrument={item.instrument} /></td>
+            <td><strong>{item.eligibility.eligible ? 'Eligible reference' : 'Withheld'}</strong>
+              {!item.eligibility.eligible && item.value && <small>Retained observation · not current eligible evidence</small>}
+              <ContextReasons reasons={item.eligibility.reasons} />
+              <details className="context-provenance"><summary>Observation provenance</summary><ContextClock asof={item.asof} /><Details title="Exact reference, metadata and source keys" value={item} lazy /></details></td>
+          </tr>)}
+          {snapshot.contexts.map(item => <tr key={`context:${item.stream_id}:${item.instrument.instrument_id}`} data-context-kind="asset" data-stream-id={item.stream_id} data-instrument-id={item.instrument.instrument_id} data-eligible={item.eligibility.eligible}>
+            <th scope="row">{item.instrument.market_type === 'perpetual' ? 'Perpetual' : 'Native'} mark / oracle<small>Reference only</small></th>
+            <td><ContextIdentity instrument={item.instrument} /></td>
+            <td className="context-native-price"><span>Mark</span> <span data-reference-value="mark">{item.value?.mark ?? 'Not supplied'}</span><p><span>Oracle</span> <span data-reference-value="oracle">{item.value?.oracle ?? 'Not supplied'}</span></p><small>{item.instrument.quote.ticker}</small></td>
+            <td><ContextDenomination instrument={item.instrument} /></td>
+            <td><strong>{item.eligibility.eligible ? 'Eligible observation' : 'Withheld'}</strong>
+              {!item.eligibility.eligible && item.value && <small>Retained observation · not current eligible evidence</small>}
+              <ContextReasons reasons={item.eligibility.reasons} />
+              {item.field_reasons.map(([field, reasons]) => (field === 'mark' || field === 'oracle') && reasons.length > 0 && <div key={field}><span>{field === 'mark' ? 'Mark' : 'Oracle'} withheld</span><ContextReasons reasons={reasons.filter(reason => !item.eligibility.reasons.includes(reason))} /></div>)}
+              <details className="context-provenance"><summary>Observation provenance</summary><ContextClock asof={item.asof} /><Details title="Exact context, metadata and source keys" value={item} lazy /></details></td>
+          </tr>)}
+        </tbody>
+      </table></TableScroll>}
+  </section>;
+}
+
+function ContextComparison({ snapshot, instruments }: { snapshot: ContextResponse['snapshot']; instruments: Instrument[] }) {
+  const catalog = useMemo(() => {
+    const result = new Map<string, Instrument>();
+    for (const instrument of instruments) result.set(instrument.instrument_id, instrument);
+    return result;
+  }, [instruments]);
+  const groups = useMemo(() => {
+    if (!snapshot.basis.length) return [];
+    const markets = new Map<string, Instrument>();
+    for (const row of snapshot.contexts) markets.set(row.instrument.instrument_id, row.instrument);
+    for (const row of snapshot.watchlist) markets.set(row.instrument.instrument_id, row.instrument);
+    const result: {
+      scope: string; spot?: Instrument; perpetual?: Instrument;
+      eligible: boolean; rows: ContextResponse['snapshot']['basis'];
+    }[] = [];
+    for (const item of snapshot.basis) {
+      const eligible = item.reasons.length === 0 && item.proceeds_basis_bps !== null && item.funding_basis_bps !== null;
+      // Share only adjacent rows with identical pair, reason and readiness scope.
+      // Each role retains its own amounts and complete native provenance.
+      const scope = JSON.stringify([
+        item.spot_instrument_id, item.perpetual_instrument_id, item.quote_asset_id, item.perpetual_quote_asset_id,
+        item.cost_scope, item.label, item.spot_asof?.clock_id, item.perpetual_asof?.clock_id, item.reasons,
+        eligible, item.spot_mid === null, item.perpetual_reference === null,
+        item.proceeds_basis_bps === null, item.funding_basis_bps === null,
+        item.proceeds_in_spot_quote === null, item.funding_cost_in_spot_quote === null,
+      ]);
+      const previous = result[result.length - 1];
+      if (previous?.scope === scope) previous.rows.push(item);
+      else result.push({
+        scope, eligible, rows: [item],
+        spot: markets.get(item.spot_instrument_id) ?? catalog.get(item.spot_instrument_id),
+        perpetual: markets.get(item.perpetual_instrument_id) ?? catalog.get(item.perpetual_instrument_id),
+      });
+    }
+    return result;
+  }, [snapshot, catalog]);
+  if (!groups.length) return <Empty>No related spot/perpetual comparison is available. No replacement market or price has been selected.</Empty>;
+  return <TableScroll title="Spot and perpetual reference comparison"><table className="context-comparison-table">
+    <thead><tr><th scope="col">Spot mid · native quote</th><th scope="col">Perpetual reference · native quote</th><th scope="col">Comparison readiness</th></tr></thead>
+    {groups.map((group, index) => {
+      const first = group.rows[0]!;
+      const reasonId = `context-pair-reason-${index}`;
+      const spotUnit = group.spot?.quote.asset_id === first.quote_asset_id ? group.spot.quote.ticker : first.quote_asset_id;
+      const perpetualUnit = group.perpetual?.quote.asset_id === first.perpetual_quote_asset_id ? group.perpetual.quote.ticker : first.perpetual_quote_asset_id;
+      return <tbody key={`${group.scope}:${index}`} data-context-pair={index + 1}>
+        <tr className="context-pair-summary"><th colSpan={3} scope="rowgroup">
+          <div className="context-pair-markets">
+            <b>Pair {index + 1}</b> · {group.spot ? <>{venueLabel(group.spot.venue)} {group.spot.native_symbol} spot (quote {spotUnit} / settle {group.spot.settlement?.ticker ?? 'not specified'})</> : first.spot_instrument_id}
+            {' ↔ '}{group.perpetual ? <>{venueLabel(group.perpetual.venue)} {group.perpetual.native_symbol} perpetual (quote {perpetualUnit} / settle {group.perpetual.settlement?.ticker ?? 'not specified'})</> : first.perpetual_instrument_id}
+          </div>
+          {!group.eligible && <div id={reasonId} className="context-pair-reason">
+            <span>Basis withheld: </span>
+            {first.reasons.length ? <ContextReasons reasons={first.reasons} codes={false} compact /> : <span>Native basis values not supplied.</span>}
+          </div>}
+        </th></tr>
+        {group.rows.map((item, rowIndex) => {
+          const referenceName = item.reference_kind === 'mark' ? 'Mark' : item.reference_kind === 'oracle' ? 'Oracle' : item.reference_kind === 'mid' ? 'Mid' : 'Native reference';
+          return <tr key={`${item.reference_kind}:${rowIndex}`} data-spot-instrument-id={item.spot_instrument_id} data-perpetual-instrument-id={item.perpetual_instrument_id} data-reference-kind={item.reference_kind}>
+            <td><span className="context-leg-label">Spot mid</span> <strong className="context-native-price" data-reference-value="spot-mid">{item.spot_mid ?? 'Not supplied'}</strong> {spotUnit}</td>
+            <td><span className="context-leg-label">Perpetual {referenceName.toLowerCase()}</span> <strong className="context-native-price" data-reference-value="perpetual">{item.perpetual_reference ?? 'Not supplied'}</strong> {perpetualUnit}</td>
+            <td aria-describedby={group.eligible ? undefined : reasonId}><strong>{group.eligible ? 'Eligible reference basis' : `Basis withheld · pair ${index + 1}`}</strong>
+              {group.eligible && <><p>Proceeds <span className="context-native-price">{item.proceeds_basis_bps}</span> bps</p><p>Funding <span className="context-native-price">{item.funding_basis_bps}</span> bps</p></>}
+            </td>
+          </tr>;
+        })}
+        <tr className="context-pair-evidence"><td colSpan={3}>
+          <Details title="Pair provenance & native basis inputs" value={{ spot: group.spot ?? null, perpetual: group.perpetual ?? null, rows: group.rows }} lazy />
+        </td></tr>
+      </tbody>;
+    })}
+  </table></TableScroll>;
+}
+
 export function ContextPanel(props: WorkflowPanelProps & { selectInstrument: (id: string) => Promise<void> }) {
   const scope = panelScope(props);
   const input = useMemo(() => ({}), []);
@@ -236,19 +411,22 @@ export function ContextPanel(props: WorkflowPanelProps & { selectInstrument: (id
     catch (reason) { setSelectionError(errorMessage(reason)); }
     finally { selectingRef.current = false; setSelecting(false); }
   };
-  return <Panel title="Native reference context" className="signal-panel" extra={<button disabled={disabled} onClick={query.refresh}>Refresh context</button>}>
-    <p className="caption">AllMids, marks and oracles are non-executable references, not order prices. No USD/USDT/USDC equivalence is assumed. Reference basis is not an executable spread or profit claim.</p>
-    <p className="caption">Native context coverage is Hyperliquid-only: AllMids and asset-context observations must be supplied by this source or capture. Other venues do not gain context from their book or tape; missing observations remain unavailable.</p>
-    <QueryStatus {...query} />{selectionError && <p className="error" role="alert">{selectionError}</p>}
+  return <Panel title="Compare markets" className="signal-panel context-panel" extra={<><span className="context-scope">{terminalSourceLabel(props.frame?.source)} · read-only · non-executable</span><button disabled={disabled} onClick={query.refresh}>Refresh context</button></>}>
+    <QueryStatus {...query} />{selectionError && <SignalError error={selectionError} />}
     {snapshot && <>
-      <p className="caption">Source {query.data?.source_identity} · delivery {query.data?.delivery_index} · now {snapshot.now?.mono_ns ?? 'unavailable'} ns.</p>
-      <Reasons reasons={snapshot.reasons} />
+      <ContextComparison snapshot={snapshot} instruments={props.instruments} />
+      <ContextPriceReader snapshot={snapshot} />
+      <ContextReasons reasons={snapshot.reasons.filter(reason => !snapshot.basis.some(item => item.reasons.includes(reason)) && !(snapshot.basis.length === 0 && reason === 'no_related_spot_perpetual_pair'))} />
+      <details className="signal-disclosure context-full-details"><summary>Full context tables, funding, basis, provenance & market selection</summary>
+      <p className="caption">Native context coverage is Hyperliquid-only: AllMids and asset-context observations must be supplied by this source or capture. Other venues do not gain context from their book or tape; missing observations remain unavailable.</p>
+      <p className="caption">Source {query.data?.source_identity} · delivery {query.data?.delivery_index} · source clock {snapshot.now?.clock_id ?? 'unavailable'} / {snapshot.now?.mono_ns ?? 'unavailable'} ns.</p>
       <h3>AllMids watchlist — native identities, including HYPE when supplied</h3>
       {snapshot.watchlist.length === 0 ? <Empty>No native mids available in this delivered prefix.</Empty> : <TableScroll title="Native AllMids watchlist"><table><thead><tr><th scope="col">Instrument</th><th scope="col">Reference</th><th scope="col">Availability / provenance</th><th scope="col">Selection</th></tr></thead><tbody>{snapshot.watchlist.map(item => <tr key={`${item.stream_id}:${item.instrument.instrument_id}`}><th scope="row">{item.instrument.native_symbol}<small>{item.instrument.instrument_id}</small><small>{venueLabel(item.instrument.venue)} · {item.instrument.market_type}</small></th><td><Value value={item.value?.price} /> {item.value?.currency}<small>{item.value?.kind ?? 'unavailable'} · {item.label}</small></td><td>{item.eligibility.eligible ? 'Eligible reference' : 'Unavailable'}<Reasons reasons={item.eligibility.reasons} /><Details title="Native metadata, stream and reference timestamp" value={{ instrument: item.instrument, stream_id: item.stream_id, asof: item.asof, interval_ns: item.value?.interval_ns }} /></td><td><button disabled={disabled || props.frame?.selection.instrument_id === item.instrument.instrument_id} onClick={() => { void select(item.instrument.instrument_id); }}>{props.frame?.selection.instrument_id === item.instrument.instrument_id ? 'Selected' : `Select ${item.instrument.native_symbol}`}</button></td></tr>)}</tbody></table></TableScroll>}
       <h3>Mark, oracle, hourly funding and open interest</h3>
       {snapshot.contexts.length === 0 ? <Empty>No native asset-context observations available.</Empty> : <TableScroll title="Asset context observations"><table><thead><tr><th scope="col">Native instrument</th><th scope="col">Mark / oracle</th><th scope="col">Funding</th><th scope="col">Open interest</th><th scope="col">Provenance / reasons</th></tr></thead><tbody>{snapshot.contexts.map(item => <tr key={`${item.stream_id}:${item.instrument.instrument_id}`}><th scope="row">{item.instrument.native_symbol}<small>{item.instrument.instrument_id}</small><small>{item.label}</small></th><td>Mark <Value value={item.value?.mark} /><p>Oracle <Value value={item.value?.oracle} /></p><small>{item.instrument.quote.asset_id} · non-executable</small></td><td><Value value={item.value?.funding_rate} /><small>{item.funding_rate_unit}</small><p>Interval {item.value?.funding_interval_ns ?? 'unavailable'} ns</p><small>Native hourly interval; no annualization</small></td><td><Value value={item.value?.open_interest} /><small>Unit: {item.value?.open_interest_unit ?? 'unavailable'}</small><small>Unit provenance: {item.open_interest_unit_provenance}</small></td><td>{item.eligibility.eligible ? 'Eligible reference' : 'Unavailable'}<Reasons reasons={item.eligibility.reasons} />{item.field_reasons.map(([field, reasons]) => <div key={field}><strong>{field}</strong><Reasons reasons={reasons} /></div>)}<Details title="Exact native context and observation provenance" value={item} /></td></tr>)}</tbody></table></TableScroll>}
       <h3>Reference-only basis — non-executable</h3>
       {snapshot.basis.length === 0 ? <Empty>No native reference-basis pairs available.</Empty> : <TableScroll title="Non-executable reference basis"><table><thead><tr><th scope="col">Pair / reference</th><th scope="col">Native references</th><th scope="col">Converted proceeds / funding</th><th scope="col">Basis / reasons</th></tr></thead><tbody>{snapshot.basis.map((item, index) => <tr key={`${item.spot_instrument_id}:${item.perpetual_instrument_id}:${item.reference_kind}:${index}`}><th scope="row">{item.spot_instrument_id}<small>{item.perpetual_instrument_id}</small><small>{item.reference_kind} · {item.label}</small></th><td>Spot mid <Value value={item.spot_mid} /> {item.quote_asset_id}<p>Perpetual <Value value={item.perpetual_reference} /> {item.perpetual_quote_asset_id}</p></td><td>Proceeds <Value value={item.proceeds_in_spot_quote} /><p>Funding cost <Value value={item.funding_cost_in_spot_quote} /></p><small>{item.quote_asset_id}</small></td><td>Proceeds <Value value={item.proceeds_basis_bps} /> bps<p>Funding <Value value={item.funding_basis_bps} /> bps</p><small>{item.cost_scope}</small><Reasons reasons={item.reasons} /><Details title="Reference clocks, quote compatibility and cost scope" value={item} /></td></tr>)}</tbody></table></TableScroll>}
+      </details>
     </>}
   </Panel>;
 }
@@ -279,7 +457,7 @@ export function ResearchPanel(props: WorkflowPanelProps) {
             <div className="research-attempt-head"><strong>{item.attempt_id}</strong><span className="research-status">{item.status}</span></div>
             <p>{item.source}</p>
             <small>Started wall ns {item.started_wall_ns}{item.finished_wall_ns && <> · Finished wall ns {item.finished_wall_ns}</>}</small>
-            {item.failure && <p className="error">Failure: {item.failure}</p>}
+            {item.failure && <SignalError error={item.failure} />}
             {!item.report_hash && <small>No immutable report recorded</small>}
             <button type="button" disabled={disabled || chosen?.id === item.attempt_id} onClick={() => setSelection({ scope, id: item.attempt_id, offset: 0 })}>{chosen?.id === item.attempt_id ? 'Selected attempt' : 'Inspect attempt'}</button>
           </li>)}</ol>}
@@ -290,7 +468,7 @@ export function ResearchPanel(props: WorkflowPanelProps) {
         {attempt && <section aria-label="Selected research attempt" className="research-attempt-summary"><details className="research-disclosure" open={!report}>
           <summary>Selected attempt · {attempt.status} · identity and provenance</summary>
           <p className="research-identity">{attempt.attempt_id}</p>
-          {attempt.failure && <p className="error">{attempt.failure}</p>}
+          {attempt.failure && <SignalError error={attempt.failure} />}
           <dl className="research-facts">
             <div><dt>Source</dt><dd>{attempt.source}</dd></div><div><dt>Started · wall ns</dt><dd>{attempt.started_wall_ns}</dd></div>
             <div><dt>Finished · wall ns</dt><dd>{attempt.finished_wall_ns ?? 'Unavailable — not finished'}</dd></div>

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { terminalDiagnosticReasons, terminalIncidents, terminalSourceLabel, traderReason } from './terminal-incident.ts';
+import { terminalClockDisclosure, terminalDiagnosticReasons, terminalIncidents, terminalSourceLabel, terminalTimingLabel, traderReason } from './terminal-incident.ts';
 import type { TerminalIncidentInput } from './terminal-incident.ts';
 import type { Frame } from './api';
 
@@ -23,6 +23,85 @@ test('synthetic recorded replay and memory demo have distinct authoritative sour
   assert.equal(terminalSourceLabel({ mode: 'live', recording: false, synthetic: true }), 'Synthetic live');
   assert.equal(terminalSourceLabel(null), 'Source unavailable');
   assert.equal(terminalSourceLabel(undefined), 'Source unavailable');
+});
+
+test('compact timing copy distinguishes synthetic, recorded and unverified live without a latency claim', () => {
+  assert.equal(terminalTimingLabel(syntheticDemo), 'Timing · synthetic');
+  assert.equal(terminalTimingLabel(syntheticReplay), 'Timing · synthetic');
+  assert.equal(terminalTimingLabel({ mode: 'live', recording: false, synthetic: true }), 'Timing · synthetic');
+  assert.equal(terminalTimingLabel({ mode: 'replay', recording: true, synthetic: false }), 'Timing · recorded');
+  assert.equal(terminalTimingLabel({ mode: 'live', recording: false, synthetic: false }), 'Clocks unverified');
+  assert.equal(terminalTimingLabel(null), 'Timing unavailable');
+  assert.equal(terminalTimingLabel(undefined), 'Timing unavailable');
+});
+
+const clockFrame = {
+  source: { id: 'live', mode: 'live', label: 'Public live', status: 'ready', synthetic: false,
+    recording: false, duration_ns: null, streams: 1, reasons: [] },
+  selection: { instrument_id: 'primary', metadata_status: null, metadata_version: null },
+  analytics: { instrument_id: 'primary', metrics: [], profile: [], display_evidence: [], reasons: [],
+    presentation: { profile_limit: 0, profile_omitted: 0, evidence_limit: 0, evidence_omitted: 0 },
+    tape: [{ stream_id: 'primary-trades', base_quantity: null, quote_notional: null,
+      trade: { trade_id: 'print', dedup_key: 'print', price: '1', quantity: '1', quantity_unit: 'base',
+        taker_side: 'buy', side_provenance: 'native', is_subscription_history: false },
+      asof: { session_id: 'original-capture', ingest_ordinal: '7', event_index: '0', clock_id: 'collector',
+        receive_wall_ns: '1700000000000000001', receive_mono_ns: '99', exchange_event_wall_ns: '1699999999876543211' } }] },
+} satisfies Pick<Frame, 'source' | 'selection' | 'analytics'>;
+
+test('wall deltas remain uncalibrated in every source mode, including zero and large positive values', () => {
+  const modes = [
+    [{ mode: 'live', recording: false, synthetic: false }, /no verified synchronization.*not one-way latency/, false],
+    [{ mode: 'live', recording: false, synthetic: true }, /Synthetic\/demo/, false],
+    [syntheticDemo, /Synthetic\/demo/, false],
+    [syntheticReplay, /capture-time receipt.*not replay delivery/, true],
+    [{ mode: 'replay', recording: true, synthetic: false }, /capture-time receipt.*not replay delivery/, true],
+    [{ mode: 'live', recording: true, synthetic: false }, /capture-time receipt.*not replay delivery/, true],
+  ] as const;
+  for (const [source, explanation, recorded] of modes) {
+    for (const deltaNs of [0n, 1n, 123456790n, 900000000000n, -1000000n]) {
+      const print = clockFrame.analytics.tape[0];
+      const sample = { ...print, asof: { ...print.asof,
+        exchange_event_wall_ns: (BigInt(print.asof.receive_wall_ns) - deltaNs).toString() } };
+      const result = terminalClockDisclosure({ ...clockFrame, source: { ...clockFrame.source, ...source },
+        analytics: { ...clockFrame.analytics, tape: [sample] } });
+      assert.equal(result.deltaMs, Number(deltaNs) / 1_000_000);
+      assert.equal(result.recorded, recorded);
+      assert.match(result.latencyReason, explanation);
+      assert.equal(result.reason, null);
+      assert.equal(result.sample, sample); // Original timestamps and reference remain inspectable.
+    }
+  }
+});
+
+test('missing latest exchange time is unavailable, not zero or an older sample', () => {
+  const sample = clockFrame.analytics.tape[0];
+  const missing = { ...sample, asof: { ...sample.asof, exchange_event_wall_ns: null } };
+  const result = terminalClockDisclosure({ ...clockFrame,
+    analytics: { ...clockFrame.analytics, tape: [sample, missing] } });
+  assert.equal(result.deltaMs, null);
+  assert.equal(result.sample, missing);
+  assert.match(result.reason!, /timestamp unavailable/);
+  const history = { ...sample, trade: { ...sample.trade, is_subscription_history: true } };
+  assert.equal(terminalClockDisclosure({ ...clockFrame,
+    analytics: { ...clockFrame.analytics, tape: [missing, history] } }).sample, missing);
+  assert.equal(terminalClockDisclosure({ ...clockFrame,
+    analytics: { ...clockFrame.analytics, tape: [history] } }).deltaMs, null);
+});
+
+test('clock disclosure withholds unavailable and mismatched primary scopes during cutovers', () => {
+  for (const frame of [null, { ...clockFrame, analytics: null },
+    { ...clockFrame, selection: { ...clockFrame.selection, instrument_id: null } },
+    { ...clockFrame, analytics: { ...clockFrame.analytics, instrument_id: 'comparison' } },
+    { ...clockFrame, analytics: { ...clockFrame.analytics, tape: [] } }]) {
+    const result = terminalClockDisclosure(frame);
+    assert.equal(result.deltaMs, null);
+    assert.equal(result.sample, null);
+    assert.ok(result.reason);
+  }
+  const pending = terminalClockDisclosure(clockFrame, false);
+  assert.equal(pending.sample, null);
+  assert.equal(pending.deltaMs, null);
+  assert.match(pending.reason!, /waiting for the selected native scope/);
 });
 
 test('synthetic replay incident retains demo safety and precedence without calling a recording a demo', () => {

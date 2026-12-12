@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page, Request, Response } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
 import type { RecordingsResponse } from '../src/workflow-api';
+import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 // Only the normal, offline demo is required. Fault cases hold or forward genuine
 // backend responses; no event, frame, source, clock or application state is seeded.
@@ -89,6 +90,7 @@ test.afterEach(async ({ page, request }) => {
   // Map iteration includes starts registered while earlier responses settle.
   for (const creation of ledger.creates.values()) await creation.result;
   for (const document of ledger.pages) {
+    try { await drainRoutes(document); } catch (error) { errors.push(error); }
     try { await document.close(); } catch (error) { errors.push(error); }
   }
   const owned = new Set<string>();
@@ -509,16 +511,15 @@ test('zero admission and a generation rewind revoke old history without automati
 
 test('a held obsolete real history GET is cancelled and cannot repopulate the rewound generation', async ({ page }) => {
   const frame = await admittedDemo(page);
-  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  const { promise: gate, resolve: release } = routeGate(page);
   const { promise: captured, resolve: capture } = Promise.withResolvers<{ request: Request; data: History }>();
   const { promise: settled, resolve: settle } = Promise.withResolvers<void>();
-  await page.route('**/api/v1/history?*', async route => {
+  await trackedRoute(page, '**/api/v1/history?*', async route => {
     const response = await route.fetch();
     const data = await response.json() as History;
     capture({ request: route.request(), data });
     await gate;
-    try { await route.fulfill({ response }); } catch { /* The owned fetch was aborted by the rewind. */ }
-    finally { settle(); }
+    try { await route.fulfill({ response }); } finally { settle(); }
   }, { times: 1 });
   try {
     const first = ledgers.get(page)!.history.length;
@@ -540,7 +541,7 @@ test('a held obsolete real history GET is cancelled and cannot repopulate the re
     const current = await seek(page, '16');
     const fresh = await readWindow(page, current);
     await exactSelection(page, 0, fresh.expected[0].event);
-  } finally { release(); await page.unroute('**/api/v1/history?*'); }
+  } finally { release(); await drainRoutes(page); }
 });
 
 test('a genuine native history generation error is not reported as empty and explicit reread recovers', async ({ page }) => {
@@ -548,7 +549,7 @@ test('a genuine native history generation error is not reported as empty and exp
   const current = await seek(page, '16');
   expect(current.generation).not.toBe(frame.generation);
   const { promise: failed, resolve: failedResponse } = Promise.withResolvers<{ status: number; detail: string }>();
-  await page.route('**/api/v1/history?*', async route => {
+  await trackedRoute(page, '**/api/v1/history?*', async route => {
     // Ask the actual backend with this owner's obsolete generation, then relay
     // its unmodified 409 body. This is a real read error, not synthetic JSON.
     const url = new URL(route.request().url());

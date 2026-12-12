@@ -86,6 +86,12 @@ class PopulationProfile:
     trade_at_touch: bool = False
     author_path: Path | None = None
     print_receipt: bool = True
+    # Optional (price, base quantity, taker side); native schemas encode the side.
+    trade_values: Callable[[int, str, int], tuple[str, str, str]] | None = None
+
+
+_COINBASE_TRADE_SIDES = {"buy": "SELL", "sell": "BUY", "unknown": "UNKNOWN"}
+_HYPERLIQUID_TRADE_SIDES = {"buy": "B", "sell": "A", "unknown": "UNKNOWN"}
 
 
 CANONICAL_PROFILE = PopulationProfile()
@@ -113,19 +119,27 @@ def message(
         else {}
     )
     center = profile.mid_price(tick)
-    trades = (
-        [
-            {
-                "id": str(9007199254741000 + tick * 3 + index),
-                "price": f"{center + ((1, -1, 0)[index] if profile.trade_at_touch else index - 1)}.00",
-                "quantity": f"{Decimal(1 + (tick + index * 2) % 9) / 1000:.3f}",
-                "time": exchange_ns + index * 1_000_000,
-            }
-            for index in range(3)
-        ]
-        if channel == "trades"
-        else []
-    )
+    trades = []
+    if channel == "trades":
+        for index in range(3):
+            price, quantity, side = (
+                profile.trade_values(tick, instrument.venue, index)
+                if profile.trade_values
+                else (
+                    f"{center + ((1, -1, 0)[index] if profile.trade_at_touch else index - 1)}.00",
+                    f"{Decimal(1 + (tick + index * 2) % 9) / 1000:.3f}",
+                    ("buy", "sell", "unknown")[index],
+                )
+            )
+            trades.append(
+                {
+                    "id": str(9007199254741000 + tick * 3 + index),
+                    "price": price,
+                    "quantity": quantity,
+                    "time": exchange_ns + index * 1_000_000,
+                    "side": side,
+                }
+            )
     if instrument.venue == "coinbase":
         if channel == "book":
             updates = []
@@ -165,9 +179,9 @@ def message(
                         "size": trade["quantity"],
                         "time": timestamp(trade["time"]),
                         # Coinbase reports maker side: SELL becomes taker buy.
-                        "side": ("SELL", "BUY", "UNKNOWN")[index],
+                        "side": _COINBASE_TRADE_SIDES[trade["side"]],
                     }
-                    for index, trade in enumerate(trades)
+                    for trade in trades
                 ],
             }
             source_channel = "market_trades"
@@ -203,9 +217,9 @@ def message(
                     "px": trade["price"],
                     "sz": trade["quantity"],
                     "time": trade["time"] // 1_000_000,
-                    "side": ("B", "A", "UNKNOWN")[index],
+                    "side": _HYPERLIQUID_TRADE_SIDES[trade["side"]],
                 }
-                for index, trade in enumerate(trades)
+                for trade in trades
             ],
         }
     elif channel == "reference":

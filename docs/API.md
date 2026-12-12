@@ -985,6 +985,31 @@ do not rewrite the origin; the source-monotonic frontier determines closure.
 request wall time. Source/generation/selection/cohort/interval changes fence old
 responses; seeks rebuild only the admitted prefix.
 
+Each returned native candle may additionally carry:
+
+```text
+flow: {buy_base:string,sell_base:string,unknown_base:string,delta_base:string|null}
+```
+
+These are exact base quantities from the **same admitted prints and filters**
+as that candle's volume; buy + sell + unknown equals volume. Side attribution
+uses canonical `Trade.taker_side`, whose `side_provenance` records adapter
+semantics, including documented maker-side inversion. No tick rule, price
+movement or guessed interpretation upgrades an unknown side. `delta_base` is
+exactly buy minus sell **only when unknown mass is zero**; otherwise it is null,
+even when the known-side subtotal happens to balance. A known zero delta is
+distinct from null. None of these values claims a complete-market tape.
+
+An absent `flow` field means no attributed evidence, not zero, and remains
+valid for older responses. Native decimal bounds and existing OHLCV values
+are unchanged: if admitted base quantities cannot be summed and attributed
+exactly within those bounds (for example, inverse-contract quotients), that
+bucket omits `flow` and reports
+`flow_exact_precision_unavailable:<start_ns>` in response `reasons`.
+This is a bucket-specific precision limitation, not a missing candle or an
+unknown-side zero. `venue_ohlcv` candles never carry `flow`; exchange-time
+history cannot substitute for admitted receive-time attribution.
+
 Additional native fields are `highwater` (delivery string),
 `bucket_alignment:"utc_epoch_floor"|"utc_calendar_month"`,
 `missing_instrument_ids`, and

@@ -3,7 +3,7 @@ import { chartTimeTicks } from './chart-time';
 import type { ChartTimeZone } from './chart-time';
 import { CHART_LIMITS, boundedSize, intensity, liquidityRasterRows, liquidityTileKey, observedBucketClose, plotArea, plotNumber, plotTradeInWindow, priceCellIndex, priceRowProjector, profileQuantityTicks, sampledColumnMark, saturation, timeFraction, tradeRadius } from './market-charts-model';
 import type { ChartCursor, ChartMode, ChartRowViewport, PlotArea } from './market-charts-model';
-import { THEMES, type Theme } from './orderflow/lib/theme';
+import { DEFAULT_THEME, THEMES, type Theme } from './orderflow/lib/theme';
 
 type Column = VisualGrid['columns'][number];
 type Surface = { canvas: HTMLCanvasElement; context: CanvasRenderingContext2D };
@@ -39,7 +39,7 @@ export class MarketRenderer {
   private identity = '';
   private size = boundedSize(1, 1, 1);
   private allocated = 0;
-  private colors = Object.fromEntries(Object.entries(PALETTE_TOKENS).map(([key, token]) => [key, THEMES['dark-dull'][token]])) as ChartPalette;
+  private colors = Object.fromEntries(Object.entries(PALETTE_TOKENS).map(([key, token]) => [key, THEMES[DEFAULT_THEME][token]])) as ChartPalette;
   private font = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace';
 
   constructor(base: HTMLCanvasElement, overlay: HTMLCanvasElement, cursor: HTMLCanvasElement) {
@@ -63,7 +63,7 @@ export class MarketRenderer {
   /** Theme changes invalidate colored tiles, never source identity or the viewport. */
   updateTheme(): boolean {
     const style = getComputedStyle(this.base.canvas);
-    const fallback = THEMES[(this.base.canvas.closest('[data-theme]')?.getAttribute('data-theme') ?? 'dark-dull') as Theme] ?? THEMES.dark;
+    const fallback = THEMES[(this.base.canvas.closest('[data-theme]')?.getAttribute('data-theme') ?? DEFAULT_THEME) as Theme] ?? THEMES[DEFAULT_THEME];
     const colors = Object.fromEntries(Object.entries(PALETTE_TOKENS).map(([key, token]) => [key, style.getPropertyValue(token).trim() || fallback[token]])) as ChartPalette;
     const font = style.getPropertyValue('--font-mono').trim() || this.font;
     if (font === this.font && Object.keys(colors).every(key => colors[key as keyof ChartPalette] === this.colors[key as keyof ChartPalette])) return false;

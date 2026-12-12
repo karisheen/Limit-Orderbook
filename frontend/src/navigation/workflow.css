@@ -102,6 +102,19 @@
   color: var(--text-primary);
 }
 
+.workflow-compare-trigger {
+  flex: none;
+  white-space: nowrap;
+  border-color: var(--control-edge);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.workflow-compare-trigger:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .native-tools.workflow-surface .bottom-resizer {
   position: static;
   flex: 0 0 8px;

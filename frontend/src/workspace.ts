@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { Catalog, Mode, VisualGrid } from './api';
 import type { ChartTimeZone } from './chart-time';
-import { gridPreset, migrateShellGrid, validateGrid } from './grid/layout';
+import { auctionDeskGrid, gridPreset, migrateShellGrid, validateGrid } from './grid/layout';
 import type { GridLayout } from './grid/layout';
 import type { ChartView } from './navigation/commands';
 
@@ -216,11 +216,13 @@ export function loadPreferences(): WorkspacePreferences {
     const preferences = validatePreferences(parsed);
     if (!parsed || typeof parsed !== 'object' || !('grid' in parsed)) {
       let panels: unknown;
+      let fresh = false;
       try {
         const legacy = localStorage.getItem('limit-orderbook.orderflow.ui-preferences');
         if (legacy && legacy.length <= 32768) panels = JSON.parse(legacy)?.state?.panels;
+        fresh = raw === null && legacy === null && localStorage.getItem(workspaceSlotsKey) === null;
       } catch { /* Invalid legacy shell preferences do not prevent workspace startup. */ }
-      preferences.grid = migrateShellGrid(panels, preferences.rightWidth, preferences.bottomHeight);
+      preferences.grid = fresh ? auctionDeskGrid() : migrateShellGrid(panels, preferences.rightWidth, preferences.bottomHeight);
     }
     if (!parsed || typeof parsed !== 'object' || !('layouts' in parsed)) preferences.layouts = migrateWorkspaceSlots(loadWorkspaceSlots());
     return preferences;

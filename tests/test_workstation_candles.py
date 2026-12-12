@@ -7,6 +7,7 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from hypothesis import given, settings, strategies as st
 
 from src.workstation import candles as module
 from src.workstation.analytics import AnalyticsEngine
@@ -169,6 +170,7 @@ def test_native_hour_schema_exact_values_gaps_and_closed(venue):
     assert result[0].wire(START)["closed"] is True
     assert result[-1].wire(START + HOUR // 2)["closed"] is False
     assert result[-1].high == Decimal("101") and result[-1].low == Decimal("99")
+    assert all("flow" not in item.wire(START + HOUR) for item in result)
 
 
 @pytest.mark.parametrize("venue", tuple(FAMILIES))
@@ -369,6 +371,12 @@ def test_session_aggregation_exact_partial_coverage_and_no_fabricated_gaps():
         "99",
     )
     assert Decimal(bar["volume"]) == Decimal("0.50000000000000000000000000000000000001")
+    assert bar["flow"] == {
+        "buy_base": "0",
+        "sell_base": "0",
+        "unknown_base": "0.50000000000000000000000000000000000001",
+        "delta_base": None,
+    }
     assert bar["closed"] is False
     assert result["time_basis"] == "receive_utc"
     assert "subscription_history_excluded" in result["reasons"]
@@ -470,11 +478,42 @@ def test_receive_minute_boundary_excludes_exchange_time_and_future_prefix(monkey
             bar["close"],
             bar["volume"],
             bar["closed"],
+            bar["flow"],
         )
         for bar in observed["candles"]
     ] == [
-        (str(START), str(edge), "99", "99", "99", "99", "2", True),
-        (str(edge), str(edge + minute), "101", "103", "101", "103", "8", False),
+        (
+            str(START),
+            str(edge),
+            "99",
+            "99",
+            "99",
+            "99",
+            "2",
+            True,
+            {
+                "buy_base": "0",
+                "sell_base": "0",
+                "unknown_base": "2",
+                "delta_base": None,
+            },
+        ),
+        (
+            str(edge),
+            str(edge + minute),
+            "101",
+            "103",
+            "101",
+            "103",
+            "8",
+            False,
+            {
+                "buy_base": "0",
+                "sell_base": "0",
+                "unknown_base": "8",
+                "delta_base": None,
+            },
+        ),
     ]
     # All exchange timestamps are in the first minute; receive admission splits it.
     for event in (before, on_edge, after):
@@ -1666,3 +1705,360 @@ def test_polling_replaces_forming_correction_and_closes_at_rollover(monkeypatch)
         assert rollover["candles"][0]["close"] == "100.75"
 
     asyncio.run(scenario())
+
+
+def _quantum_text(units, places):
+    """Integer-only reference encoding, independent of native Decimal arithmetic."""
+    sign = "-" if units < 0 else ""
+    digits = str(abs(units)).zfill(places + 1)
+    if places:
+        digits = (digits[:-places] + "." + digits[-places:]).rstrip("0").rstrip(".")
+    return sign + digits
+
+
+def _flow_oracle(rows, width, limit, now, places):
+    # Input rows are independently modeled admitted prints, not producer buckets.
+    grouped = {}
+    for stamp, price, units, side in rows:
+        start = stamp // width * width
+        grouped.setdefault(start, []).append((price, units, side))
+    result = []
+    for start in sorted(grouped)[-limit:]:
+        prints = grouped[start]
+        prices = [price for price, _, _ in prints]
+        buy = sum(units for _, units, side in prints if side == "buy")
+        sell = sum(units for _, units, side in prints if side == "sell")
+        unknown = sum(units for _, units, side in prints if side == "unknown")
+        result.append(
+            {
+                "start_ns": str(start),
+                "end_ns": str(start + width),
+                "open": str(prices[0]),
+                "high": str(max(prices)),
+                "low": str(min(prices)),
+                "close": str(prices[-1]),
+                "volume": _quantum_text(buy + sell + unknown, places),
+                "closed": start + width <= now,
+                "flow": {
+                    "buy_base": _quantum_text(buy, places),
+                    "sell_base": _quantum_text(sell, places),
+                    "unknown_base": _quantum_text(unknown, places),
+                    "delta_base": _quantum_text(buy - sell, places)
+                    if not unknown
+                    else None,
+                },
+            }
+        )
+    return result
+
+
+_FLOW_SIDES = st.sampled_from(
+    (
+        ("buy", "documented_taker"),
+        ("sell", "documented_taker"),
+        ("buy", "coinbase_maker_side_inverted"),
+        ("sell", "buyer_is_maker"),
+        ("buy", "kraken_taker_side"),
+        ("unknown", "unknown"),
+        ("unknown", "rest_side_semantics_unverified"),
+        ("unknown", "tick_estimate_not_canonical"),
+    )
+)
+
+
+@settings(max_examples=60, deadline=None, derandomize=True, database=None)
+@given(
+    rows=st.lists(
+        st.tuples(
+            st.integers(0, 2),
+            st.sampled_from((0, 1, SECOND, 60 * SECOND - 1, 60 * SECOND, 120 * SECOND)),
+            st.integers(1, 10**25),
+            st.integers(1, 10**30),
+            _FLOW_SIDES,
+            st.booleans(),
+            st.integers(0, 8),
+        ),
+        min_size=1,
+        max_size=40,
+    ),
+    places=st.integers(0, 38),
+    multiplier=st.integers(1, 9),
+    aggregate=st.booleans(),
+    interval=st.sampled_from(("1m", "3m", "1h")),
+    limit=st.integers(1, 8),
+    cut=st.integers(0, 39),
+)
+def test_session_flow_integer_oracle_admission_cohorts_and_replay_prefix(
+    rows, places, multiplier, aggregate, interval, limit, cut
+):
+    primary = instrument()
+    linear = replace(
+        perpetual("bybit", "v5-linear"),
+        quantity_unit="contracts",
+        contract_multiplier=Decimal(multiplier),
+        contract_value_currency="BTC",
+        contract_specification_source="synthetic-contract-specification",
+    )
+    unsupported = replace(instrument("coinbase"), quantity_unit="contracts")
+    products = (primary, linear, unsupported)
+    selected = products if aggregate else (primary,)
+    feed = NativeFeed(*products)
+    seen, admitted = set(), []
+    mono = 0
+    prefix_count = 1 + cut % len(rows)
+    width = {"1m": 60, "3m": 180, "1h": 3600}[interval] * SECOND
+    for index, (product, step, price, units, side_info, historical, key) in enumerate(
+        rows
+    ):
+        mono += step
+        side, provenance = side_info
+        feed.deliver(
+            mono,
+            product=product,
+            wall=START + mono + (HOUR if index % 3 else 0),
+            exchange_ns=START - HOUR,
+            payload=Trade(
+                str(index),
+                str(key),
+                Decimal(price),
+                Decimal(_quantum_text(units, places)),
+                quantity_unit=products[product].quantity_unit,
+                taker_side=side,
+                side_provenance=provenance,
+                is_subscription_history=historical,
+            ),
+        )
+        identity = product, key
+        if identity not in seen:
+            seen.add(identity)
+            if not historical and product != 2 and (aggregate or product == 0):
+                admitted.append(
+                    (
+                        START + mono,
+                        price,
+                        units * (multiplier if product == 1 else 1),
+                        side,
+                    )
+                )
+        if index + 1 == prefix_count:
+            checkpoint = feed.history.checkpoint()
+            prefix = session_candles(
+                feed.history, primary, interval, limit, cohort=selected
+            )
+            assert prefix["candles"] == _flow_oracle(
+                admitted, width, limit, START + mono, places
+            )
+            assert prefix["highwater"] == str(prefix_count)
+    assert len(feed.history.trades) == len(seen)
+    # A caller's decimal context cannot alter admitted quantities or attribution.
+    with localcontext() as context:
+        context.prec = 6
+        result = session_candles(
+            feed.history, primary, interval, limit, cohort=selected
+        )
+    assert result["candles"] == _flow_oracle(
+        admitted, width, limit, START + mono, places
+    )
+    assert result["highwater"] == str(len(rows))
+    assert len(result["candles"]) <= limit
+    feed.history.restore(checkpoint)
+    assert (
+        session_candles(feed.history, primary, interval, limit, cohort=selected)
+        == prefix
+    )
+
+
+@settings(max_examples=40, deadline=None, derandomize=True, database=None)
+@given(
+    rows=st.lists(
+        st.tuples(
+            st.integers(0, 1),
+            st.integers(1, 10**18),
+            _FLOW_SIDES,
+        ),
+        min_size=3,
+        max_size=16,
+    ),
+    boundary=st.sampled_from(("gap", "fanout", "reset", "clock")),
+    cap=st.integers(1, 8),
+    places=st.integers(0, 38),
+)
+def test_session_flow_integer_oracle_retention_gaps_and_independent_clocks(
+    rows, boundary, cap, places
+):
+    import src.workstation.market_presentation as presentation
+
+    products = (instrument(), instrument("bybit"))
+    feed = NativeFeed(*products)
+    retained = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(presentation, "MAX_TRADE_ROWS", cap)
+        for index, (product, units, (side, provenance)) in enumerate(rows):
+            feed.deliver(
+                index * SECOND,
+                product=product,
+                payload=Trade(
+                    str(index),
+                    str(index),
+                    Decimal(100 + index),
+                    Decimal(_quantum_text(units, places)),
+                    taker_side=side,
+                    side_provenance=provenance,
+                ),
+            )
+            retained.append((product, START + index * SECOND, 100 + index, units, side))
+            retained = retained[-cap:]
+        boundary_mono = len(rows) * SECOND
+        clock = "next-synthetic-clock" if boundary == "clock" else "recorded-clock"
+        feed.deliver(
+            boundary_mono,
+            clock_id=clock,
+            wall=START + HOUR,
+            payload=(
+                Gap("synthetic_gap", affected_streams=("1-trades",))
+                if boundary == "fanout"
+                else Gap("synthetic_gap")
+                if boundary == "gap"
+                else Control("reset", "synthetic_boundary")
+            ),
+        )
+        retained = (
+            []
+            if boundary in ("clock", "fanout")
+            else [row for row in retained if row[0] != 0]
+        )
+        for offset, (product, units, (side, provenance)) in enumerate(
+            reversed(rows), 1
+        ):
+            mono = boundary_mono + offset * SECOND
+            stamp = (
+                START + HOUR + offset * SECOND if boundary == "clock" else START + mono
+            )
+            feed.deliver(
+                mono,
+                product=product,
+                clock_id=clock,
+                wall=stamp,
+                payload=Trade(
+                    f"after-{offset}",
+                    f"after-{offset}",
+                    Decimal(200 + offset),
+                    Decimal(_quantum_text(units, places)),
+                    taker_side=side,
+                    side_provenance=provenance,
+                ),
+            )
+            retained.append((product, stamp, 200 + offset, units, side))
+            retained = retained[-cap:]
+        result = session_candles(feed.history, products[0], "1m", 3, cohort=products)
+        assert result["candles"] == _flow_oracle(
+            [row[1:] for row in retained], 60 * SECOND, 3, stamp, places
+        )
+        assert result["retention"]["retained_trades"] == len(retained)
+        assert result["highwater"] == str(2 * len(rows) + 1)
+        assert "session_discontinuities" in result["reasons"]
+
+
+def test_inverse_flow_withholds_inexact_attribution_without_changing_ohlcv():
+    product = replace(
+        perpetual("bybit", "v5-inverse", quote="USD"),
+        quantity_unit="contracts",
+        inverse=True,
+        contract_value_currency="USD",
+        contract_specification_source="synthetic-contract-specification",
+    )
+    feed = NativeFeed(product)
+    for index, (mono, price, side) in enumerate(
+        (
+            (0, 3, "buy"),
+            (60 * SECOND, 3, "buy"),
+            (60 * SECOND + 1, 1, "sell"),
+        )
+    ):
+        feed.deliver(
+            mono,
+            payload=Trade(
+                str(index),
+                str(index),
+                Decimal(price),
+                Decimal(1),
+                quantity_unit="contracts",
+                taker_side=side,
+                side_provenance="documented_taker",
+            ),
+        )
+    with localcontext() as context:
+        context.prec = 6
+        result = session_candles(feed.history, product, "1m", 300)
+    first, rounded = result["candles"]
+    third = "0." + "3" * 80
+    assert first["flow"] == {
+        "buy_base": third,
+        "sell_base": "0",
+        "unknown_base": "0",
+        "delta_base": third,
+    }
+    assert first["volume"] == third
+    assert rounded == {
+        "start_ns": str(START + 60 * SECOND),
+        "end_ns": str(START + 120 * SECOND),
+        "open": "3",
+        "high": "3",
+        "low": "1",
+        "close": "1",
+        "volume": "1." + "3" * 79,
+        "closed": False,
+    }
+    assert [
+        reason
+        for reason in result["reasons"]
+        if reason.startswith("flow_exact_precision_unavailable:")
+    ] == [f"flow_exact_precision_unavailable:{START + 60 * SECOND}"]
+
+
+def test_session_flow_known_zero_is_not_unknown_or_price_inferred():
+    feed = NativeFeed()
+    for index, (price, quantity, side, provenance) in enumerate(
+        (
+            ("100", "2", "buy", "coinbase_maker_side_inverted"),
+            ("101", "2", "sell", "buyer_is_maker"),
+        )
+    ):
+        feed.deliver(
+            index,
+            payload=Trade(
+                str(index),
+                str(index),
+                Decimal(price),
+                Decimal(quantity),
+                taker_side=side,
+                side_provenance=provenance,
+            ),
+        )
+    known = session_candles(feed.history, instrument(), "1m", 300)["candles"][0]
+    assert known["volume"] == "4"
+    assert known["flow"] == {
+        "buy_base": "2",
+        "sell_base": "2",
+        "unknown_base": "0",
+        "delta_base": "0",
+    }
+    feed.deliver(
+        2,
+        payload=Trade(
+            "unknown",
+            "unknown",
+            Decimal("102"),
+            Decimal("0.00000000000000000001"),
+            taker_side="unknown",
+            side_provenance="rest_side_semantics_unverified",
+        ),
+    )
+    uncertain = session_candles(feed.history, instrument(), "1m", 300)["candles"][0]
+    assert uncertain["volume"] == "4.00000000000000000001"
+    assert uncertain["flow"] == {
+        "buy_base": "2",
+        "sell_base": "2",
+        "unknown_base": "0.00000000000000000001",
+        "delta_base": None,
+    }

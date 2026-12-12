@@ -73,7 +73,9 @@ export default function TopBar({ children }: { children?: ReactNode }) {
   const canSelect = !terminal.busy && !terminal.selectionPending && terminal.frame?.status !== "seeking" &&
     (!terminal.frame || terminal.connection === "Connected");
   const live = terminal.selectionMode === "live";
-  const selectedId = terminal.requestedInstrumentId ?? terminal.frame?.selection.instrument_id ?? "";
+  const selectedId = instrument?.instrument_id ?? "";
+  const requestedId = terminal.requestedInstrumentId ?? terminal.frame?.selection.instrument_id ?? "";
+  const identityPending = terminal.selectionPending || requestedId !== selectedId;
   const available = useMemo(
     () => instruments.filter((item) => displayMarketType(item) === marketType),
     [instruments, marketType],
@@ -153,29 +155,34 @@ export default function TopBar({ children }: { children?: ReactNode }) {
           searchable
           className="instrument-picker"
           value={selectedId}
-          fallbackLabel={selectedId || "Choose an exact market"}
+          fallbackLabel={instrument ? `${venueLabel(instrument.venue)} · ${instrument.native_symbol} · ${instrument.market_type} · quote ${instrument.quote.ticker}` : requestedId || "Choose an exact market"}
           options={instrumentOptions}
+          renderValue={(option) => instrument ? <span className="market-identity" title={`${identityPending ? "Confirmed: " : ""}${venueLabel(instrument.venue)} · ${instrument.native_symbol} · ${instrument.market_type} · quote ${instrument.quote.ticker}`}>
+            {identityPending && <span className="market-identity-state">Confirmed:</span>}
+            <strong className="market-native-symbol">{instrument.native_symbol}</strong>
+            <span className="market-product">· {instrument.quote.ticker} quote</span>
+          </span> : <span className="market-identity">{option?.label ?? (requestedId ? `Requested: ${requestedId} · metadata unavailable` : "Choose an exact market")}</span>}
           onChange={activate}
           ariaLabel="Instrument"
           width={300}
         />
-          <Picker
-            value={aggregate ? aggregateValue : selectedId}
-            fallbackLabel={instrument ? venueLabel(instrument.venue) : "Choose a market"}
-            options={venuePickerOptions}
-            renderValue={(option) => <>
-              {option?.icon}
-              <span className="picker-label">{option ? venueLabel(option.value.split(":")[0]!) : instrument ? venueLabel(instrument.venue) : "Choose a market"}</span>
-            </>}
-            onChange={chooseVenue}
-            ariaLabel="Venue"
-            width={260}
-          />
+        <div className="market-context-actions">{children}</div>
       </div>
 
 
       <MarketStatsBar />
       <div className="market-context-options">
+        <Picker
+          value={aggregate && !identityPending ? aggregateValue : selectedId}
+          fallbackLabel={instrument ? venueLabel(instrument.venue) : "Choose a market"}
+          options={venuePickerOptions}
+          renderValue={() => <span className="market-venue-value" title={instrument ? `${venueLabel(instrument.venue)}${aggregate ? ` · ${venueLabel(aggregateValue)}` : ""}` : "Choose a market"}>
+            {instrument ? venueLabel(instrument.venue) : "Choose a market"}{aggregate && <span className="market-aggregate-label"> · {venueLabel(aggregateValue)}</span>}
+          </span>}
+          onChange={chooseVenue}
+          ariaLabel="Venue"
+          width={260}
+        />
       <div className="topbar-group topbar-market">
         <Segmented
           value={marketType}
@@ -186,7 +193,7 @@ export default function TopBar({ children }: { children?: ReactNode }) {
           ]}
           ariaLabel="Market"
         />
-        {marketFilter !== null && <span role="status">Browsing {marketFilter}; choose a named exact market to switch.</span>}
+        {marketFilter !== null && <span className="market-filter-status" role="status">Browsing {marketFilter}; choose a named exact market to switch.</span>}
       </div>
       <div className="topbar-group topbar-timeframe">
         <span className="topbar-control-label" aria-hidden="true">Interval</span>
@@ -201,10 +208,14 @@ export default function TopBar({ children }: { children?: ReactNode }) {
           <summary>Scope / units</summary>
           <div className="market-context-scope-body" role="group" aria-label="Native primary and display scope">
             <p className="market-context-scope">{aggregate
-              ? "Indicative aggregate Last; Bid / Ask remain native primary only. Display does not acquire new subscriptions."
-              : "Primary only. Comparisons require explicit ownership; browsing does not subscribe."}</p>
+              ? "Display Last is indicative, from the displayed cohort; it is not an executable consolidated price. Bid / Ask use eligible native-primary touch only."
+              : "Display Last is indicative, from the primary display stream. Bid / Ask use eligible native-primary touch only."}</p>
+            <p>Comparisons require explicit ownership; browsing does not subscribe.</p>
+            {identityPending && <p role="status">Requested: {requestedId || "selection pending"}. Confirmed metadata below is not the requested market's confirmation.</p>}
             {instrument ? <dl>
-              <dt>Native primary</dt><dd>{venueLabel(instrument.venue)} {instrument.native_symbol}</dd>
+              <dt>Confirmed native primary</dt><dd>{venueLabel(instrument.venue)} {instrument.native_symbol}</dd>
+              <dt>Instrument ID</dt><dd>{instrument.instrument_id}</dd>
+              <dt>Contract</dt><dd>{instrument.market_type}</dd>
               <dt>Price unit</dt><dd>{instrument.quote.ticker}</dd>
               <dt>Settlement</dt><dd>{instrument.settlement?.ticker ?? "None declared"}</dd>
               <dt>Quantity unit</dt><dd>{instrument.quantity_unit === "base" ? instrument.base.ticker : instrument.quantity_unit === "quote" ? instrument.quote.ticker : instrument.quantity_unit}</dd>
@@ -214,7 +225,6 @@ export default function TopBar({ children }: { children?: ReactNode }) {
             </ul>}
           </div>
         </details>
-        {children}
       </div>
     </header>
   );

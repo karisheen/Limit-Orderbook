@@ -17,9 +17,9 @@ concurrency:
 jobs:
   offline:
     runs-on: ubuntu-24.04
-    # Full native checks plus 113 browser scenarios exceed the old combined cap.
-    # Per-test timeouts and zero-retry assertions remain unchanged.
-    timeout-minutes: 30
+    # Setup, offline checks and the serial Chromium suite share this job budget.
+    # Individual test deadlines and zero retries still apply.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

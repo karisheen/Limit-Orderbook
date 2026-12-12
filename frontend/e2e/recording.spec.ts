@@ -4,6 +4,9 @@ import type { Catalog, Frame, NativeMarketData } from '../src/api';
 import type { ManagedRecording, RecordingMutationResponse } from '../src/workflow-api';
 import { selectableInstrument } from '../src/instrument-metadata';
 import { recordingCatalog, settledRecordingStart } from '../src/integration/recordingCatalog';
+import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
+
+test.afterEach(async () => { await drainRoutes(); });
 
 test('ambiguous recording starts never match foreign, historical, or unknown initiating owners', () => {
   const row: ManagedRecording = {
@@ -133,8 +136,8 @@ test('synthetic replay cannot claim a live recording', async ({ page }) => {
   expect(lists).toBe(visibleLists);
   // Hold only the real re-entry response, not a fabricated recording state.
   // Cached rows/empty-state claims must remain unavailable until it arrives.
-  const { promise: heldListing, resolve: releaseListing } = Promise.withResolvers<void>();
-  await page.route('**/api/v1/recordings', async route => {
+  const { promise: heldListing, resolve: releaseListing } = routeGate(page);
+  await trackedRoute(page, '**/api/v1/recordings', async route => {
     const response = await route.fetch();
     await heldListing;
     await route.fulfill({ response });
@@ -182,10 +185,10 @@ test('live recording ownership survives a generation-fenced response and replays
   page.on('request', request => {
     if (request.url().endsWith('/api/v1/recordings/start') && request.method() === 'POST') startRequests++;
   });
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  const { promise: held, resolve: release } = routeGate(page);
   const { promise: started, resolve: captured } = Promise.withResolvers<RecordingMutationResponse>();
   let delay = true;
-  await page.route('**/api/v1/recordings/start', async route => {
+  await trackedRoute(page, '**/api/v1/recordings/start', async route => {
     if (!delay) { await route.continue(); return; }
     delay = false;
     const response = await route.fetch();
@@ -193,7 +196,7 @@ test('live recording ownership survives a generation-fenced response and replays
     captured(await response.json() as RecordingMutationResponse);
     await held;
     // Selection aborts the obsolete browser response, not the real server capture.
-    await route.fulfill({ response }).catch(() => undefined);
+    await route.fulfill({ response });
   });
   try {
     const first = await openSource(page, sourceId!, instrumentId);
@@ -263,6 +266,7 @@ test('live recording ownership survives a generation-fenced response and replays
     await expect(page.getByTestId('replay-step')).toBeEnabled();
   } finally {
     release();
+    await drainRoutes();
     await page.close();
     await second.close();
   }

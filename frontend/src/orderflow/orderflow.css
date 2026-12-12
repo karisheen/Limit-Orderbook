@@ -2,45 +2,45 @@
 
 /* ───────────────────────────────────────────────────────────────
    Design tokens. Theme values are applied at runtime by lib/theme.ts;
-   these defaults match Graphite so the first paint is stable.
+   these defaults match Midnight so the first paint is stable.
    ─────────────────────────────────────────────────────────────── */
 :root {
-  --bg-base: #090909;
-  --bg-chart: #0c0c0c;
-  --bg-surface: #141414;
-  --bg-panel: #111111;
-  --bg-panel-alt: #191919;
-  --bg-hover: #242424;
-  --bg-active: #242424;
-  --border: #383838;
-  --border-muted: #292929;
-  --text-primary: #ededed;
-  --text-secondary: #bdbdbd;
-  --text-muted: #a3a3a3;
-  --text-accent: #ededed;
-  --buy: #76c9a6;
-  --buy-dim: #57977c;
-  --buy-bg: rgb(118 201 166 / 12%);
-  --buy-border: rgba(118, 201, 166, 0.32);
-  --sell: #f19595;
-  --sell-dim: #b56f6f;
-  --sell-bg: rgb(241 149 149 / 12%);
-  --sell-border: rgba(241, 149, 149, 0.32);
-  --neutral: #bdbdbd;
-  --highlight: #ededed;
-  --highlight-dim: #242424;
-  --poc: #c9ad4b;
-  --vwap: #b08cd0;
-  --warn: #e3bd73;
+  --bg-base: #08090b;
+  --bg-chart: #08090b;
+  --bg-surface: #0c0d10;
+  --bg-panel: #111215;
+  --bg-panel-alt: #16171b;
+  --bg-hover: #1b1c21;
+  --bg-active: #24252b;
+  --border: #202127;
+  --border-muted: #18191e;
+  --text-primary: #f2f3f5;
+  --text-secondary: #a2a5ae;
+  --text-muted: #92959f;
+  --text-accent: #e4fb8c;
+  --buy: #2fd897;
+  --buy-dim: #1d8a61;
+  --buy-bg: rgba(47, 216, 151, 0.10);
+  --buy-border: rgba(47, 216, 151, 0.35);
+  --sell: #ff5c74;
+  --sell-dim: #a33a4b;
+  --sell-bg: rgba(255, 92, 116, 0.10);
+  --sell-border: rgba(255, 92, 116, 0.35);
+  --neutral: #92959f;
+  --highlight: #d7f75b;
+  --highlight-dim: rgba(215, 247, 91, 0.13);
+  --poc: #ffc857;
+  --vwap: #a68bff;
+  --warn: #ff9f43;
   --critical: #ff9696;
   --oi: #d2c092;
-  --funding: #bdbdbd;
-  --grid: #292929;
-  --shadow: rgba(0, 0, 0, 0.4);
-  --accent: #ededed;
-  --on-accent: #181818;
-  --focus: #f4f4f4;
-  --control-edge: #858585;
+  --funding: #a2a5ae;
+  --grid: rgba(255, 255, 255, 0.045);
+  --shadow: rgba(0, 0, 0, 0.55);
+  --accent: #d7f75b;
+  --on-accent: #0a0b0d;
+  --focus: #f2f3f5;
+  --control-edge: #858993;
 
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;

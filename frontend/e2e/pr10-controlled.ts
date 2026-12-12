@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Frame, VisualGrid } from '../src/api';
+import { observeControlledBodies } from './pr10-response-bodies';
 
 export const primary = 'kraken:spot-v2:spot:BTC/USD';
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -191,21 +192,14 @@ print(json.dumps({"original": original, "restored": restored}))
     });
     const page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
-    page.on('response', async response => {
-      if (new URL(response.url()).pathname === '/api/v1/sessions' && response.request().method() === 'POST' && response.ok()) {
-        try { owners.add(((await response.json()) as Frame).session_id); } catch (error) { errors.push(String(error)); }
-      }
-      if (recordingAuthorization && new URL(response.url()).pathname === '/api/v1/recordings/start'
-        && response.request().method() === 'POST' && response.ok()) {
-        try { capture.id = (await response.json()).recording_id; } catch (error) { errors.push(String(error)); }
-      }
-    });
-    page.on('response', async response => {
-      if (new URL(response.url()).pathname === '/api/v1/visualization' && response.ok()) {
-        try {
-          const data = await response.json() as VisualGrid;
-          visualizations.set(data.view_id, { session: response.request().postDataJSON().session_id as string, data });
-        } catch (error) { errors.push(String(error)); }
+    controlled.receipts.body_reads = await observeControlledBodies(page, Boolean(recordingAuthorization), errors, receipt => {
+      if (receipt.path === '/api/v1/sessions') owners.add((JSON.parse(receipt.text) as Frame).session_id);
+      else if (receipt.path === '/api/v1/recordings/start') capture.id = JSON.parse(receipt.text).recording_id;
+      else {
+        const data = JSON.parse(receipt.text) as VisualGrid;
+        const session = JSON.parse(receipt.requestBody ?? '').session_id;
+        if (typeof session !== 'string') throw new Error('Missing visualization request session');
+        visualizations.set(data.view_id, { session, data });
       }
     });
     try {
@@ -248,7 +242,6 @@ print(json.dumps({"original": original, "restored": restored}))
   },
 });
 
-test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 export async function frameNow(controlled: Controlled, id: string): Promise<Frame> {
   const response = await controlled.api.get(`/api/v1/sessions/${id}`);
   expect(response.ok()).toBe(true);

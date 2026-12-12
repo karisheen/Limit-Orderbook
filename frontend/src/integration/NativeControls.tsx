@@ -38,6 +38,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
   const controls = useRef<HTMLElement | null>(null);
   const search = useRef<HTMLInputElement | null>(null);
   const watchlist = useRef<HTMLDetailsElement | null>(null);
+  const watchlistInvoker = useRef<HTMLElement | null>(null);
   const diagnostics = useRef<HTMLDetailsElement | null>(null);
   const exactCauses = useRef<HTMLDetailsElement | null>(null);
   const sourceInspector = useRef<HTMLDetailsElement | null>(null);
@@ -49,7 +50,15 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
   const [captureTransportHost, setCaptureTransportHost] = useState<HTMLElement | null>(null);
   const closeDetails = useCallback((details: HTMLDetailsElement, restoreFocus = false) => {
     details.open = false;
-    if (details === watchlist.current) update({ leftOpen: false });
+    if (details === watchlist.current) {
+      update({ leftOpen: false });
+      const invoker = watchlistInvoker.current;
+      watchlistInvoker.current = null;
+      if (restoreFocus && invoker?.isConnected && invoker.getClientRects().length) {
+        invoker.focus({ preventScroll: true });
+        return;
+      }
+    }
     if (restoreFocus) details.querySelector<HTMLElement>(':scope > summary')?.focus({ preventScroll: true });
   }, [update]);
   useEffect(() => {
@@ -71,10 +80,16 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
         if (details !== opened) closeDetails(details);
       }
     };
+    const rememberMarketInvoker = (event: MouseEvent) => {
+      const invoker = event.target instanceof Element ? event.target.closest<HTMLElement>('#desk-markets-trigger') : null;
+      if (invoker) watchlistInvoker.current = invoker;
+    };
+    document.addEventListener('click', rememberMarketInvoker, true);
     document.addEventListener('pointerdown', dismissOutside, true);
     document.addEventListener('focusin', dismissOutside);
     root.addEventListener('toggle', exclusive, true);
     return () => {
+      document.removeEventListener('click', rememberMarketInvoker, true);
       document.removeEventListener('pointerdown', dismissOutside, true);
       document.removeEventListener('focusin', dismissOutside);
       root.removeEventListener('toggle', exclusive, true);
@@ -91,9 +106,10 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
       }
       if (target instanceof Element && target.closest('input,select,textarea,button,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="dialog"],[role="menu"]')) return;
       if (event.key === '/') {
+        watchlistInvoker.current = null;
         event.preventDefault(); update({ leftOpen: true });
         if (watchlist.current) watchlist.current.open = true;
-        search.current?.focus();
+        search.current?.focus({ preventScroll: true });
       }
     };
     window.addEventListener('keydown', keydown);
@@ -102,6 +118,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
   useEffect(() => {
     if (request?.control !== 'instrument' || handledRequest.current === request) return;
     handledRequest.current = request;
+    if (document.activeElement instanceof HTMLElement && document.activeElement.id === 'desk-markets-trigger') watchlistInvoker.current = document.activeElement;
     update({ leftOpen: true });
     if (watchlist.current) watchlist.current.open = true;
     search.current?.focus({ preventScroll: true });
@@ -168,7 +185,8 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
       </div></details>
       <span className="status muted" title="Transport connection only; source readiness and pane freshness are separate.">Transport: {terminal.connection}</span><button onClick={terminal.reconnect} aria-label="Reconnect terminal" disabled={incident?.recovery === 'choose-source'}>Reconnect</button>
       <button aria-label="Open System diagnostics" onClick={showDiagnostics}>Diagnostics</button>
-      <details ref={watchlist} open={p.leftOpen} onToggle={event => { if (event.currentTarget.open !== p.leftOpen) update({ leftOpen: event.currentTarget.open }); }}><summary>Watchlist</summary><div className="native-control-body">
+      <details ref={watchlist} className="market-directory-disclosure" open={p.leftOpen} onToggle={event => { if (event.currentTarget.open !== p.leftOpen) update({ leftOpen: event.currentTarget.open }); }}><summary onClick={() => { watchlistInvoker.current = null; }}>Watchlist</summary><div id="desk-markets-panel" className="native-control-body market-directory-popover" role="region" aria-label="Market directory">
+        <header className="market-directory-heading"><strong>Markets</strong><span className="caption">Select an exact native market · / to search</span><button aria-label="Close market directory" onClick={() => { if (watchlist.current) closeDetails(watchlist.current, true); }}>Close</button></header>
         <MarketDirectory active={p.leftOpen} searchRef={search} onSelect={() => { if (watchlist.current) closeDetails(watchlist.current, true); }} />
       </div></details>
     </div>

@@ -8,6 +8,45 @@ export function terminalSourceLabel(source: Pick<Frame['source'], 'mode' | 'reco
   return source.synthetic ? 'Synthetic demo' : 'Source unavailable';
 }
 
+/** Compact timing provenance, never an inferred latency or SLA. */
+export function terminalTimingLabel(source: Pick<Frame['source'], 'mode' | 'recording' | 'synthetic'> | null | undefined): string {
+  if (!source) return 'Timing unavailable';
+  if (source.synthetic || source.mode === 'demo') return 'Timing · synthetic';
+  if (source.recording || source.mode === 'replay') return 'Timing · recorded';
+  return source.mode === 'live' ? 'Clocks unverified' : 'Timing unavailable';
+}
+
+/** Use one native frame, never a display-study sample joined to a newer source. */
+export function terminalClockDisclosure(
+  frame: Pick<Frame, 'source' | 'selection' | 'analytics'> | null,
+  current = true,
+) {
+  const source = frame?.source;
+  const recorded = !!source && (source.recording || source.mode === 'replay');
+  const latencyReason = !source ? 'Source unavailable.' : recorded
+    ? 'Recorded timestamps describe capture-time receipt, not replay delivery or live latency.'
+    : source.synthetic || source.mode === 'demo'
+      ? 'Synthetic/demo timestamps do not establish live exchange latency.'
+      : 'Exchange and collector wall clocks have no verified synchronization; their difference is not one-way latency.';
+  const unavailable = (reason: string) => ({ latencyReason, recorded, sample: null, deltaMs: null, reason });
+  if (!frame || !current) return unavailable('Current primary observation unavailable; waiting for the selected native scope.');
+  if (!frame.selection.instrument_id || frame.analytics?.instrument_id !== frame.selection.instrument_id) {
+    return unavailable('Primary print scope unavailable or mismatched; no other market is substituted.');
+  }
+  // Native tape order is retained. Subscription-history rows do not establish
+  // an ordered receipt observation, and a missing latest timestamp is not
+  // replaced by an older, apparently better sample.
+  const tape = frame.analytics.tape;
+  let index = tape.length - 1;
+  while (index >= 0 && tape[index]!.trade.is_subscription_history) index--;
+  const sample = tape[index] ?? null;
+  if (!sample) return unavailable('No retained non-history primary print.');
+  const exchange = sample.asof.exchange_event_wall_ns;
+  if (exchange === null) return { latencyReason, recorded, sample, deltaMs: null, reason: 'Exchange event wall timestamp unavailable.' };
+  const deltaMs = Number(BigInt(sample.asof.receive_wall_ns) - BigInt(exchange)) / 1_000_000;
+  return { latencyReason, recorded, sample, deltaMs, reason: null };
+}
+
 /** Keep selected-book, non-live source and provider-directory reasons separate. */
 export function terminalDiagnosticReasons(frame: Pick<Frame, 'health' | 'source' | 'book'> | null) {
   return {

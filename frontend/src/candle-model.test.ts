@@ -72,6 +72,62 @@ test('invalid envelopes, duplicates, negative volume and overlapping buckets can
   validateCandles(history([], { status: 'unavailable', interval: '1w', reasons: ['missing_receive_utc'] }));
 });
 
+test('native flow conserves exact base mass and signed delta without rewriting evidence', () => {
+  for (const [buy, sell, unknown] of [
+    [900719925474099300000001n, 900719925474099300000000n, 0n],
+    [0n, 900719925474099300000001n, 0n],
+    [2n, 2n, 0n],
+    [0n, 0n, 0n],
+    [9n, 3n, 1n],
+    [0n, 0n, 1n],
+  ]) {
+    const exact = (value: bigint) => `${value}e-38`;
+    const response = history([bar(0n, {
+      volume: exact(buy + sell + unknown),
+      flow: { buy_base: exact(buy), sell_base: exact(sell), unknown_base: exact(unknown),
+        delta_base: unknown === 0n ? exact(buy - sell) : null },
+    })]);
+    const before = JSON.stringify(response);
+    validateCandles(response);
+    assert.equal(JSON.stringify(response), before);
+    assert.throws(() => validateCandles(history([{
+      ...response.candles[0], volume: exact(buy + sell + unknown + 1n),
+    }])), /conservation/);
+  }
+  // Different decimal representations must compare by value, not by spelling.
+  validateCandles(history([bar(0n, { volume: '3', flow: {
+    buy_base: '2.00', sell_base: '1e0', unknown_base: '0.000', delta_base: '+1.0',
+  } })]));
+  const older = history([bar(0n)]);
+  validateCandles(older);
+  assert.equal('flow' in older.candles[0], false);
+});
+
+test('flow rejects negative or forged mass, guessed unknown delta and non-string economics', () => {
+  const valid = { buy_base: '2', sell_base: '1', unknown_base: '0', delta_base: '1' };
+  for (const flow of [
+    { ...valid, buy_base: '-1', sell_base: '4', delta_base: '-5' },
+    { ...valid, sell_base: '-1', buy_base: '4', delta_base: '5' },
+    { ...valid, unknown_base: '-1', buy_base: '3', delta_base: null },
+    { ...valid, buy_base: '2.00000000000000000000000000000000000001' },
+    { ...valid, delta_base: '-1' },
+    { ...valid, delta_base: '1.00000000000000000000000000000000000001' },
+    { ...valid, delta_base: null },
+    { ...valid, buy_base: '1', unknown_base: '1', delta_base: '0' },
+    { ...valid, buy_base: '1', unknown_base: '1', delta_base: '1' },
+    { ...valid, buy_base: 2 },
+    { ...valid, delta_base: 1 },
+    { ...valid, unknown_base: 'NaN' },
+    { buy_base: '2', sell_base: '1' },
+    null,
+    undefined,
+  ]) {
+    assert.throws(() => validateCandles(history([bar(0n, {
+      volume: '3', flow: flow as PriceCandle['flow'],
+    })])), /flow|decimal/);
+  }
+});
+
 test('request ownership fences source/session/generation/mode/cohort/readiness/interval, never book revisions', () => {
   const frame = { session_id: 'session', generation: '4', source: { id: 'source-a', mode: 'live' }, selection: { instrument_id: 'native' } } as Frame;
   const ids = ['native', 'peer-b', 'peer-a'];
@@ -142,6 +198,9 @@ test('all fifteen native intervals preserve receive-time, partial and retention 
     history: { requested_before_ns: null, next_before_ns: origin.toString(), state: 'more', pagination: 'time',
       max_bars: 300, update_mode: 'poll', poll_interval_ms: 5000 } });
   validateCandles(venue);
+  assert.throws(() => validateCandles({ ...venue, candles: [bar(0n, {
+    volume: '3', flow: { buy_base: '2', sell_base: '1', unknown_base: '0', delta_base: '1' },
+  })] }), /flow source/);
   assert.throws(() => validateCandles({ ...venue, instrument_ids: ['native', 'peer'], scope: 'aggregate' }), /source boundary/);
 });
 

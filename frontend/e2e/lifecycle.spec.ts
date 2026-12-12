@@ -2,6 +2,9 @@ import { expect, test } from '@playwright/test';
 import type { Catalog, Frame, VisualGrid } from '../src/api';
 import { MUTATION_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from '../src/api';
 import type { JournalPutResponse } from '../src/workflow-api';
+import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
+
+test.afterEach(async () => { await drainRoutes(); });
 
 // Fault injection surrounds the actual backend. Market frames/results are never
 // replaced with fixtures: tests drop transport traffic, delay real responses,
@@ -150,7 +153,7 @@ test('a committed creation with a failed transport receipt never retries the POS
   let sessions = 0;
   let committed: Frame | undefined;
   await page.clock.install();
-  await page.route('**/api/v1/sessions', async route => {
+  await trackedRoute(page, '**/api/v1/sessions', async route => {
     if (route.request().method() !== 'POST') { await route.continue(); return; }
     sessions++;
     const response = await route.fetch();
@@ -165,22 +168,24 @@ test('a committed creation with a failed transport receipt never retries the POS
     expect(sessions).toBe(1);
     await expect(page.getByRole('button', { name: 'Instrument: Choose an exact market', exact: true })).toBeVisible();
   } finally {
-    if (committed) await page.request.delete(`/api/v1/sessions/${encodeURIComponent(committed.session_id)}`);
+    try { await drainRoutes(); } finally {
+      if (committed) await page.request.delete(`/api/v1/sessions/${encodeURIComponent(committed.session_id)}`);
+    }
   }
 });
 
 test('a replaced session does not inherit an obsolete mutation lock', async ({ page }) => {
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  const { promise: held, resolve: release } = routeGate(page);
   const { promise: responseCaptured, resolve: captured } = Promise.withResolvers<void>();
   let delayNext = true;
-  await page.route('**/api/v1/replay', async route => {
+  await trackedRoute(page, '**/api/v1/replay', async route => {
     if (!delayNext) { await route.continue(); return; }
     delayNext = false;
     const response = await route.fetch();
     captured();
     await held;
     // The old request is intentionally aborted when the document replaces its session.
-    await route.fulfill({ response }).catch(() => undefined);
+    await route.fulfill({ response });
   });
   await page.goto('/');
   await expect(page.locator('.status')).toContainText('Connected');
@@ -204,7 +209,7 @@ test('a replaced session does not inherit an obsolete mutation lock', async ({ p
 
 test('catalog readiness refreshes without replacing the active session', async ({ page }) => {
   let loading = false;
-  await page.route('**/api/v1/sources', async route => {
+  await trackedRoute(page, '**/api/v1/sources', async route => {
     const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
     const catalog = await response.json() as Catalog;
     if (loading) catalog.sources = catalog.sources.map(source => ({ ...source, status: 'loading', reasons: ['fault_injected_catalog_preparation'] }));
@@ -346,7 +351,7 @@ test('a real canvas render failure clears displayed freshness and cannot acknowl
 
 test('a committed mutation with a held HTTP response times out without retry or session replacement', async ({ page }) => {
   test.setTimeout(45_000);
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  const { promise: held, resolve: release } = routeGate(page);
   const { promise: responseCaptured, resolve: captured } = Promise.withResolvers<Frame>();
   let sessions = 0;
   let mutations = 0;
@@ -355,12 +360,12 @@ test('a committed mutation with a held HTTP response times out without retry or 
     if (request.url().endsWith('/api/v1/sessions')) sessions++;
     if (request.url().endsWith('/api/v1/replay')) mutations++;
   });
-  await page.route('**/api/v1/replay', async route => {
+  await trackedRoute(page, '**/api/v1/replay', async route => {
     if (route.request().postDataJSON().action !== 'reset') { await route.continue(); return; }
     const response = await route.fetch();
     captured(await response.json() as Frame);
     await held;
-    await route.fulfill({ response }).catch(() => undefined);
+    await route.fulfill({ response });
   });
   try {
     await page.goto('/');
@@ -445,14 +450,14 @@ test('catalog refresh failures retain selected evidence and surface stale metada
 });
 
 test('equivalent metadata and source status refresh do not restart a held native drain; a new generation does', async ({ page }) => {
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  const { promise: held, resolve: release } = routeGate(page);
   const { promise: drainCaptured, resolve: captured } = Promise.withResolvers<void>();
   let hold = false;
   let heldRequests = 0;
   let aborted = 0;
   let catalogRefreshes = 0;
   let sourceRefreshes = 0;
-  await page.route(/\/api\/v1\/instruments\?/, async route => {
+  await trackedRoute(page, /\/api\/v1\/instruments\?/, async route => {
     const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
     const catalog = await response.json() as Catalog;
     const headers = response.headers();
@@ -461,7 +466,7 @@ test('equivalent metadata and source status refresh do not restart a held native
     await route.fulfill({ response, headers, json: catalog });
     if (hold) catalogRefreshes++;
   });
-  await page.route('**/api/v1/sources', async route => {
+  await trackedRoute(page, '**/api/v1/sources', async route => {
     const response = await route.fetch({ headers: { ...route.request().headers(), 'if-none-match': '' } });
     const catalog = await response.json() as Catalog;
     if (hold) {
@@ -476,13 +481,13 @@ test('equivalent metadata and source status refresh do not restart a held native
   page.on('requestfailed', request => {
     if (request.url().endsWith('/api/v1/market-data') && hold) aborted++;
   });
-  await page.route('**/api/v1/market-data', async route => {
+  await trackedRoute(page, '**/api/v1/market-data', async route => {
     if (!hold) { await route.continue(); return; }
     heldRequests++;
     const response = await route.fetch();
     captured();
     await held;
-    await route.fulfill({ response }).catch(() => undefined);
+    await route.fulfill({ response });
   });
   try {
     await page.goto('/');
@@ -510,7 +515,7 @@ test('equivalent metadata and source status refresh do not restart a held native
 });
 
 test('late session creation is deleted without replacing the newer document scope', async ({ page }) => {
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  const { promise: held, resolve: release } = routeGate(page);
   const { promise: firstCaptured, resolve: captured } = Promise.withResolvers<Frame>();
   const deleted: string[] = [];
   const mutations: string[] = [];
@@ -530,7 +535,7 @@ test('late session creation is deleted without replacing the newer document scop
     if (path.startsWith('/api/v1/') && !['GET', 'HEAD', 'OPTIONS'].includes(method)
       && !(method === 'POST' && readPosts[path])) mutations.push(`${method} ${path}`);
   });
-  await page.route('**/api/v1/sessions', async route => {
+  await trackedRoute(page, '**/api/v1/sessions', async route => {
     if (!holdFirst || route.request().method() !== 'POST') { await route.continue(); return; }
     holdFirst = false;
     const response = await route.fetch();
@@ -579,7 +584,7 @@ test('late session creation is deleted without replacing the newer document scop
 
 test('a held generic workflow mutation releases pending with an ambiguous outcome and never repeats the write', async ({ page }) => {
   test.setTimeout(60_000);
-  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  const { promise: held, resolve: release } = routeGate(page);
   const { promise: responseCaptured, resolve: captured } = Promise.withResolvers<JournalPutResponse>();
   let mutations = 0;
   let sessions = 0;
@@ -588,11 +593,11 @@ test('a held generic workflow mutation releases pending with an ambiguous outcom
     if (request.url().endsWith('/api/v1/journal/put')) mutations++;
     if (request.url().endsWith('/api/v1/sessions')) sessions++;
   });
-  await page.route('**/api/v1/journal/put', async route => {
+  await trackedRoute(page, '**/api/v1/journal/put', async route => {
     const response = await route.fetch();
     captured(await response.json() as JournalPutResponse);
     await held;
-    await route.fulfill({ response }).catch(() => undefined);
+    await route.fulfill({ response });
   });
   try {
     await page.goto('/');

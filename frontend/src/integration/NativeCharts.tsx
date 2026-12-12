@@ -59,6 +59,7 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
   const [interactionPane, setInteractionPane] = useState<MarketPane>(() => paneForView(nativeView));
   const [clockScopeRevision, setClockScopeRevision] = useState(0);
   const shell = useRef<HTMLDivElement | null>(null);
+  const chartTabs = useRef<HTMLElement | null>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
   const paneFocus = useRef<Partial<Record<MarketPane, HTMLElement>>>({});
   const consumedViewRequest = useRef<typeof viewRequest>(null);
@@ -70,6 +71,16 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
     window.addEventListener('resize', resized);
     return () => window.removeEventListener('resize', resized);
   }, []);
+  useLayoutEffect(() => {
+    if (!active || !chartVisible) return;
+    const tabs = chartTabs.current;
+    const selected = tabs?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!tabs || !selected || tabs.scrollWidth <= tabs.clientWidth) return;
+    const viewport = tabs.getBoundingClientRect();
+    const tab = selected.getBoundingClientRect();
+    if (tab.left < viewport.left) tabs.scrollLeft -= viewport.left - tab.left;
+    else if (tab.right > viewport.right) tabs.scrollLeft += tab.right - viewport.right;
+  }, [active, chartVisible, presentationView, viewportWidth]);
   const narrow = viewportWidth <= 965;
   const primaryPane = presentationView === 'native-footprint' ? 'flow' : paneForView(nativeView);
   const selectedPane = focusedLens ? primaryPane : paneForView(nativeView, maximized ?? narrowPane);
@@ -241,14 +252,17 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
       const pane = (event.target as HTMLElement).closest<HTMLElement>('[data-interaction-pane]')?.dataset.interactionPane;
       if (pane) setInteractionPane(pane as MarketPane);
     }}>
-    <nav className="native-chart-tabs native-surface" role="tablist" aria-label="Chart workspace">
-      {chartViews.map(([id, name], index) => <button key={id} id={`native-view-${id}`} role="tab" aria-label={id === 'price' ? 'Price action' : undefined} tabIndex={presentationView === id || id === 'footprint' && presentationView === 'native-footprint' ? 0 : -1} aria-selected={presentationView === id || id === 'footprint' && presentationView === 'native-footprint'} aria-controls={id === 'footprint' ? presentationView === 'native-footprint' ? 'native-chart-content' : 'native-footprint' : 'native-chart-content'} onClick={() => selectView(id)}
+    <nav ref={chartTabs} className="native-chart-tabs native-surface" role="tablist" aria-label="Chart workspace">
+      {chartViews.map(([id, name], index) => <button key={id} id={`native-view-${id}`} role="tab" aria-label={id === 'price' ? 'Price action' : name} tabIndex={presentationView === id || id === 'footprint' && presentationView === 'native-footprint' ? 0 : -1} aria-selected={presentationView === id || id === 'footprint' && presentationView === 'native-footprint'} aria-controls={id === 'footprint' ? presentationView === 'native-footprint' ? 'native-chart-content' : 'native-footprint' : 'native-chart-content'} onClick={() => selectView(id)}
         onKeyDown={event => {
           if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
           event.preventDefault();
           const next = event.key === 'Home' ? 0 : event.key === 'End' ? chartViews.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + chartViews.length) % chartViews.length;
           const view = chartViews[next]![0]; selectView(view); document.getElementById(`native-view-${view}`)?.focus();
-        }}>{name}</button>)}
+        }}>{id === 'orderflow' || id === 'book' ? <>
+          <span className="native-chart-tab-long">{name}</span>
+          <span className="native-chart-tab-short">{id === 'orderflow' ? 'Paired' : 'Book + tape'}</span>
+        </> : name}</button>)}
     </nav>
     <div className="analytical-evidence-controls native-surface">
       {(presentationView === 'executed' || presentationView === 'native-footprint') && <button onClick={() => selectView('footprint')}>Display Footprint · executed heatmap</button>}

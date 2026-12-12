@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { canvasThemeRevision, mountCanvasPresentation, type CanvasPresentation } from "@/lib/session/canvasScheduler";
-import { THEMES, type Theme, type ThemeTokens } from "@/lib/theme";
+import { DEFAULT_THEME, THEMES, type Theme, type ThemeTokens } from "@/lib/theme";
 
 // ─── Palette ─────────────────────────────────────────────────────
 export interface Palette {
@@ -36,11 +36,11 @@ let cachedRevision = -1;
 
 export function readPalette(): Palette {
   const root = document.documentElement;
-  const theme = root.getAttribute("data-theme") ?? "dark-dull";
+  const theme = root.getAttribute("data-theme") ?? DEFAULT_THEME;
   const revision = canvasThemeRevision();
   if (cachedPalette && cachedTheme === theme && cachedRevision === revision) return cachedPalette;
   const cs = getComputedStyle(root);
-  const fallback = THEMES[theme as Theme] ?? THEMES.dark;
+  const fallback = THEMES[theme as Theme] ?? THEMES[DEFAULT_THEME];
   const v = (name: keyof ThemeTokens) => cs.getPropertyValue(name).trim() || fallback[name];
   cachedPalette = {
     bgBase: v("--bg-base"),
