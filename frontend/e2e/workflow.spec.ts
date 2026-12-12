@@ -6,6 +6,7 @@ import type {
   PaperResponse, PaperRunsResponse, ResearchResponse,
 } from '../src/workflow-api';
 import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
+import { fixtureHttp } from './fixture-http';
 
 // Real synthetic-demo v3, native persistence and economics only. Explicit starting
 // funds/fees below are simulation inputs, not fabricated API balances or venue fees.
@@ -30,7 +31,7 @@ const test = base.extend<{ cleanWorkflow: void }>({
         await page.close();
         await Promise.all(creations);
         for (const id of sessions) {
-          const response = await request.delete(`/api/v1/sessions/${id}`);
+          const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
           expect(response.ok() || response.status() === 404).toBe(true);
         }
       }

@@ -14,60 +14,97 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  offline:
+  checks:
     runs-on: ubuntu-24.04
-    # Setup, offline checks and the serial Chromium suite share this job budget.
-    # Individual test deadlines and zero retries still apply.
+    # Setup and the full offline gate share this job budget.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13.5"
-      - uses: astral-sh/setup-uv@v6
-        with:
-          version: "0.8.4"
-          enable-cache: true
-      - name: Install locked Python dependencies
-        run: uv sync --locked --python 3.13.5 --group dev
-      - name: Set up frontend runtime
-        if: ${{ hashFiles('frontend/package.json') != '' }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22.22.0"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install locked frontend dependencies
-        if: ${{ hashFiles('frontend/package.json') != '' }}
-        run: npm --prefix frontend ci
+      - uses: ./.github/actions/setup-offline
       - name: Run offline tests, scoped lint, format, types and frontend build
         run: ./tools/check.sh --durations=20
-      - name: Install browser for real offline terminal workflows
-        if: ${{ hashFiles('frontend/package.json') != '' }}
-        working-directory: frontend
-        run: npm exec -- playwright install --with-deps chromium
-      - name: Exercise actual offline backend in Chromium
-        if: ${{ hashFiles('frontend/package.json') != '' }}
-        shell: bash
-        env:
-          UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.venv
-        run: |
-          .venv/bin/python -m src.workstation.cli serve --port 8000 > /tmp/terminal.log 2>&1 &
-          server=$!
-          trap 'kill -INT "$server" 2>/dev/null || true; wait "$server" || true' EXIT
-          for attempt in {1..60}; do
-            if curl --fail --silent http://127.0.0.1:8000/health/live; then break; fi
-            kill -0 "$server"
-            sleep 0.5
-          done
-          curl --fail --silent http://127.0.0.1:8000/health/live
-          npm --prefix frontend run test:e2e
-      - name: Retain browser failure evidence
-        if: ${{ failure() && hashFiles('frontend/package.json') != '' }}
+      - name: Discover Chromium coverage
+        run: CHROMIUM_REPORT="$RUNNER_TEMP/discovery.json" npm --prefix frontend run test:e2e -- --list --forbid-only --reporter=../tools/chromium-report.mjs
+      - name: Retain Chromium discovery receipt
         uses: actions/upload-artifact@v4
         with:
-          name: terminal-failure-evidence
+          name: chromium-coverage-discovery
+          path: ${{ runner.temp }}/discovery.json
+          if-no-files-found: error
+          retention-days: 3
+
+  chromium:
+    name: chromium (${{ matrix.shard }}/3)
+    runs-on: ubuntu-24.04
+    # Setup, build and one serial Chromium shard share this job budget.
+    # Individual test deadlines and zero retries still apply.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-offline
+        env:
+          npm_config_audit: "false"
+      - name: Build locked production frontend
+        working-directory: frontend
+        run: ./node_modules/.bin/vite build
+      - name: Install Chromium headless shell
+        working-directory: frontend
+        run: ./node_modules/.bin/playwright install --with-deps --only-shell chromium
+      - name: Exercise actual offline backend in Chromium
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.venv
+        run: bash tools/chromium.sh "${{ matrix.shard }}/3" "$RUNNER_TEMP/chromium"
+      - name: Retain Chromium shard receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromium-coverage-${{ matrix.shard }}
+          path: ${{ runner.temp }}/chromium/report.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Retain Chromium failure evidence
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromium-failure-evidence-${{ matrix.shard }}
           path: |
-            frontend/test-results/
-            /tmp/terminal.log
+            ${{ runner.temp }}/chromium/test-results/
+            ${{ runner.temp }}/chromium/terminal.log
+            ${{ runner.temp }}/chromium/playwright.json
+            ${{ runner.temp }}/chromium/report.json
+
+  offline:
+    name: offline
+    needs: [checks, chromium]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Reject any non-success dependency
+        env:
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          CHROMIUM_RESULT: ${{ needs.chromium.result }}
+        run: |
+          status=0
+          [[ $CHECKS_RESULT == success ]] || { echo "::error::checks job result is $CHECKS_RESULT"; status=1; }
+          [[ $CHROMIUM_RESULT == success ]] || { echo "::error::chromium job result is $CHROMIUM_RESULT"; status=1; }
+          exit "$status"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.0"
+      - name: Download Chromium coverage receipts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chromium-coverage-*
+          path: reports
+      - name: Verify Chromium partition
+        run: node tools/chromium-report.mjs reports/chromium-coverage-discovery/discovery.json reports/chromium-coverage-{1,2,3}/report.json

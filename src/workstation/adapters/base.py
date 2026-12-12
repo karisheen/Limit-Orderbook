@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from ipaddress import ip_address
 import re
 from typing import Callable, ParamSpec, Protocol, TypeVar
@@ -194,6 +195,12 @@ def validate_public_endpoint(endpoint: str, *, websocket: bool = False) -> None:
             raise ValueError("invalid public query value")
 
 
+@lru_cache(maxsize=128)
+def _validate_public_get_endpoint(endpoint: str) -> None:
+    # Pure syntax check; lru_cache never memoizes a raised rejection.
+    validate_public_endpoint(endpoint)
+
+
 def _validate_public_body(body: bytes) -> None:
     value = exact_json_loads(body, max_bytes=4_194_304)
     if not isinstance(value, dict):
@@ -280,7 +287,10 @@ class TransportRequest:
     def __post_init__(self):
         if self.method not in ("GET", "POST", "WS"):
             raise ValueError("unsupported public transport method")
-        validate_public_endpoint(self.endpoint_id, websocket=self.method == "WS")
+        if self.method == "GET" and type(self.endpoint_id) is str:
+            _validate_public_get_endpoint(self.endpoint_id)
+        else:
+            validate_public_endpoint(self.endpoint_id, websocket=self.method == "WS")
         if self.body is not None and (
             not isinstance(self.body, bytes) or len(self.body) > 4_194_304
         ):

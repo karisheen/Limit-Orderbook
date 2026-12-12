@@ -3,6 +3,7 @@ import type { Catalog, Frame, VisualGrid } from '../src/api';
 import { MUTATION_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from '../src/api';
 import type { JournalPutResponse } from '../src/workflow-api';
 import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 test.afterEach(async () => { await drainRoutes(); });
 
@@ -169,7 +170,7 @@ test('a committed creation with a failed transport receipt never retries the POS
     await expect(page.getByRole('button', { name: 'Instrument: Choose an exact market', exact: true })).toBeVisible();
   } finally {
     try { await drainRoutes(); } finally {
-      if (committed) await page.request.delete(`/api/v1/sessions/${encodeURIComponent(committed.session_id)}`);
+      if (committed) await page.request.delete(`/api/v1/sessions/${encodeURIComponent(committed.session_id)}`, fixtureHttp);
     }
   }
 });
@@ -277,9 +278,7 @@ test('a real canvas render failure clears displayed freshness and cannot acknowl
       if (acknowledgment && typeof acknowledgment === 'object' && 'view_id' in acknowledgment && typeof acknowledgment.view_id === 'string') acknowledgments.push(acknowledgment.view_id);
     }
   });
-  const catalogResponse = await page.request.get('/api/v1/instruments');
-  expect(catalogResponse.ok()).toBe(true);
-  const catalog = await catalogResponse.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const demo = catalog.sources.find(source => source.mode === 'demo' && source.status === 'ready');
   if (!demo) throw new Error('Actual native catalog must expose a ready synthetic demo source');
   await page.goto(`/?source=${encodeURIComponent(demo.id)}`);
@@ -563,7 +562,7 @@ test('late session creation is deleted without replacing the newer document scop
     await expect(scope).toHaveAttribute('data-generation', replacement.generation);
     await expect(scope).toHaveAttribute('data-source-id', replacement.source.id);
     await expect.poll(async () => {
-      const response = await page.request.get('/api/v1/sessions');
+      const response = await page.request.get('/api/v1/sessions', fixtureHttp);
       expect(response.ok()).toBe(true);
       const registry = await response.json() as { sessions: { id: string }[] };
       return {

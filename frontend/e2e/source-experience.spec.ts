@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
 import { drainRoutes, trackedRoute } from './route-lifecycle';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 test.afterEach(async () => { await drainRoutes(); });
 
@@ -9,9 +10,7 @@ test.afterEach(async () => { await drainRoutes(); });
 const preferenceKey = 'limit-orderbook.workspace.v1';
 const creation = (page: Page) => page.waitForResponse(response => response.url().endsWith('/api/v1/sessions') && response.request().method() === 'POST');
 async function demoCatalog(page: Page) {
-  const response = await page.request.get('/api/v1/instruments');
-  expect(response.ok()).toBe(true);
-  const catalog = await response.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const demo = catalog.sources.find(source => source.mode === 'demo');
   expect(demo).toBeDefined();
   return { catalog, demo: demo! };
@@ -65,7 +64,7 @@ test('startup loads only the source directory and selected metadata; status refr
   await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
   await expect(page.locator('.diagnostics')).toBeVisible();
   await expect(page.locator('.diagnostics')).toContainText('fault_injected_directory_only_change');
-  const retained = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`)).json() as Frame;
+  const retained = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp)).json() as Frame;
   expect(retained.selection).toEqual(frame.selection);
   expect(retained.generation).toBe(frame.generation);
 });
@@ -103,7 +102,7 @@ test('diagnostics recovery inspection separates provider scope without resetting
   await page.getByText('Source & instrument details', { exact: true }).click();
   await expect(page.getByTestId('selected-market-reasons')).toBeVisible();
   await expect(page.getByTestId('selected-market-reasons').locator('.all-provider-diagnostics')).toHaveCount(0);
-  const retained = await (await page.request.get(`/api/v1/sessions/${initial.session_id}`)).json() as Frame;
+  const retained = await (await page.request.get(`/api/v1/sessions/${initial.session_id}`, fixtureHttp)).json() as Frame;
   expect(retained.session_id).toBe(initial.session_id);
   expect(retained.generation).toBe(initial.generation);
   expect(retained.selection).toEqual(initial.selection);
@@ -169,7 +168,7 @@ test('paused fixture supports scale recovery and independent replay controls', a
   const refit = await (await automatic).json();
   expect(Number(refit.price_min)).toBeLessThanOrEqual(Number(frame.book!.bids[0].price));
   expect(Number(refit.price_min) + refit.rows * Number(refit.price_step)).toBeGreaterThan(Number(frame.book!.asks[0].price));
-  expect((await (await page.request.get(`/api/v1/sessions/${frame.session_id}`)).json() as Frame).status).toBe('paused');
+  expect((await (await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp)).json() as Frame).status).toBe('paused');
 
   const second = await context.newPage();
   const secondCreated = creation(second);
@@ -180,7 +179,7 @@ test('paused fixture supports scale recovery and independent replay controls', a
   await openIncident(page);
   await page.getByRole('button', { name: 'Play synthetic demo', exact: true }).click();
   expect((await (await play).json() as Frame).status).toBe('playing');
-  expect((await (await page.request.get(`/api/v1/sessions/${other.session_id}`)).json() as Frame).status).toBe('paused');
+  expect((await (await page.request.get(`/api/v1/sessions/${other.session_id}`, fixtureHttp)).json() as Frame).status).toBe('paused');
   await expect(second.locator('.cursor')).toContainText(`${other.replay!.cursor.delivery_index} /`);
   expect(plays).toBe(1);
   await second.close();
@@ -437,6 +436,7 @@ test('persisted tape freeze captures first eligible trades and holds them until 
   // Advance real source deliveries far enough to include new selected-instrument
   // trades. Unlike seek/reset, stepping retains the evidence generation.
   const response = await page.request.post('/api/v1/replay', {
+    ...fixtureHttp,
     data: { session_id: initial.session_id, generation: initial.generation, action: 'step', count: 100 },
   });
   expect(response.ok()).toBe(true);
@@ -529,6 +529,7 @@ test('trade inspection retains exact native print identity and restores focus th
   await details.click();
   // New real deliveries update the tape, not the selected native snapshot.
   const response = await page.request.post('/api/v1/replay', {
+    ...fixtureHttp,
     data: { session_id: initial.session_id, generation: initial.generation, action: 'step', count: 100 },
   });
   expect(response.ok()).toBe(true);
@@ -553,6 +554,7 @@ test('trade inspection retains exact native print identity and restores focus th
   await tape.locator('.tape-time').first().click();
   await expect(inspector).toBeFocused();
   const seek = await page.request.post('/api/v1/replay', {
+    ...fixtureHttp,
     data: { session_id: advanced.session_id, generation: advanced.generation, action: 'seek', delivery_index: '0' },
   });
   expect(seek.ok()).toBe(true);
@@ -567,7 +569,11 @@ test('trade inspection retains exact native print identity and restores focus th
 test('network launch migrates automatic legacy demo to actual public live with an inspectable notice', async ({ page }) => {
   test.setTimeout(90_000);
   const { catalog, demo } = await demoCatalog(page);
-  test.skip(catalog.preferred_source_id !== 'live', 'Requires operator-enabled public live server; offline mode is not promoted to network access.');
+  if (catalog.preferred_source_id !== 'live') {
+    expect(catalog.preferred_source_id).toBe(demo.id);
+    expect(catalog.sources.some(source => source.mode === 'live')).toBe(false);
+    test.skip(true, 'Requires operator-enabled public live server; offline mode is not promoted to network access.');
+  }
   await page.addInitScript(({ key, id }) => localStorage.setItem(key, JSON.stringify({ version: 1, source: { id, mode: 'demo' } })), { key: preferenceKey, id: demo.id });
   const created = creation(page);
   await page.goto('/');
@@ -628,7 +634,7 @@ test('network launch migrates automatic legacy demo to actual public live with a
   await expect(page.getByRole('navigation', { name: 'Instrument pages' })).toHaveCount(0);
   await page.getByLabel('Search instruments').fill('');
   expect(await instruments.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-instrument-id')))).toEqual(firstPage);
-  expect((await (await page.request.get(`/api/v1/sessions/${frame.session_id}`)).json() as Frame).selection).toEqual(frame.selection);
+  expect((await (await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp)).json() as Frame).selection).toEqual(frame.selection);
   await page.getByLabel('Search instruments').fill('BTC');
   await page.getByLabel('Filter venue').selectOption('hyperliquid');
   const subscribed = page.waitForResponse(response => response.url().endsWith('/api/v1/subscriptions')

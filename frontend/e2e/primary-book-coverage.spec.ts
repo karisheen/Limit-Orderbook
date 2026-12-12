@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Catalog, Frame, NativeMarketData } from '../src/api';
 import { venueLabel } from '../src/format';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 import { drainRoutes, trackedRoute } from './route-lifecycle';
 
 test.afterEach(async ({ page }) => { await drainRoutes(page); });
@@ -10,12 +11,10 @@ test.afterEach(async ({ page }) => { await drainRoutes(page); });
 // are manufactured. Install before navigation so every poll has the same fault.
 for (const fault of ['missing', 'ineligible'] as const) {
   test(`single book never substitutes peer depth when primary is ${fault}`, async ({ page }) => {
-    const catalogResponse = await page.request.get('/api/v1/instruments');
-    expect(catalogResponse.ok()).toBe(true);
-    const catalog = await catalogResponse.json() as Catalog;
+    const catalog = await readFixtureCatalog(page.request);
     const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
     if (!source) throw new Error('Requires the ready offline synthetic demo source');
-    const scopedResponse = await page.request.get(`/api/v1/instruments?source_id=${encodeURIComponent(source.id)}`);
+    const scopedResponse = await page.request.get(`/api/v1/instruments?source_id=${encodeURIComponent(source.id)}`, fixtureHttp);
     expect(scopedResponse.ok()).toBe(true);
     const scoped = await scopedResponse.json() as Catalog;
     // Binance supplies two genuine native levels; the existing All spot view
@@ -172,7 +171,7 @@ for (const fault of ['missing', 'ineligible'] as const) {
       await expect(coverage.locator('strong')).toBeVisible();
     }
     // Display mode does not retarget financial/native session selection.
-    const current = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
+    const current = await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
     expect(current.ok()).toBe(true);
     const unchanged = await current.json() as Frame;
     expect(unchanged.selection).toEqual(frame.selection);

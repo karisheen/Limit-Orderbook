@@ -1,12 +1,11 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page, Request } from '@playwright/test';
-import type { Catalog, Frame, VisualGrid, VisualizationInput } from '../src/api';
+import type { Frame, VisualGrid, VisualizationInput } from '../src/api';
+import { readFixtureCatalog } from './fixture-http';
 
 // Exercise real native demo sessions and browser hit testing; no substituted data.
 async function openDemo(page: Page) {
-  const response = await page.request.get('/api/v1/instruments');
-  expect(response.ok()).toBe(true);
-  const catalog = await response.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const demo = catalog.sources.find(source => source.mode === 'demo' && source.status === 'ready');
   if (!demo) throw new Error('A ready native synthetic demo source is required');
   const created = page.waitForResponse(response => response.url().endsWith('/api/v1/sessions')

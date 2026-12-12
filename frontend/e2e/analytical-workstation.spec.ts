@@ -4,7 +4,8 @@ import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Catalog, Frame, VisualGrid } from '../src/api';
+import type { Frame, VisualGrid } from '../src/api';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 import type { IntelligenceView, Lane, Row } from '../src/intelligence-client';
 
 // Real isolated production runtime, native generated recording, controlled PR9
@@ -84,7 +85,7 @@ const test = base.extend<object, { isolated: Server }>({
         }
       });
       const server = await startup.promise;
-      const api = await playwright.request.newContext({ baseURL: server.origin });
+      const api = await playwright.request.newContext({ baseURL: server.origin, extraHTTPHeaders: fixtureHttp.headers });
       try {
         await expect.poll(async () => {
           try {
@@ -148,10 +149,8 @@ const functional = test.extend<{ station: Station; stationBrowser: Browser; grap
         creates.push(response.json() as Promise<Frame>);
       }
     });
-    expect((await (await context.request.get('/api/v1/sessions')).json()).sessions).toEqual([]);
-    const catalogResponse = await context.request.get('/api/v1/instruments');
-    expect(catalogResponse.ok()).toBe(true);
-    const catalog = await catalogResponse.json() as Catalog;
+    expect((await (await context.request.get('/api/v1/sessions', fixtureHttp)).json()).sessions).toEqual([]);
+    const catalog = await readFixtureCatalog(context.request);
     const source = catalog.sources.find(item => item.recording && item.synthetic && item.status === 'ready'
       && item.mode !== 'live' && (item.label.includes('pr3-native-population-v1') || item.id.includes('pr3-native-population-v1')));
     if (!source) throw new Error('Controlled native recording required; no provider or demo fallback');
@@ -225,12 +224,12 @@ const functional = test.extend<{ station: Station; stationBrowser: Browser; grap
       try {
         await page.close();
         for (const frame of await Promise.all(creates)) {
-          const closed = await context.request.delete(`/api/v1/sessions/${frame.session_id}`);
+          const closed = await context.request.delete(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
           expect(closed.ok() || closed.status() === 404).toBe(true);
-          expect((await context.request.get(`/api/v1/sessions/${frame.session_id}`)).status()).toBe(404);
+          expect((await context.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp)).status()).toBe(404);
         }
-        expect((await (await context.request.get('/api/v1/sessions')).json()).sessions).toEqual([]);
-        expect((await context.request.get('/health/live')).ok()).toBe(true);
+        expect((await (await context.request.get('/api/v1/sessions', fixtureHttp)).json()).sessions).toEqual([]);
+        expect((await context.request.get('/health/live', fixtureHttp)).ok()).toBe(true);
         expect(failures, 'Only owned, local production interactions are permitted').toEqual([]);
       } finally { await context.close(); }
     }
@@ -298,7 +297,7 @@ const ownerState = (frame: Frame) => ({
   id: frame.session_id, source: frame.source, selection: frame.selection, cursor: frame.replay?.cursor, generation: frame.generation, status: frame.status,
 });
 async function unchanged(station: Station, before: { writes: string[]; sockets: string[] }) {
-  const response = await station.context.request.get(`/api/v1/sessions/${station.frame.session_id}`);
+  const response = await station.context.request.get(`/api/v1/sessions/${station.frame.session_id}`, fixtureHttp);
   expect(response.ok()).toBe(true);
   expect(ownerState(await response.json() as Frame)).toEqual(ownerState(station.frame));
   expect({ writes: station.writes, sockets: station.sockets }).toEqual(before);

@@ -1,4 +1,4 @@
-import { expect, test as base, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
+import { expect, test as base, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { chmod, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Frame, VisualGrid } from '../src/api';
 import { observeControlledBodies } from './pr10-response-bodies';
+import { fixtureHttp } from './fixture-http';
 
 export const primary = 'kraken:spot-v2:spot:BTC/USD';
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -54,8 +55,16 @@ async function stop(child: ChildProcess) {
 
 // Each test owns one real production backend and its private state. This command
 // is the controlled native protocol generator, NEVER the ordinary --network CLI.
-export const test = base.extend<{ controlled: Controlled; station: Station; recordingAuthorization: 'primary-instrument-once' | null }>({
+export const test = base.extend<{ controlled: Controlled; station: Station; stationBrowser: Browser; recordingAuthorization: 'primary-instrument-once' | null }>({
   recordingAuthorization: [null, { option: true }],
+  stationBrowser: [async ({ playwright, launchOptions, headless, channel }, use) => {
+    const browser = await playwright.chromium.launch({ ...launchOptions, headless, channel });
+    try {
+      await use(browser);
+    } finally {
+      await browser.close();
+    }
+  }, { scope: 'test' }],
   controlled: [async ({ playwright, recordingAuthorization }, use, testInfo) => {
     const environment = process.env.UV_PROJECT_ENVIRONMENT;
     if (!environment) throw new Error('Set UV_PROJECT_ENVIRONMENT to the approved existing Python environment');
@@ -71,7 +80,7 @@ export const test = base.extend<{ controlled: Controlled; station: Station; reco
     child.stderr!.on('data', bytes => { output = (output + String(bytes)).slice(-32768); });
     child.once('error', error => { failure = error; });
     child.once('exit', (code, signal) => { failure = new Error(`Controlled backend exited: ${signal ?? code}`); });
-    const api = await playwright.request.newContext({ baseURL: origin });
+    const api = await playwright.request.newContext({ baseURL: origin, extraHTTPHeaders: fixtureHttp.headers });
     try {
       await expect.poll(async () => {
         if (failure) throw failure;
@@ -147,8 +156,8 @@ print(json.dumps({"original": original, "restored": restored}))
       expect(cleanupErrors, 'Controlled cleanup failures retained separately').toEqual([]);
     }
   }, { timeout: 45000 }],
-  station: async ({ browser, controlled, viewport, recordingAuthorization }, use) => {
-    const context = await browser.newContext({ baseURL: controlled.origin, viewport: viewport ?? { width: 1440, height: 1000 },
+  station: async ({ stationBrowser, controlled, viewport, recordingAuthorization }, use) => {
+    const context = await stationBrowser.newContext({ baseURL: controlled.origin, viewport: viewport ?? { width: 1440, height: 1000 },
       locale: 'en-US', timezoneId: 'UTC', serviceWorkers: 'block' });
     const owners = new Set<string>(), mutations: string[] = [], errors: string[] = [];
     const frames: Frame[] = [];

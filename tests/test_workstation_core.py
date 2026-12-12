@@ -5,6 +5,7 @@ from decimal import Decimal, localcontext
 from hashlib import sha256
 import json
 
+from hypothesis import given, settings, strategies as st
 import pytest
 
 from src.workstation.book import (
@@ -1074,6 +1075,270 @@ def test_sparse_ordered_candidates_preserve_lexical_boundaries_on_rollback(
     restored_levels = restored.book.bids if side == "bid" else restored.book.asks
     assert str(restored_levels[-1].price) == str(boundary)
     assert str(restored_levels[-1].quantity) == "1.0000"
+
+
+def _fixed(units, scale):
+    digits = str(abs(units)).rjust(scale + 1, "0")
+    return "-" * (units < 0) + digits[:-scale] + "." + digits[-scale:]
+
+
+def _lexical(book):
+    return tuple(
+        tuple((str(level.price), str(level.quantity)) for level in levels)
+        for levels in (book.bids, book.asks)
+    )
+
+
+_HOT_OFFSETS = (39, 40, 41, 42)
+_BOOK_OP = st.tuples(
+    st.sampled_from(("bid", "ask")),
+    st.one_of(st.sampled_from(_HOT_OFFSETS), st.integers(0, 340)),
+    st.integers(2, 4),
+    st.sampled_from(("set", "delete", "increment", "close")),
+    st.integers(1, 20_000),
+    st.integers(3, 4),
+)
+_BOOK_EVENT = st.tuples(
+    st.integers(0, 5),
+    st.lists(_BOOK_OP, min_size=1, max_size=6),
+    st.tuples(st.integers(1, 140), st.integers(1, 140), st.integers(0, 996)),
+).map(lambda drawn: ("snapshot", drawn[2]) if drawn[0] == 0 else ("delta", drawn[1]))
+_BOOK_MESSAGE = st.tuples(
+    st.lists(_BOOK_EVENT, min_size=1, max_size=3),
+    st.sampled_from((None, None, None, "price", "quantity", "negative", "cross")),
+    st.sampled_from(("bid", "ask")),
+    st.sampled_from(_HOT_OFFSETS),
+)
+
+
+@settings(max_examples=30, deadline=None, derandomize=True, database=None)
+@given(
+    initial=st.tuples(
+        st.integers(128, 136), st.integers(128, 136), st.integers(0, 996)
+    ),
+    truncate=st.booleans(),
+    messages=st.lists(_BOOK_MESSAGE, min_size=1, max_size=6),
+)
+def test_generated_histories_match_independent_tick_lot_book(
+    initial, truncate, messages
+):
+    # Oracle levels are {tick: (price scale, lots, quantity scale)} with
+    # tick 0.01 and lot 0.001; bid ticks stay below every generated ask tick.
+    depth = 128
+    instrument, key, reducer = fixture_core(depth=depth, truncate_depth=truncate)
+
+    def price(tick, scale):
+        return D(_fixed(tick * 10 ** (scale - 2), scale))
+
+    def quantity(lots, scale):
+        return D(_fixed(lots * 10 ** (scale - 3), scale))
+
+    def tick_of(side, offset):
+        return 50_040 - offset if side == "bid" else 50_060 + offset
+
+    def visible(candidate):
+        levels = {}
+        for side in ("bid", "ask"):
+            ordered = sorted(candidate[side].items(), reverse=side == "bid")
+            levels[side] = ordered[:depth] if truncate else ordered
+        return levels
+
+    def lexical(levels):
+        return tuple(
+            tuple(
+                (
+                    _fixed(tick * 10 ** (price_scale - 2), price_scale),
+                    _fixed(lots * 10 ** (quantity_scale - 3), quantity_scale),
+                )
+                for tick, (price_scale, lots, quantity_scale) in levels[side]
+            )
+            for side in ("bid", "ask")
+        )
+
+    def economic(levels):
+        return tuple(
+            tuple((tick, lots) for tick, (_, lots, _) in levels[side])
+            for side in ("bid", "ask")
+        )
+
+    def build(committed, events, corruption=None, side=None, offset=None):
+        candidate = {name: dict(levels) for name, levels in committed.items()}
+        payloads = []
+        for kind, body in events:
+            changes = []
+            if kind == "snapshot":
+                candidate = {"bid": {}, "ask": {}}
+                n_bid, n_ask, seed = body
+                for name, count, top, step in (
+                    ("bid", n_bid, 50_000, -2),
+                    ("ask", n_ask, 50_100, 2),
+                ):
+                    for index in range(count):
+                        level = (
+                            2 + (index + seed) % 3,
+                            1 + (index * 37 + seed) % 5_000,
+                            3 + (index + seed) % 2,
+                        )
+                        tick = top + step * index
+                        candidate[name][tick] = level
+                        changes.append(
+                            LevelChange(
+                                name, price(tick, level[0]), quantity(*level[1:])
+                            )
+                        )
+            else:
+                for name, op_offset, price_scale, op, lots, quantity_scale in body:
+                    tick = tick_of(name, op_offset)
+                    levels = candidate[name]
+                    current = levels.get(tick)
+                    spelled = price(tick, price_scale)
+                    if op == "set":
+                        changes.append(
+                            LevelChange(name, spelled, quantity(lots, quantity_scale))
+                        )
+                        levels[tick] = (price_scale, lots, quantity_scale)
+                    elif op == "delete":
+                        changes.append(
+                            LevelChange(name, spelled, quantity(0, quantity_scale))
+                        )
+                        levels.pop(tick, None)
+                    elif op == "increment":
+                        changes.append(
+                            LevelChange(
+                                name,
+                                spelled,
+                                quantity(lots, quantity_scale),
+                                "incremental",
+                            )
+                        )
+                        levels[tick] = (
+                            (price_scale, lots, quantity_scale)
+                            if current is None
+                            else (
+                                price_scale,
+                                current[1] + lots,
+                                max(quantity_scale, current[2]),
+                            )
+                        )
+                    else:
+                        removed = 0 if current is None else current[1]
+                        changes.append(
+                            LevelChange(
+                                name,
+                                spelled,
+                                quantity(-removed, quantity_scale),
+                                "incremental",
+                            )
+                        )
+                        levels.pop(tick, None)
+            payloads.append((kind, tuple(changes)))
+        reason = None
+        if corruption is not None:
+            tick = tick_of(side, offset)
+            if corruption == "price":
+                bad = LevelChange(side, D(_fixed(tick * 10 + 5, 3)), quantity(1, 3))
+                reason = "price is off increment"
+            elif corruption == "quantity":
+                bad = LevelChange(side, price(tick, 2), D("0.0001"))
+                reason = "quantity is off increment"
+            elif corruption == "negative":
+                current = candidate[side].get(tick)
+                held = 0 if current is None else current[1]
+                bad = LevelChange(
+                    side, price(tick, 2), quantity(-1 - held, 3), "incremental"
+                )
+                reason = "invalid decimal sign"
+            else:
+                bad = LevelChange("bid", price(51_000, 2), quantity(1, 3))
+                candidate["bid"][51_000] = (2, 1, 3)
+            payloads.append(("delta", (bad,)))
+        if reason is None and not (candidate["bid"] and candidate["ask"]):
+            reason = "empty_side"
+        elif reason is None and corruption == "cross":
+            reason = "crossed_or_locked"
+        return payloads, visible(candidate), reason
+
+    ordinal = 0
+
+    def send(payloads):
+        nonlocal ordinal
+        ordinal += 1
+        return tuple(
+            envelope(instrument, key, kind, changes, ordinal=ordinal, event_index=index)
+            for index, (kind, changes) in enumerate(payloads)
+        )
+
+    payloads, levels, _ = build({"bid": {}, "ask": {}}, [("snapshot", initial)])
+    book = reducer.apply(send(payloads)).book
+    assert _lexical(book) == lexical(levels)
+    committed = {name: dict(levels[name]) for name in levels}
+    published = [(book, _lexical(book))]
+    last_change = ordinal
+    for events, corruption, side, offset in messages:
+        payloads, levels, reason = build(committed, events, corruption, side, offset)
+        transaction = send(payloads)
+        result = reducer.apply(transaction)
+        if reason is None:
+            changed = economic(levels) != economic(visible(committed))
+            assert result.recovery is None and result.events == transaction
+            assert _lexical(result.book) == lexical(levels)
+            assert result.changed is changed
+            assert result.book.revision == book.revision + 1
+            if changed:
+                last_change = ordinal
+            quality = result.book.quality
+            assert quality.integrity == "valid"
+            assert quality.last_book_observation_mono_ns == ordinal
+            assert quality.last_book_change_mono_ns == last_change
+            assert (
+                quality.coverage.retained_bid_levels,
+                quality.coverage.retained_ask_levels,
+            ) == (len(levels["bid"]), len(levels["ask"]))
+            book = result.book
+            committed = {name: dict(levels[name]) for name in levels}
+            published.append((book, _lexical(book)))
+            continue
+        assert result.recovery.reason == reason
+        assert result.book.bids is book.bids and result.book.asks is book.asks
+        assert result.book.revision == book.revision
+        assert result.book.quality.integrity == "invalid"
+        probe = reducer.apply(
+            send([("delta", (LevelChange("bid", price(49_999, 2), quantity(1, 3)),))])
+        )
+        assert probe.recovery.reason == "snapshot_required"
+        assert probe.book.bids is book.bids and probe.book.asks is book.asks
+        recovery = tuple(
+            LevelChange(name, price(tick, price_scale), quantity(lots, quantity_scale))
+            for name in ("bid", "ask")
+            for tick, (price_scale, lots, quantity_scale) in committed[name].items()
+        )
+        result = reducer.apply(send([("snapshot", recovery)]))
+        assert result.recovery is None and not result.changed
+        assert _lexical(result.book) == lexical(visible(committed))
+        assert result.book.revision == book.revision + 1
+        assert result.book.quality.integrity == "valid"
+        assert result.book.quality.last_book_change_mono_ns == last_change
+        book = result.book
+        published.append((book, _lexical(book)))
+
+    payloads, levels, _ = build(
+        committed,
+        [
+            (
+                "delta",
+                [("bid", 41, 4, "set", 1, 4), ("ask", 40, 3, "increment", 1, 3)],
+            )
+        ],
+    )
+    _, _, restored = fixture_core(depth=depth, truncate_depth=truncate)
+    restored.restore(loads(dumps(reducer.checkpoint())))
+    assert restored.book == book
+    assert _lexical(restored.book) == _lexical(book)
+    transaction = send(payloads)
+    result, replayed = reducer.apply(transaction), restored.apply(transaction)
+    assert result.recovery is None and replayed == result
+    assert _lexical(result.book) == _lexical(replayed.book) == lexical(levels)
+    assert all(_lexical(old) == spelled for old, spelled in published)
 
 
 @pytest.mark.parametrize(

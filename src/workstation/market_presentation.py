@@ -11,11 +11,13 @@ The display frontier is the admitted source receive-clock projection, independen
 of page position and trade availability; request/browser wall time is not a clock.
 """
 
+from bisect import bisect_left, bisect_right
 from collections import OrderedDict, deque
 from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from functools import partial
+from operator import attrgetter
 from types import MappingProxyType
 from typing import TypeAlias
 
@@ -560,7 +562,15 @@ def live_market_snapshot(session) -> LiveMarketView:
     )
 
 
+_DELIVERY_INDEX = attrgetter("delivery_index")
+
+
 def _retained_batches(history, *, start_delivery, stop_delivery):
+    if isinstance(history, tuple):
+        # Retained deliveries strictly increase but need not be contiguous.
+        first = bisect_left(history, start_delivery, key=_DELIVERY_INDEX)
+        stop = bisect_right(history, stop_delivery, lo=first, key=_DELIVERY_INDEX)
+        return map(history.__getitem__, range(first, stop))
     return (
         batch
         for batch in history

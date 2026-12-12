@@ -1,7 +1,8 @@
 import { expect, test, type Locator, type Page, type Request, type Response } from '@playwright/test';
-import { MUTATION_TIMEOUT_MS, type Catalog, type Frame, type Instrument, type NativeMarketData } from '../src/api';
+import { MUTATION_TIMEOUT_MS, type Frame, type Instrument, type NativeMarketData } from '../src/api';
 import type { PaperResponse, RecordingsResponse } from '../src/workflow-api';
 import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 // Ordinary offline production demo. Only transport receipts and document visibility
 // are controlled: all displayed market/accounting bodies come from the native owner.
@@ -144,7 +145,7 @@ test.afterEach(async ({ page, request }) => {
   // Observe production pagehide disposal before fallback cleanup can conceal it.
   try {
     await expect.poll(async () => {
-      const response = await request.get('/api/v1/sessions');
+      const response = await request.get('/api/v1/sessions', fixtureHttp);
       expect(response.ok()).toBe(true);
       const registry = await response.json() as { sessions: { id: string }[] };
       return registry.sessions.filter(session => ids.has(session.id)).map(session => session.id);
@@ -152,7 +153,7 @@ test.afterEach(async ({ page, request }) => {
   } catch (error) { errors.push(error); }
   for (const id of ids) {
     try {
-      const response = await request.delete(`/api/v1/sessions/${id}`);
+      const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
       expect(response.ok() || response.status() === 404).toBe(true);
     } catch (error) { errors.push(error); }
   }
@@ -165,9 +166,7 @@ async function body<T>(pending: Promise<Response>): Promise<T> {
   return await response.json() as T;
 }
 async function openDemo(page: Page) {
-  const response = await page.request.get('/api/v1/instruments');
-  expect(response.ok()).toBe(true);
-  const catalog = await response.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('System regressions require the ready native offline demo');
   const created = next(page, 'sessions');
@@ -197,7 +196,7 @@ async function assertScope(page: Page, frame: Frame) {
   await expect(scope(page)).toContainText('Transport: Connected');
 }
 async function nativeOwner(page: Page, id: string) {
-  const response = await page.request.get(`/api/v1/sessions/${id}`);
+  const response = await page.request.get(`/api/v1/sessions/${id}`, fixtureHttp);
   expect(response.ok()).toBe(true);
   return await response.json() as Frame;
 }

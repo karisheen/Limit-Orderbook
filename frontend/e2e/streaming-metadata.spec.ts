@@ -1,11 +1,16 @@
 import { expect, test } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
 import type { PaperResponse } from '../src/workflow-api';
+import { fixtureHttp } from './fixture-http';
 
 // Native sessions and delivered frames only; no manufactured feed or precision.
 test('streaming-only native candidates start and switch without enabling financial operations', async ({ page }) => {
-  const response = await page.request.get('/api/v1/instruments?source_id=live');
-  test.skip(!response.ok(), 'Requires the operator-enabled public live source.');
+  const response = await page.request.get('/api/v1/instruments?source_id=live', fixtureHttp);
+  if (response.status() === 404) {
+    expect(await response.json()).toEqual({ detail: 'unknown managed source ID' });
+    test.skip(true, 'Requires the operator-enabled public live source.');
+  }
+  expect(response.ok()).toBe(true);
   const catalog = await response.json() as Catalog;
   const live = catalog.sources.find(source => source.id === 'live' && source.status === 'ready');
   const candidates = catalog.instruments.filter(instrument => ['bybit', 'binance-global'].includes(instrument.venue)

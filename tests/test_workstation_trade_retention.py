@@ -6,6 +6,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import given, settings, strategies as st
 
 from src.workstation import market_presentation as presentation
 from src.workstation.analytics import AnalyticsEngine
@@ -510,3 +511,254 @@ def test_display_frontier_restores_resets_and_changes_with_source_clock():
     feed.history.restore(changed_checkpoint)
     assert feed.page()["display_frontier_ns"] == str(changed.receive_wall_ns)
     assert_accounting(feed.history)
+
+
+_PAYLOADS = {
+    "gap": Gap("gap"),
+    "peer-gap": Gap("peer-gap"),
+    "fanout-gap": Gap("fanout-gap", affected_streams=("1-trades",)),
+    "heartbeat": Control("heartbeat"),
+}
+_RETENTION_STEPS = st.one_of(
+    st.tuples(
+        st.just("deliver"),
+        st.lists(
+            st.sampled_from(("trade", "peer", "epoch", *_PAYLOADS)),
+            min_size=1,
+            max_size=3,
+        ),
+    ),
+    st.tuples(
+        st.just("hole"),
+        st.lists(st.sampled_from(("trade", "peer")), min_size=1, max_size=2),
+    ),
+    st.tuples(st.just("trim"), st.integers(1, 2)),
+)
+
+
+def _position(cursor):
+    return int(cursor["delivery"]), cursor["event"]
+
+
+def _cursor_request(feed, cursor, limit):
+    return MarketDataRequest(
+        session_id=feed.session.id,
+        generation="1",
+        after_delivery=str(cursor[0]),
+        after_event=cursor[1],
+        limit=limit,
+    )
+
+
+def _walk_pages(feed, view, start, limit, floor, budget):
+    cursor, ids = start, []
+    for _ in range(budget):
+        request = _cursor_request(feed, cursor, limit)
+        page = presentation.market_data(feed.session, request)
+        assert view.query(request) == page
+        lower = floor if page["gap"] else cursor
+        positions = [_position(item["cursor"]) for item in page["trades"]]
+        assert positions == sorted(set(positions))
+        assert all(
+            lower < position <= _position(page["cursor"]) for position in positions
+        )
+        assert _position(page["cursor"]) >= lower
+        ids += trade_ids(page)
+        if not page["has_more"]:
+            return ids, _position(page["cursor"])
+        assert _position(page["cursor"]) > lower
+        cursor = _position(page["cursor"])
+    raise AssertionError("market pages did not drain")
+
+
+@pytest.mark.parametrize("limit", (1, 2, 100))
+def test_frozen_pages_preserve_history_across_unappended_delivery(limit):
+    feed = RetainedFeed()
+    feed.deliver(feed.event("first"))
+    # Simulate an optional consumer failing after the delivery increment but
+    # before raw-history append, not an actual transport failure.
+    feed.session.delivery += 1
+    feed.deliver(feed.event("third-a"), feed.event("third-b"))
+    feed.deliver(feed.event("fourth"))
+    view = presentation.live_market_snapshot(feed.session)
+    expected = [
+        ("first", (1, 0)),
+        ("third-a", (3, 0)),
+        ("third-b", (3, 1)),
+        ("fourth", (4, 0)),
+    ]
+    for start, remaining in (
+        ((0, -1), expected),
+        ((1, 0), expected[1:]),
+        ((2, -1), expected[1:]),
+        ((2, 0), expected[1:]),
+        ((3, -1), expected[1:]),
+        ((3, 0), expected[2:]),
+        ((4, 0), []),
+    ):
+        cursor = start
+        for offset in range(0, max(1, len(remaining)), limit):
+            request = _cursor_request(feed, cursor, limit)
+            page = presentation.market_data(feed.session, request)
+            assert view.query(request) == page
+            expected_page = remaining[offset : offset + limit]
+            assert trade_ids(page) == [trade_id for trade_id, _ in expected_page]
+            cursor = expected_page[-1][1] if expected_page else start
+            assert _position(page["cursor"]) == cursor
+            assert not page["gap"]
+            assert page["has_more"] == (offset + limit < len(remaining))
+            assert _position(page["retention"]["floor"]) == (0, -1)
+
+
+@pytest.mark.parametrize(
+    "deliveries",
+    [
+        (),
+        (7,),
+        (1, 2, 3, 4),
+        (2, 5, 9, 2**53 + 1),
+    ],
+)
+def test_retained_batch_bounds_match_inclusive_linear_model(deliveries):
+    feed = RetainedFeed()
+    template = feed.deliver(feed.event("template"))
+    batches = tuple(
+        replace(template, delivery_index=delivery) for delivery in deliveries
+    )
+    bounds = sorted(
+        {0, 1, *(delivery + delta for delivery in deliveries for delta in (-1, 0, 1))}
+    )
+    for start in bounds:
+        for stop in bounds:
+            expected = [
+                batch for batch in batches if start <= batch.delivery_index <= stop
+            ]
+            for history in (batches, deque(batches)):
+                actual = list(
+                    presentation._retained_batches(
+                        history, start_delivery=start, stop_delivery=stop
+                    )
+                )
+                assert actual == expected
+                assert all(item is source for item, source in zip(actual, expected))
+
+
+@settings(max_examples=30, deadline=None, derandomize=True, database=None)
+@given(
+    steps=st.lists(_RETENTION_STEPS, min_size=1, max_size=5),
+    rows=st.sampled_from((2, 3, 10_000)),
+    limit=st.integers(1, 3),
+    pick=st.integers(0, 63),
+)
+def test_frozen_batch_bounds_match_owner_and_naive_retention(steps, rows, limit, pick):
+    feed = RetainedFeed()
+    epochs = {"0-trades": 0, "1-trades": 0}
+    sizes = {}
+    delivered = {}
+    holes = set()
+    retired = set()
+    saved = []
+    resumed = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(presentation, "MAX_TRADE_ROWS", rows)
+        for step, (action, argument) in enumerate(steps):
+            if action == "trim":
+                count = min(argument, len(feed.session.history))
+                if count:
+                    feed.trim_raw(count)
+            else:
+                events = []
+                for kind in argument:
+                    stream = "1-trades" if kind.startswith("peer") else "0-trades"
+                    if kind == "epoch":
+                        epochs[stream] += 1
+                    events.append(
+                        feed.event(
+                            f"s{step}-{len(events)}",
+                            stream=stream,
+                            payload=_PAYLOADS.get(kind),
+                            epoch=epochs[stream],
+                        )
+                    )
+                batch = feed.deliver(*events)
+                sizes[batch.delivery_index] = len(batch.events)
+                trades = {
+                    event.payload.trade_id: (
+                        (batch.delivery_index, index),
+                        str(event.stream_id),
+                    )
+                    for index, event in enumerate(batch.events)
+                    if isinstance(event.payload, Trade)
+                }
+                delivered.update(trades)
+                if action == "hole":
+                    # A delivered batch absent from raw history leaves a
+                    # delivery hole; its whole prefix is retired.
+                    feed.session.history.pop()
+                    last = len(batch.events) - 1
+                    feed.session.history_floor = batch.delivery_index + 1
+                    feed.session.history_floor_event = last
+                    feed.history.prune_through(batch.delivery_index, last)
+                    holes.update(trades)
+
+            highwater = feed.session.delivery
+            floor = max(
+                (feed.session.history_floor - 1, feed.session.history_floor_event),
+                feed.history.floor_cursor,
+            )
+            tail = (highwater, sizes[highwater] - 1) if highwater else (0, -1)
+            candidates = [
+                (0, -1),
+                floor,
+                tail,
+                (highwater + 1, -1),
+                (highwater + 3, 0),
+                *resumed,
+                *(
+                    (delivery, index)
+                    for delivery, size in sizes.items()
+                    for index in range(-1, size)
+                ),
+            ]
+            view = presentation.live_market_snapshot(feed.session)
+            for cursor in candidates:
+                request = _cursor_request(feed, cursor, limit)
+                page = presentation.market_data(feed.session, request)
+                assert view.query(request) == page
+                assert page["gap"] == (cursor[0] > highwater or cursor < floor)
+                assert _position(page["retention"]["floor"]) == floor
+            caught_up = view.query(_cursor_request(feed, tail, limit))
+            assert caught_up["trades"] == caught_up["boundaries"] == []
+            assert not caught_up["gap"] and not caught_up["has_more"]
+            assert _position(caught_up["cursor"]) == tail
+
+            budget = sum(sizes.values()) + 2
+            resumed = []
+            for start in ((0, -1), floor, candidates[pick % len(candidates)]):
+                ids, end = _walk_pages(feed, view, start, limit, floor, budget)
+                after = floor if start[0] > highwater or start < floor else start
+                assert ids == [
+                    item.event.payload.trade_id
+                    for position, item in sorted(feed.history.admitted.items())
+                    if position > after
+                ]
+                for trade_id in ids:
+                    assert trade_id in delivered and trade_id not in holes
+                    position, stream = delivered[trade_id]
+                    assert position > after
+                    assert position > feed.history.stream_floors.get(stream, (0, -1))
+                resumed.append(end)
+            full, _ = _walk_pages(feed, view, (0, -1), limit, floor, budget)
+            assert not retired.intersection(full)
+            retired.update(set(delivered) - set(full))
+
+            for old_view, old_requests, old_pages in saved:
+                assert [
+                    old_view.query(request) for request in old_requests
+                ] == old_pages
+            requests = [
+                _cursor_request(feed, cursor, limit) for cursor in candidates[:3]
+            ]
+            saved.append(
+                (view, requests, [view.query(request) for request in requests])
+            )

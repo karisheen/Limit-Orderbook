@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page, Request, Response } from '@playwright/test';
 import type { Catalog, Costs, Frame, ProposalRisk } from '../src/api';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 // Real offline native calculations only: no routes, injected state, fabricated
 // responses, account setup or order writes. Track session ownership at request start.
@@ -64,12 +65,12 @@ test.afterEach(async ({ page, request }) => {
   }
   for (const id of owned) {
     try {
-      const response = await request.delete(`/api/v1/sessions/${id}`);
+      const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
       expect(response.ok() || response.status() === 404).toBe(true);
     } catch (error) { errors.push(error); }
   }
   try {
-    const response = await request.get('/api/v1/sessions');
+    const response = await request.get('/api/v1/sessions', fixtureHttp);
     expect(response.ok()).toBe(true);
     const listed = await response.json() as { sessions: { id: string }[] };
     expect(listed.sessions.filter(session => owned.has(session.id))).toEqual([]);
@@ -78,9 +79,7 @@ test.afterEach(async ({ page, request }) => {
 });
 
 async function openDemo(page: Page) {
-  const available = await page.request.get('/api/v1/instruments');
-  expect(available.ok()).toBe(true);
-  const catalog = await available.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('Risk worksheet requires the actual ready offline synthetic demo');
   const created = next(page, 'sessions');
@@ -222,7 +221,7 @@ for (const width of [1280, 390]) {
     await expect(analytics).toContainText('Executed volume, not resting liquidity.');
     await analytics.getByRole('tablist', { name: 'Analytics view', exact: true }).getByRole('tab', { name: 'evidence', exact: true }).click();
     await expect(analytics).toContainText('not identity, intent, queue or hidden-size claims');
-    const currentResponse = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
+    const currentResponse = await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
     expect(currentResponse.ok()).toBe(true);
     const current = await currentResponse.json() as Frame;
     expect(current).toMatchObject({ session_id: frame.session_id, generation: frame.generation, source: frame.source,

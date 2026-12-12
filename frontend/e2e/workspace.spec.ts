@@ -3,6 +3,7 @@ import type { Locator, Page, Request, Response } from '@playwright/test';
 import type { Catalog, Costs, Frame, GroupedLadder, ProposalRisk, VisualGrid } from '../src/api';
 import { plotArea, priceRowProjector } from '../src/market-charts-model';
 import { observeControlledBodies } from './pr10-response-bodies';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 // These scenarios use the actual server's explicitly synthetic demo and replay
 // controls. Transport fault tests delay/block requests, never substitute frames
@@ -88,9 +89,7 @@ async function openDemo(page: Page) {
       if (message.type === 'frame') latest = message;
     });
   });
-  const availableResponse = await page.request.get('/api/v1/instruments');
-  expect(availableResponse.ok()).toBe(true);
-  const available = await availableResponse.json() as Catalog;
+  const available = await readFixtureCatalog(page.request);
   const demo = available.sources.find(source => source.mode === 'demo' && source.status === 'ready');
   if (!demo) throw new Error('Actual native catalog must expose an explicitly synthetic demo source');
   const created = nextResponse(page, 'sessions');
@@ -310,7 +309,7 @@ test('8x replay pacing advances delivered evidence and pause holds the cursor', 
   await expect(page.getByTestId('replay-pause')).toBeDisabled();
   await expect(page.getByTestId('replay-play')).toBeEnabled();
   await page.waitForTimeout(600);
-  const held = await page.request.get(`/api/v1/sessions/${paused.session_id}`);
+  const held = await page.request.get(`/api/v1/sessions/${paused.session_id}`, fixtureHttp);
   expect(held.ok()).toBe(true);
   expect((await held.json() as Frame).replay!.cursor.delivery_index).toBe(cursor);
   await expect(page.locator('.cursor')).toContainText(`${cursor} /`);
@@ -410,10 +409,14 @@ test('exact instrument selection, grouped cumulative depth and pinned time range
   await expect(chart).toHaveAttribute('data-painted-view-id', centered.view_id);
   await openChartSettings(page);
   await expect(primary(page).getByLabel('Follow time', { exact: true })).not.toBeChecked();
-  const followingResponse = nextResponse(page, 'visualization', request => typeof request.start_ns === 'string'
-    && typeof request.end_ns === 'string' && BigInt(request.end_ns) - BigInt(request.start_ns) === BigInt(centered.end_ns) - BigInt(centered.start_ns));
+  // A pinned poll has the same span. Follow must end at the paused native frontier.
+  expect(BigInt(centered.end_ns)).toBeLessThan(BigInt(centered.now_ns));
+  const followingResponse = nextResponse(page, 'visualization', request => request.session_id === frame.session_id
+    && request.generation === centered.generation && request.end_ns === centered.now_ns && typeof request.start_ns === 'string'
+    && BigInt(request.end_ns) - BigInt(request.start_ns) === BigInt(centered.end_ns) - BigInt(centered.start_ns));
   await primary(page).getByRole('button', { name: 'Follow latest', exact: true }).click();
   const following = await body<VisualGrid>(followingResponse);
+  expect(following.end_ns).toBe(centered.now_ns);
   await expect(chart).toHaveAttribute('data-painted-view-id', following.view_id);
   await plot.press('Escape');
   await openChartInspector(page);
@@ -1067,6 +1070,7 @@ for (const width of [320, 390]) {
     const initial = latestFrame();
     // Both coarse buckets need native source history before pinning or freezing.
     const seek = await page.request.post('/api/v1/replay', {
+      ...fixtureHttp,
       data: { session_id: initial.session_id, generation: initial.generation, action: 'seek', delivery_index: '2000' },
     });
     expect(seek.ok()).toBe(true);
@@ -1505,6 +1509,66 @@ test('keyboard maximize and Escape restore panes without replacing native views'
 });
 
 test('overlapping native chart queries and paint acknowledgments complete for both panes', async ({ page }) => {
+  type PaintBoundary = { viewId: string; activeViewId: string | null; pane: string | null; drawFrame: number | null; ackFrame: number; visibleFrames: number; visibleAtAck: boolean };
+  await page.addInitScript(() => {
+    const observations: PaintBoundary[] = [];
+    (window as typeof window & { __nativePaintBoundary: PaintBoundary[] }).__nativePaintBoundary = observations;
+    let frame = 0;
+    type Draw = { viewId: string; canvas: HTMLCanvasElement; pane: string | null; frame: number; visibleFrames: number };
+    const draws = new Map<string, Draw>();
+    const activeDraws = new Map<HTMLCanvasElement, Draw>();
+    const visible = (canvas: HTMLCanvasElement) => {
+      if (document.visibilityState !== 'visible' || !canvas.isConnected || canvas.closest('[hidden]')) return false;
+      const bounds = canvas.getBoundingClientRect();
+      return bounds.width > 1 && bounds.height > 1 && bounds.bottom > 0 && bounds.right > 0
+        && bounds.top < innerHeight && bounds.left < innerWidth;
+    };
+    // Registered before application callbacks, then requeued first each frame.
+    // Count visible opportunities for the current canvas draw, not just elapsed
+    // callbacks for a historical view that may already have been overwritten.
+    const countFrame = () => {
+      frame++;
+      for (const draw of activeDraws.values()) {
+        draw.visibleFrames = visible(draw.canvas) ? draw.visibleFrames + 1 : 0;
+      }
+      requestAnimationFrame(countFrame);
+    };
+    requestAnimationFrame(countFrame);
+    const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+    CanvasRenderingContext2D.prototype.fillRect = function (...args: Parameters<typeof fillRect>) {
+      fillRect.apply(this, args);
+      if (!this.canvas.matches('[data-testid="liquidity-canvas"]')) return;
+      const chart = this.canvas.closest('[data-testid="market-charts"]');
+      const viewId = chart?.getAttribute('data-view-id');
+      if (viewId && (activeDraws.get(this.canvas)?.viewId !== viewId || draws.get(viewId)?.frame !== frame)) {
+        const draw = {
+          viewId, canvas: this.canvas,
+          pane: chart!.closest('[data-testid^="chart-pane-"]')?.getAttribute('data-testid') ?? null,
+          frame, visibleFrames: 0,
+        };
+        draws.set(viewId, draw);
+        activeDraws.set(this.canvas, draw);
+      }
+    };
+    const nativeFetch = window.fetch;
+    window.fetch = function (...args: Parameters<typeof nativeFetch>) {
+      const pending = nativeFetch.apply(this, args);
+      const [input, init] = args;
+      // The real native API submits JSON through fetch; do not await responses
+      // or depend on React committing data-drawn-view-id before submission.
+      if (typeof input === 'string' && new URL(input, location.href).pathname === '/api/v1/visualization/ack' &&
+        init?.method === 'POST' && typeof init.body === 'string') {
+        const { view_id: viewId } = JSON.parse(init.body) as { view_id: string };
+        const draw = draws.get(viewId);
+        observations.push({
+          viewId, activeViewId: draw ? activeDraws.get(draw.canvas)?.viewId ?? null : null,
+          pane: draw?.pane ?? null, drawFrame: draw?.frame ?? null, ackFrame: frame,
+          visibleFrames: draw?.visibleFrames ?? 0, visibleAtAck: !!draw && visible(draw.canvas),
+        });
+      }
+      return pending;
+    };
+  });
   await page.setViewportSize({ width: 1440, height: 1600 });
   await openDemo(page);
   await expect(primary(page).getByTestId('market-charts')).toHaveAttribute('data-painted-view-id', /.+/);
@@ -1542,6 +1606,24 @@ test('overlapping native chart queries and paint acknowledgments complete for bo
       const measurement = await body<{ publish_to_ack_upper_bound_ms: number; browser_receive_to_paint_ms: number }>(Promise.resolve(response));
       expect(measurement.publish_to_ack_upper_bound_ms).toBeGreaterThanOrEqual(0);
       expect(measurement.browser_receive_to_paint_ms).toBeGreaterThanOrEqual(0);
+      const submissions = await page.evaluate(viewId =>
+        (window as typeof window & { __nativePaintBoundary: PaintBoundary[] }).__nativePaintBoundary.filter(item => item.viewId === viewId),
+      view.view_id);
+      expect(submissions.length).toBeGreaterThan(0);
+      for (const submission of submissions) {
+        expect(submission.pane).toBe(await pane.getAttribute('data-testid'));
+        expect(submission.drawFrame).not.toBeNull();
+        expect(submission.ackFrame - submission.drawFrame!).toBeGreaterThanOrEqual(2);
+      }
+    }
+    // Include startup and superseded requests, not just the two successful
+    // recenter responses: an obsolete ACK must not hide behind a later success.
+    const submissions = await page.evaluate(() =>
+      (window as typeof window & { __nativePaintBoundary: PaintBoundary[] }).__nativePaintBoundary);
+    for (const submission of submissions) {
+      expect(submission.activeViewId).toBe(submission.viewId);
+      expect(submission.visibleAtAck).toBe(true);
+      expect(submission.visibleFrames).toBeGreaterThanOrEqual(2);
     }
   } finally {
     page.off('response', observe);

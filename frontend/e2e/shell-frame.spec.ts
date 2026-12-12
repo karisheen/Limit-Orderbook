@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import type { Catalog, Frame, NativeMarketData } from '../src/api';
+import type { Frame, NativeMarketData } from '../src/api';
 import type { WorkspacePreferences } from '../src/workspace';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 // Actual native offline sessions only: no routes or injected runtime app state.
 // Graphite/Paper keep their existing registered values; fresh Midnight must not
@@ -32,7 +33,7 @@ test.afterEach(async ({ page, request }) => {
   await page.close();
   const frames = await Promise.all(owners.get(page)?.created ?? []);
   for (const id of new Set(frames.map(frame => frame.session_id))) {
-    const response = await request.delete(`/api/v1/sessions/${id}`);
+    const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
     expect(response.ok() || response.status() === 404).toBe(true);
   }
 });
@@ -55,9 +56,7 @@ async function ready(page: Page, frame: Frame) {
 }
 
 async function openDemo(page: Page) {
-  const response = await page.request.get('/api/v1/instruments');
-  expect(response.ok()).toBe(true);
-  const catalog = await response.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('Shell frame coverage requires a ready native offline demo source');
   const created = nextOwner(page);
@@ -84,7 +83,7 @@ function layout(workspace: WorkspacePreferences | null) {
 }
 
 async function sameOwner(page: Page, before: Frame, mutations: number) {
-  const response = await page.request.get(`/api/v1/sessions/${before.session_id}`);
+  const response = await page.request.get(`/api/v1/sessions/${before.session_id}`, fixtureHttp);
   expect(response.ok()).toBe(true);
   const after = await response.json() as Frame;
   expect(after.session_id).toBe(before.session_id);

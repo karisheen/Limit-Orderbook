@@ -11,6 +11,7 @@ type Probe = {
   expected: { instrument: string; generation: string | null; session: string | null };
   cycle: number; event: string;
   flashes: string[]; paints: Record<string, number>;
+  paintCycles: Record<string, number>; maxRafGapMs: number;
   watchStaleBook?: boolean; firstStaleBookAgeMs?: number;
   readiness: { frame: string; session: string; generation: string; eligible: boolean; epoch: string | null; integrity: string | null }[];
 };
@@ -22,10 +23,13 @@ function observePresentation() {
   const target = window as ProbeWindow;
   const saved = JSON.parse(localStorage.getItem('limit-orderbook.workspace.v1') ?? '{}') as { instrument?: string };
   const probe: Probe = { expected: { instrument: saved.instrument || 'kraken:spot-v2:spot:BTC/USD', generation: null, session: null },
-    cycle: Number(sessionStorage.getItem('__pr10Cycle') ?? 0), event: 'document-start', flashes: [], paints: {}, readiness: [] };
+    cycle: Number(sessionStorage.getItem('__pr10Cycle') ?? 0), event: 'document-start', flashes: [], paints: {}, paintCycles: {}, maxRafGapMs: 0, readiness: [] };
   target.__pr10Probe = probe;
   let lastDiagnostics = '';
-  const observe = () => {
+  let previousRafTimestamp: number | undefined;
+  const observe = (timestamp: number) => {
+    if (previousRafTimestamp !== undefined) probe.maxRafGapMs = Math.max(probe.maxRafGapMs, timestamp - previousRafTimestamp);
+    previousRafTimestamp = timestamp;
     for (const node of document.querySelectorAll<HTMLElement>('[data-presented-instrument]')) {
       if (!node.getClientRects().length) continue;
       const id = node.dataset.presentedInstrument, generation = node.dataset.presentedGeneration;
@@ -45,9 +49,13 @@ function observePresentation() {
     }
     for (const node of document.querySelectorAll<HTMLElement>('[data-testid="market-charts"]')) {
       const id = node.dataset.paintedViewId, elapsed = node.dataset.receiveToPaintMs;
-      if (node.getClientRects().length && id && id === node.dataset.drawnViewId && elapsed !== undefined && Number.isFinite(Number(elapsed))) {
-        const key = `${node.closest('[data-pane]')?.getAttribute('data-pane')}:${id}`;
-        probe.paints[key] ??= Number(elapsed);
+      if (!id || id !== node.dataset.drawnViewId || elapsed === undefined) continue;
+      const elapsedMs = Number(elapsed);
+      if (!Number.isFinite(elapsedMs)) continue;
+      const key = `${node.closest('[data-pane]')?.getAttribute('data-pane')}:${id}`;
+      if (probe.paints[key] === undefined && node.getClientRects().length) {
+        probe.paints[key] = elapsedMs;
+        probe.paintCycles[key] = probe.cycle;
       }
     }
     const disclosure = [...document.querySelectorAll<HTMLDetailsElement>('.diagnostics details')]
@@ -420,14 +428,21 @@ for (const width of [1440, 390]) {
         await expect(page.getByLabel('Native observation horizons', { exact: true })).toContainText(/Last eligible rolling flow/i);
       }
       const probe = await page.evaluate(() => (window as ProbeWindow).__pr10Probe);
-      expect(probe.flashes).toEqual([]);
-      expect(Object.keys(probe.paints).length).toBeGreaterThan(0);
-      expect(distribution(Object.values(probe.paints)).p95).toBeLessThanOrEqual(100);
-      console.log(JSON.stringify({ pr10: 'controlled-desktop-and-narrow', width, evidence: 'authored native protocol; not live qualification',
+      const receipt = { pr10: 'controlled-desktop-and-narrow', width, evidence: 'authored native protocol; not live qualification',
         acquisition: { initial_keys: initialStatus.physical_key_count, browsing_keys: browsedStatus.physical_key_count,
           subscription_requests_before: initialStatus.counters.subscription_requests, subscription_requests_after: browsedStatus.counters.subscription_requests }, faults,
         stale_deadline_ms: 6000, stale_disclosure_ms: staleDisclosureMs,
-        browser_receive_to_paint_opportunity_ms: distribution(Object.values(probe.paints)) }));
+        browser_receive_to_paint_opportunity_ms: distribution(Object.values(probe.paints)) };
+      controlled.receipts.presentation = receipt;
+      controlled.receipts.presentation_paint_diagnostics = {
+        measurements: Object.fromEntries(Object.entries(probe.paints).map(([key, elapsed_ms]) =>
+          [`${first.session_id}:${key}`, { cycle: probe.paintCycles[key], elapsed_ms }])),
+        document_max_raf_gap_ms: { [first.session_id]: probe.maxRafGapMs },
+      };
+      expect(probe.flashes).toEqual([]);
+      expect(Object.keys(probe.paints).length).toBeGreaterThan(0);
+      expect(receipt.browser_receive_to_paint_opportunity_ms.p95).toBeLessThanOrEqual(100);
+      console.log(JSON.stringify(receipt));
     });
 
     test('20 exact switches/restores count refusals and measure independent browser heap', async ({ station, controlled }) => {
@@ -454,11 +469,23 @@ for (const width of [1440, 390]) {
       const cdp = await context.newCDPSession(page);
       const heap: number[] = [], timings: number[] = [];
       const paints = new Map<string, number>(), flashes: string[] = [];
+      // One diagnostic per existing sample key and one scalar per document;
+      // keep these out of the aggregate receipt printed to the console.
+      const paintDiagnostics: {
+        measurements: Record<string, { cycle: number; elapsed_ms: number }>;
+        document_max_raf_gap_ms: Record<string, number>;
+      } = { measurements: {}, document_max_raf_gap_ms: {} };
+      controlled.receipts.lifecycle_paint_diagnostics = paintDiagnostics;
       let failures = 0, current = station.frame;
       const collect = async () => {
         const probe = await page.evaluate(() => (window as ProbeWindow).__pr10Probe);
-        for (const [key, value] of Object.entries(probe.paints)) paints.set(`${current.session_id}:${key}`, value);
+        for (const [key, value] of Object.entries(probe.paints)) {
+          const sampleKey = `${current.session_id}:${key}`;
+          paints.set(sampleKey, value);
+          paintDiagnostics.measurements[sampleKey] = { cycle: probe.paintCycles[key], elapsed_ms: value };
+        }
         flashes.push(...probe.flashes);
+        paintDiagnostics.document_max_raf_gap_ms[current.session_id] = probe.maxRafGapMs;
       };
       try {
         for (let cycle = 0; cycle < 20; cycle++) {

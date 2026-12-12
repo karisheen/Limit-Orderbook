@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page, Request, Response } from '@playwright/test';
-import type { Catalog, Frame, VisualGrid } from '../src/api';
+import type { Frame, VisualGrid } from '../src/api';
 import { chartEvidence } from '../src/data-freshness';
 import type { WorkspacePreferences } from '../src/workspace';
 import { boundedSize, plotArea } from '../src/market-charts-model';
+import { readFixtureCatalog } from './fixture-http';
 
 // All responses are from the actual native demo session; no substituted market data.
 const primary = (page: Page) => page.getByTestId('chart-pane-heatmap');
@@ -58,9 +59,7 @@ async function replay(page: Page, action: 'play' | 'pause' | 'step') {
 }
 
 async function openAdvancedDemo(page: Page) {
-  const catalogResponse = await page.request.get('/api/v1/instruments');
-  expect(catalogResponse.ok()).toBe(true);
-  const catalog = await catalogResponse.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const demo = catalog.sources.find(source => source.mode === 'demo' && source.status === 'ready');
   if (!demo) throw new Error('The native catalog must expose the explicitly synthetic demo');
   const created = page.waitForResponse(response => response.url().endsWith('/api/v1/sessions')
@@ -424,10 +423,31 @@ test('delayed drawing keeps cursor evidence on the successful draw, independentl
   await plot.hover({ position: { x: area.x + area.width / 2, y: area.y + area.height / 2 } });
   await expect(pane.getByRole('tooltip')).toContainText('Resting B');
   const before = await chart.getAttribute('data-drawn-view-id');
+  await expect(chart).toHaveAttribute('data-painted-view-id', before!);
+  await expect(chart).toHaveAttribute('data-receive-to-paint-ms', /\d/);
+  const acknowledgments: string[] = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/api/v1/visualization/ack') && request.method() === 'POST') {
+      acknowledgments.push(request.postDataJSON().view_id);
+    }
+  });
   const pixels = await pane.getByTestId('liquidity-canvas').evaluate(canvas => {
     if (!(canvas instanceof HTMLCanvasElement)) throw new Error('Missing chart canvas');
     return canvas.toDataURL();
   });
+  const changeBucket = async (bucket: string) => {
+    const pending = visualization(page, input => input.bucket_ns === bucket);
+    await pane.getByLabel('Time bucket', { exact: true }).selectOption(bucket);
+    const view = await body<VisualGrid>(pending);
+    await expect(chart).toHaveAttribute('data-drawn-view-id', view.view_id);
+    await expect(chart).not.toHaveAttribute('data-receive-to-paint-ms');
+    return view.view_id;
+  };
+  const flush = () => page.evaluate(() => {
+    if (!('flushChartFrames' in window) || typeof window.flushChartFrames !== 'function') throw new Error('Missing frame gate');
+    window.flushChartFrames();
+  });
+  let superseded: string, latest: string;
   // Delay browser scheduling, never replace native source evidence or renderer output.
   await page.evaluate(() => {
     const request = window.requestAnimationFrame.bind(window);
@@ -451,19 +471,27 @@ test('delayed drawing keeps cursor evidence on the successful draw, independentl
       if (!(canvas instanceof HTMLCanvasElement)) throw new Error('Missing chart canvas');
       return canvas.toDataURL();
     })).toBe(pixels);
-    await page.evaluate(() => {
-      if (!('flushChartFrames' in window) || typeof window.flushChartFrames !== 'function') throw new Error('Missing frame gate');
-      window.flushChartFrames();
-    });
+    await flush();
     await expect(chart).toHaveAttribute('data-drawn-mode', 'cvd');
     await expect(pane.getByRole('tooltip')).toHaveAttribute('data-mode', 'cvd');
     await expect(pane.getByRole('tooltip')).not.toContainText('Resting B');
+
+    // Replace a real native view between its two callbacks. Neither a stale
+    // duration nor an ACK for the interrupted view may survive the replacement.
+    superseded = await changeBucket('5000000000');
+    await flush();
+    await expect(chart).not.toHaveAttribute('data-painted-view-id', superseded);
+    latest = await changeBucket('10000000000');
   } finally {
     await page.evaluate(() => {
       if (!('restoreChartFrames' in window) || typeof window.restoreChartFrames !== 'function') throw new Error('Missing frame gate');
       window.restoreChartFrames();
     });
   }
+  await expect(chart).toHaveAttribute('data-painted-view-id', latest);
+  await expect(chart).toHaveAttribute('data-receive-to-paint-ms', /\d/);
+  await expect.poll(() => acknowledgments.includes(latest)).toBe(true);
+  expect(acknowledgments).not.toContain(superseded);
 });
 
 test('scalar charts reject hidden price gestures and normalize supported wheel units', async ({ page }) => {

@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page, Response } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
 import type { PaperArchiveResponse, PaperResponse } from '../src/workflow-api';
+import { fixtureHttp } from './fixture-http';
 
 // Real deterministic native demo, no intercepted financial responses or venue network.
 const responseFor = (page: Page, endpoint: string) => page.waitForResponse(response => response.url().endsWith(`/api/v1/${endpoint}`) && response.request().method() === 'POST');
@@ -267,7 +268,7 @@ for (const scenario of ['none', 'periodic', 'events', 'freeze', 'liquidation'] a
       await page.close();
       await Promise.all(creations);
       for (const id of sessions) {
-        const deleted = await request.delete(`/api/v1/sessions/${id}`);
+        const deleted = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
         expect(deleted.ok() || deleted.status() === 404).toBe(true);
       }
     }

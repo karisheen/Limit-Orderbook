@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page, Request, Response } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 import type { RecordingsResponse } from '../src/workflow-api';
 import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
@@ -78,7 +79,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 async function confirmAbsent(request: APIRequestContext, owned: ReadonlySet<string>) {
-  const response = await request.get('/api/v1/sessions');
+  const response = await request.get('/api/v1/sessions', fixtureHttp);
   expect(response.ok()).toBe(true);
   const listed = await response.json() as { sessions: { id: string }[] };
   expect(listed.sessions.filter(session => owned.has(session.id))).toEqual([]);
@@ -101,7 +102,7 @@ test.afterEach(async ({ page, request }) => {
   }
   for (const id of owned) {
     try {
-      const response = await request.delete(`/api/v1/sessions/${id}`);
+      const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
       expect(response.ok() || response.status() === 404).toBe(true);
     } catch (error) { errors.push(error); }
   }
@@ -110,9 +111,7 @@ test.afterEach(async ({ page, request }) => {
 });
 
 async function openDemo(page: Page, bootstrapInstrument = false) {
-  const catalogResponse = await page.request.get('/api/v1/instruments');
-  expect(catalogResponse.ok()).toBe(true);
-  const catalog = await catalogResponse.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('The actual backend must provide its ready offline synthetic demo');
   const created = page.waitForResponse(response => pathOf(response.request()) === '/api/v1/sessions'
@@ -149,7 +148,7 @@ async function openDemo(page: Page, bootstrapInstrument = false) {
     // The demo's bootstrap includes book/gap/trade evidence for its first
     // Binance spot product. Resolve its real ID from the selected catalog and
     // select it through the ordinary picker, never through an injected store.
-    const metadata = await page.request.get(`/api/v1/instruments?source_id=${encodeURIComponent(source.id)}&include_sources=false`);
+    const metadata = await page.request.get(`/api/v1/instruments?source_id=${encodeURIComponent(source.id)}&include_sources=false`, fixtureHttp);
     expect(metadata.ok()).toBe(true);
     const instruments = (await metadata.json() as Catalog).instruments;
     const instrument = instruments.find(item => item.venue === 'binance-global' && item.base.ticker === 'BTC' && item.market_type === 'spot');
@@ -278,7 +277,7 @@ async function exactSelection(page: Page, index: number, event: Envelope, keyboa
 }
 
 async function unchangedOwner(page: Page, frame: Frame) {
-  const response = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
+  const response = await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
   expect(response.ok()).toBe(true);
   const current = await response.json() as Frame;
   expect(current).toMatchObject({ session_id: frame.session_id, generation: frame.generation,
@@ -657,7 +656,7 @@ test('independent document teardown closes only its confirmed owner and leaves t
   // Observe automatic retirement without deleting or renewing the closed owner.
   // The normal bounded assertion window must leave the other owner present.
   await expect.poll(async () => {
-    const response = await request.get('/api/v1/sessions');
+    const response = await request.get('/api/v1/sessions', fixtureHttp);
     expect(response.ok()).toBe(true);
     const listed = await response.json() as { sessions: { id: string }[] };
     return listed.sessions

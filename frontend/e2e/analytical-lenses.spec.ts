@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page, type Request, type Response } from '@playwright/test';
 import type { Catalog, Frame, GroupedLadder, TapePrint, VisualGrid } from '../src/api';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 import type { WorkspacePreferences } from '../src/workspace';
 import { plotArea } from '../src/market-charts-model';
 import type { CandleHistory } from '../src/candle-model';
@@ -51,7 +52,7 @@ test.beforeEach(async ({ page }) => {
 test.afterEach(async ({ page, request }) => {
   await page.close();
   for (const id of new Set((await Promise.all(ledgers.get(page)!.created)).map(frame => frame.session_id))) {
-    const released = await request.delete(`/api/v1/sessions/${id}`);
+    const released = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
     expect(released.ok() || released.status() === 404).toBe(true);
   }
 });
@@ -65,9 +66,7 @@ const next = (page: Page, path: string) => page.waitForResponse(response =>
   new URL(response.url()).pathname === `/api/v1/${path}` && response.request().method() === 'POST');
 
 async function openDemo(page: Page) {
-  const response = await page.request.get('/api/v1/instruments');
-  expect(response.ok()).toBe(true);
-  const catalog = await response.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('Analytical lens evidence requires the actual ready offline native demo');
   await page.goto(`/?source=${encodeURIComponent(source.id)}`);
@@ -98,7 +97,7 @@ async function saved(page: Page) {
   return page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null') as WorkspacePreferences | null, workspaceKey);
 }
 async function sameOwner(page: Page, before: Frame, writes: readonly string[]) {
-  const response = await page.request.get(`/api/v1/sessions/${before.session_id}`);
+  const response = await page.request.get(`/api/v1/sessions/${before.session_id}`, fixtureHttp);
   expect(response.ok()).toBe(true);
   const after = await response.json() as Frame;
   expect(after.session_id).toBe(before.session_id);
@@ -493,7 +492,7 @@ test('native side evidence matches the pinned DTO and preserves independent free
   await grouping.selectOption('');
   await expect(grouping).toHaveValue('');
   await expect(page.getByTestId('grouped-ladder')).toBeVisible();
-  const native = await page.request.post('/api/v1/ladder', { data: { session_id: frame.session_id, generation: frame.generation, rows: 15 } });
+  const native = await page.request.post('/api/v1/ladder', { ...fixtureHttp, data: { session_id: frame.session_id, generation: frame.generation, rows: 15 } });
   expect(native.ok()).toBe(true);
   const authoritative = await native.json() as GroupedLadder;
   expect(authoritative.instrument_id).toBe(coinbase);
@@ -746,7 +745,7 @@ test('native instrument cutover clears frozen old-identity evidence without repl
   const oldGrid = await paintedGrid(page, 'heatmap', before);
   await pane(page, 'heatmap').getByTestId('view-freeze').click();
   await expect(pane(page, 'heatmap').getByTestId('view-freeze')).toHaveAttribute('aria-pressed', 'true');
-  const response = await page.request.get(`/api/v1/instruments?source_id=${encodeURIComponent(before.source.id)}&include_sources=false`);
+  const response = await page.request.get(`/api/v1/instruments?source_id=${encodeURIComponent(before.source.id)}&include_sources=false`, fixtureHttp);
   expect(response.ok()).toBe(true);
   const catalog = await response.json() as Catalog;
   const perpetual = catalog.instruments.find(item => item.venue === 'hyperliquid' && item.base.ticker === 'BTC');
@@ -795,6 +794,7 @@ test('fresh recommended native sides remain exact after chart removal and direct
   await expect(page.getByRole('region', { name: 'Order Book', exact: true })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Time & Sales', exact: true })).toHaveCount(0);
   const response = await page.request.post('/api/v1/ladder', {
+    ...fixtureHttp,
     data: { session_id: frame.session_id, generation: frame.generation, rows: 15 },
   });
   expect(response.ok()).toBe(true);

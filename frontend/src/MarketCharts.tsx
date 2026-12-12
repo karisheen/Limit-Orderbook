@@ -100,7 +100,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
   const [exactOpen, setExactOpen] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState<number | null>(null);
   const [selection, setSelection] = useState<{ identity: string; value: ChartCursor } | null>(null);
-  const inspectorMaximum = Math.max(80, Math.min(640, Math.floor((host.current?.parentElement?.clientWidth ?? 1334) * 0.48)));
+  const inspectorMaximum = props.inspectorOpen ? Math.max(80, Math.min(640, Math.floor((host.current?.parentElement?.clientWidth ?? 1334) * 0.48))) : 640;
   const inspectorMinimum = Math.min(96, inspectorMaximum);
   const initialInspectorWidth = inspectorMaximum < 360 ? Math.round((inspectorMinimum + inspectorMaximum) / 2) : 360;
   const detailWidth = Math.max(inspectorMinimum, Math.min(inspectorWidth ?? initialInspectorWidth, inspectorMaximum));
@@ -225,14 +225,16 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
 
   useEffect(() => {
     let cancelled = false;
-    let frame = 0;
+    let drawFrame = 0;
     let paintFrame = 0;
     let acknowledgeFrame = 0;
     if (!requestedView || error) { renderer.current?.clear(); clearPresentation(); return; }
-    if (document.visibilityState !== 'visible' || !visible.current || size.width <= 1 || size.height <= 1) return;
-    frame = requestAnimationFrame(() => {
-      const instance = renderer.current;
-      if (!instance || cancelled || document.visibilityState !== 'visible' || !visible.current) return;
+    const visibleHost = () => !cancelled && document.visibilityState === 'visible' && visible.current
+      && host.current !== null && !host.current.closest('[hidden]');
+    const instance = renderer.current;
+    if (!instance || !visibleHost() || size.width <= 1 || size.height <= 1) return;
+    const draw = () => {
+      if (!visibleHost()) return;
       try {
         if (instance.resize(size.width, size.height, size.dpr)) clearPresentation();
         performance.clearMarks(`lob:chart-start:${id}`);
@@ -241,6 +243,9 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
         const drawn = instance.render(requestedView, { mode: requestedMode, contrast, tradeContrast, profileQuantityCeiling: profileScale?.kind === 'awaiting' ? undefined : profileScale?.ceiling, showTrades, showQuotes, timeZone: requestedTimeZone, rowViewport: requestedRowViewport, quoteUnit: props.quoteUnit, observedPriceOverlay: props.observedPriceOverlay, observedPriceAdmissionReason: props.observedPriceAdmissionReason });
         instance.drawCursor(requestedView, scopedCursor.current.identity === identity && liquidityInspectionMatches(requestedView, scopedCursor.current.expected) && (!scopedCursor.current.expected || requestedMode === 'heatmap') ? scopedCursor.current.value : null, requestedMode, requestedRowViewport);
         const tuple = { view: requestedView, mode: requestedMode, rowViewport: requestedRowViewport, timeZone: requestedTimeZone, identity, quoteUnit: props.quoteUnit, observedPriceOverlay: props.observedPriceOverlay ?? false, observedPriceAdmissionReason: props.observedPriceAdmissionReason === undefined ? 'Exact session-pinned instrument metadata unavailable' : props.observedPriceAdmissionReason, profileScale, tradeContrast };
+        // A new draw can be superseded or withheld before its paint receipt.
+        // Never label it with the previous view's elapsed time.
+        if (drawnRef.current?.view.view_id !== requestedView.view_id) setPaintMs(null);
         drawnRef.current = tuple;
         setDrawnChart(tuple);
         performance.mark(`lob:chart-end:${id}`);
@@ -249,8 +254,9 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
         setReport(drawn); setRenderError(null);
         // Two visible animation-frame opportunities, not a GPU completion claim.
         paintFrame = requestAnimationFrame(() => {
+          if (drawnRef.current !== tuple || !visibleHost()) return;
           acknowledgeFrame = requestAnimationFrame(() => {
-            if (cancelled || drawnRef.current !== tuple || document.visibilityState !== 'visible' || !visible.current) return;
+            if (drawnRef.current !== tuple || !visibleHost()) return;
             setPaintedViewId(requestedView.view_id);
             latest.current.onPresented?.(requestedView, receivedAtMs, requestedRowViewport, requestedMode);
             if (latest.current.staleReason || receivedAtMs == null || acknowledged.current === requestedView.view_id) return;
@@ -265,12 +271,15 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
         instance.clear(); clearPresentation();
         setRenderError(cause instanceof Error ? cause.message : String(cause));
       }
-    });
-    return () => { cancelled = true; cancelAnimationFrame(frame); cancelAnimationFrame(paintFrame); cancelAnimationFrame(acknowledgeFrame); };
+    };
+    // Coalesce retained-view presentation changes; draw new native data immediately.
+    if (drawnRef.current?.view === requestedView) drawFrame = requestAnimationFrame(draw);
+    else draw();
+    return () => { cancelled = true; cancelAnimationFrame(drawFrame); cancelAnimationFrame(paintFrame); cancelAnimationFrame(acknowledgeFrame); };
   }, [requestedView, requestedMode, contrast, tradeContrast, profileScale, showTrades, showQuotes, requestedTimeZone, requestedRowViewport, props.quoteUnit, props.observedPriceOverlay, props.observedPriceAdmissionReason, size, visibilityRevision, themeRevision, receivedAtMs, id, identity, error, clearPresentation]);
 
   useEffect(() => {
-    if (document.visibilityState !== 'visible' || !visible.current || !presented) return;
+    if (document.visibilityState !== 'visible' || !visible.current || !presented || drawnRef.current !== presented || host.current?.closest('[hidden]')) return;
     try { renderer.current?.drawCursor(presented.view, crosshair, presented.mode, presented.rowViewport); }
     catch (cause) {
       renderer.current?.clear(); clearPresentation();
