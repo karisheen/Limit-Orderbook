@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import type { Catalog, Frame } from '../src/api';
+import type { Frame } from '../src/api';
 import type { CandleHistory } from '../src/candle-model';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 const createdSessions = new WeakMap<Page, Promise<Frame>[]>();
 test.beforeEach(async ({ page }) => {
@@ -15,7 +16,7 @@ test.afterEach(async ({ page, request }) => {
   const created = await Promise.all(createdSessions.get(page) ?? []);
   await page.close();
   for (const id of new Set(created.map(frame => frame.session_id))) {
-    const response = await request.delete(`/api/v1/sessions/${id}`);
+    const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
     expect(response.ok() || response.status() === 404).toBe(true);
   }
 });
@@ -24,9 +25,7 @@ test.afterEach(async ({ page, request }) => {
 // assert that reference studies are consumers of the document's native session,
 // not an independently connected exchange terminal.
 async function openDemo(page: Page) {
-  const response = await page.request.get('/api/v1/instruments');
-  expect(response.ok()).toBe(true);
-  const catalog = await response.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('Unified terminal coverage requires the real ready synthetic demo source');
   const created = page.waitForResponse(reply => reply.url().endsWith('/api/v1/sessions') && reply.request().method() === 'POST');
@@ -147,7 +146,7 @@ test('reference study modes and native charts share one session without exchange
   expect(estimate.request().postDataJSON().session_id).toBe(frame.session_id);
   await page.getByRole('button', { name: 'Collapse workflow drawer', exact: true }).click();
 
-  const active = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
+  const active = await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
   expect(active.ok()).toBe(true);
   const unchanged = await active.json() as Frame;
   expect(unchanged.generation).toBe(frame.generation);
@@ -221,7 +220,7 @@ for (const width of [1440, 390]) {
     await expect(aggregate).toContainText('Display only');
     await aggregate.click();
     await expect(venue).toContainText(/All (spot|perps)/);
-    const native = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
+    const native = await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
     expect(native.ok()).toBe(true);
     const unchanged = await native.json() as Frame;
     expect(unchanged.selection).toEqual(next.selection);

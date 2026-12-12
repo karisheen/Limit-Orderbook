@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page, type Request, type Response } from '@playwright/test';
-import type { Catalog, Frame, GroupedLadder } from '../src/api';
+import type { Frame, GroupedLadder } from '../src/api';
 import type { GridLayout } from '../src/grid/layout';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 // Run against the normal Playwright server and its real, offline synthetic source.
 // No intercepted responses, injected stores, global resets or durable paper writes.
@@ -57,7 +58,7 @@ test.afterEach(async ({ page, request }) => {
   // Close this document before releasing only its own IDs. Never clear backend state.
   await page.close();
   for (const id of new Set((await Promise.all(observed.get(page)!.created)).map(frame => frame.session_id))) {
-    const response = await request.delete(`/api/v1/sessions/${id}`);
+    const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
     expect(response.ok() || response.status() === 404).toBe(true);
   }
 });
@@ -68,9 +69,7 @@ async function responseBody<T>(pending: Promise<Response>): Promise<T> {
   return await response.json() as T;
 }
 async function openDemo(page: Page) {
-  const response = await page.request.get('/api/v1/instruments');
-  expect(response.ok()).toBe(true);
-  const catalog = await response.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('Task navigation requires the actual ready offline synthetic demo');
   const pending = page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/v1/sessions' && reply.request().method() === 'POST');
@@ -86,7 +85,7 @@ async function openDemo(page: Page) {
   return frame;
 }
 async function sameOwner(page: Page, before: Frame, writes: readonly string[]) {
-  const response = await page.request.get(`/api/v1/sessions/${before.session_id}`);
+  const response = await page.request.get(`/api/v1/sessions/${before.session_id}`, fixtureHttp);
   expect(response.ok()).toBe(true);
   const after = await response.json() as Frame;
   expect(after.session_id).toBe(before.session_id);

@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test';
 import type { Page, Request, Response } from '@playwright/test';
-import type { Catalog, Frame, Instrument } from '../src/api';
+import type { Frame, Instrument } from '../src/api';
 import type { PaperResponse } from '../src/workflow-api';
 import { drainRoutes, trackedRoute } from './route-lifecycle';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 // Actual paused offline demo and native accounting only. Transport-failure tests
 // forward real commands before hiding their receipts; no financial responses,
@@ -75,12 +76,12 @@ test.afterEach(async ({ page, request }) => {
   }
   for (const id of owned) {
     try {
-      const response = await request.delete(`/api/v1/sessions/${id}`);
+      const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
       expect(response.ok() || response.status() === 404).toBe(true);
     } catch (error) { errors.push(error); }
   }
   try {
-    const response = await request.get('/api/v1/sessions');
+    const response = await request.get('/api/v1/sessions', fixtureHttp);
     expect(response.ok()).toBe(true);
     const listed = await response.json() as { sessions: { id: string }[] };
     expect(listed.sessions.filter(session => owned.has(session.id))).toEqual([]);
@@ -94,9 +95,7 @@ async function navigate(page: Page, name: 'Market' | 'Microstructure' | 'Capture
 }
 
 async function openDemo(page: Page) {
-  const response = await page.request.get('/api/v1/instruments');
-  expect(response.ok()).toBe(true);
-  const catalog = await response.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('Financial review requires the native ready offline demo');
   const created = next(page, 'sessions');
@@ -156,7 +155,7 @@ async function configure(page: Page, orderLatency = '0') {
 
 async function inspect(page: Page, frame: Frame) {
   // Read the real owner without refreshing/changing the browser review itself.
-  const response = await page.request.post('/api/v1/paper/query', { data: { session_id: frame.session_id, generation: frame.generation, ...limits } });
+  const response = await page.request.post('/api/v1/paper/query', { ...fixtureHttp, data: { session_id: frame.session_id, generation: frame.generation, ...limits } });
   expect(response.ok(), await response.text()).toBe(true);
   return await response.json() as PaperResponse;
 }
@@ -365,7 +364,7 @@ for (const [origin, width] of [['Market', 390], ['Microstructure', 1280], ['Capt
     await dialog.getByRole('button', { name: 'Continue to Research', exact: true }).click();
     await expect(page.getByRole('main', { name: 'Research', exact: true })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Analytical handoff context', exact: true })).toContainText(frame.selection.instrument_id!);
-    const ownerResponse = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
+    const ownerResponse = await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
     expect(ownerResponse.ok()).toBe(true);
     const owner = await ownerResponse.json() as Frame;
     expect(owner.generation).toBe(frame.generation);

@@ -4,6 +4,7 @@ import type { Catalog, Frame, NativeMarketData } from '../src/api';
 import type { ManagedRecording, RecordingMutationResponse } from '../src/workflow-api';
 import { selectableInstrument } from '../src/instrument-metadata';
 import { recordingCatalog, settledRecordingStart } from '../src/integration/recordingCatalog';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 test.afterEach(async () => { await drainRoutes(); });
@@ -84,6 +85,7 @@ async function capture(page: Page, action: 'start' | 'stop') {
 async function observedLiveBook(page: Page, frame: Frame, receivedAfter = 0n) {
   await expect.poll(async () => {
     const response = await page.request.post('/api/v1/market-data', {
+      ...fixtureHttp,
       data: { session_id: frame.session_id, generation: frame.generation },
     });
     expect(response.ok(), await response.text()).toBe(true);
@@ -95,9 +97,7 @@ async function observedLiveBook(page: Page, frame: Frame, receivedAfter = 0n) {
 }
 
 test('synthetic replay cannot claim a live recording', async ({ page }) => {
-  const response = await page.request.get('/api/v1/instruments');
-  expect(response.ok()).toBe(true);
-  const catalog = await response.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const demo = catalog.sources.find(source => source.mode === 'demo' && source.status === 'ready');
   if (!demo) throw new Error('Actual backend must provide its ready synthetic source');
   let starts = 0, lists = 0, creates = 0;
@@ -159,7 +159,7 @@ test('synthetic replay cannot claim a live recording', async ({ page }) => {
   await expect(page.getByRole('combobox', { name: 'Capture scope', exact: true })).toHaveValue('cohort');
   await expect(page.getByRole('button', { name: 'Record session cohort', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Stop recording', exact: true })).toBeDisabled();
-  const retained = await page.request.get(`/api/v1/sessions/${encodeURIComponent(owner.session_id)}`);
+  const retained = await page.request.get(`/api/v1/sessions/${encodeURIComponent(owner.session_id)}`, fixtureHttp);
   expect(retained.ok()).toBe(true);
   expect(await retained.json()).toMatchObject({ session_id: owner.session_id, generation: owner.generation,
     source: owner.source, selection: owner.selection });
@@ -174,7 +174,7 @@ test('live recording ownership survives a generation-fenced response and replays
   const sourceId = process.env.PLAYWRIGHT_RECORDING_SOURCE_ID;
   test.skip(!sourceId, 'Set PLAYWRIGHT_RECORDING_SOURCE_ID to exercise real public-live capture; demo is intentionally ineligible');
   test.setTimeout(90_000);
-  const catalogResponse = await request.get(`/api/v1/instruments?source_id=${encodeURIComponent(sourceId!)}`);
+  const catalogResponse = await request.get(`/api/v1/instruments?source_id=${encodeURIComponent(sourceId!)}`, fixtureHttp);
   expect(catalogResponse.ok()).toBe(true);
   const catalog = await catalogResponse.json() as Catalog;
   expect(catalog.sources.find(source => source.id === sourceId)).toMatchObject({ mode: 'live', status: 'ready' });

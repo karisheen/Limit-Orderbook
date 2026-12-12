@@ -136,9 +136,9 @@ local offline gate (including mypy, frontend lint, unit tests and build), run
 
 Commit the intended changes before pushing: this gate checks the current working
 tree, not every historical commit or an independently selected ref. Hooks can be
-bypassed and do not replace GitHub checks. CI additionally launches the real
-offline server and runs Chromium workflows; wait for that run before treating a
-push as verified.
+bypassed and do not replace GitHub checks. CI additionally launches real
+offline servers and runs the sharded Chromium workflows; wait for that run
+before treating a push as verified.
 
 The desktop redesign push `e3d1f36` failed after 1,302 passing Python tests because
 one candle API test payload did not meet Ruff formatting. The payload formatting
@@ -153,9 +153,34 @@ The **Offline checks** workflow runs for pull requests and pushes to `main`.
 Feature-branch pushes do not start a duplicate run; open a pull request to get
 the required remote check. A newer commit cancels obsolete work for the same
 pull request or main branch, while different pull requests have separate
-concurrency groups. The required `offline` job still runs the full offline gate
-and actual-backend browser workflows, with read-only token permissions and a
-30-minute job timeout. There is no automatic deployment.
+concurrency groups. All jobs run on Ubuntu 24.04 with read-only token
+permissions; there is no automatic deployment.
+
+- `checks` runs the unchanged `./tools/check.sh --durations=20` and records
+  Playwright discovery (`--list --forbid-only`) as the compact
+  `chromium-coverage-discovery` artifact.
+- Three Chromium jobs run in parallel with it, one file-level Playwright shard
+  each (`--shard=N/3`), one worker and zero retries, through
+  `bash tools/chromium.sh "N/3" "$RUNNER_TEMP/chromium"`. Each uploads only its
+  `report.json` receipt as `chromium-coverage-N` after the session registry
+  empties and teardown succeeds. Failure evidence includes the backend log,
+  `test-results/` and the Playwright receipt if one was produced, not backend state.
+- The required `offline` aggregate always runs, fails if any dependency did not
+  succeed, downloads every `chromium-coverage-*` artifact and verifies with
+  `tools/chromium-report.mjs` that the shards partition the discovered tests.
+
+The current suite collects 207 tests: 204 must pass offline, and the only skips are
+live-only tests in `recording.spec.ts`, `source-experience.spec.ts` and
+`streaming-metadata.spec.ts`. CI never enables live sources.
+
+Shards run on isolated runners rather than as extra Playwright workers against
+one shared backend. `serve` is a single-worker process whose sessions, leases
+and operator state are shared, so concurrent workers would interleave scenario
+state. A separate backend, port and output folder per shard keeps every
+scenario, deadline and gate unchanged. Browsers are installed per job rather
+than restored from a cache, following Playwright's CI guidance. Use hosted job
+durations for CI timing claims; local timings depend on the machine and are not
+comparable.
 
 The committed **Protect main** repository ruleset declares:
 
@@ -231,9 +256,9 @@ npm --prefix frontend run build
 ```
 
 The check script also recognizes the local Node installation at
-`.tools/node/bin`. CI installs Node 22 and uses `npm ci` only when the package
-exists; a package without its lock must fail rather than perform an unpinned
-install. Python and Node dependency installation may access package registries;
+`.tools/node/bin`. CI installs Node 22 and uses `npm ci --prefer-offline` with
+the committed lock. Only dependency downloads are cached, not `node_modules`,
+virtual environments, or a running server. Installation may access package registries;
 no live-market probe belongs in the offline CI job.
 
 The `/` entry is one crypto terminal backed by Python. The shell, studies,
@@ -262,17 +287,41 @@ launch multiple API workers or a second collector to scale browsers: session
 and managed-recording leases share the runtime's feed registry. Recordings own
 independent leases; browser display lifetime is not recording ownership.
 
-For local browser workflows after building, install Chromium explicitly:
+For local browser workflows, build the assets the backend serves and install
+the headless Chromium shell explicitly:
 
 ```sh
-npm --prefix frontend exec -- playwright install chromium
+npm --prefix frontend run build
+npm --prefix frontend exec -- playwright install --only-shell chromium
 # With the API running on its default port:
-npm --prefix frontend run test:e2e
+UV_PROJECT_ENVIRONMENT="$PWD/.venv" npm --prefix frontend run test:e2e
 ```
 
-CI uses `playwright install --with-deps chromium` before its separately launched
-offline backend. Browser installation may access the network; offline scenario
-execution does not thereby become a live-provider check.
+To reproduce a CI shard, use a fresh private output folder and an absolute
+`UV_PROJECT_ENVIRONMENT`. The runner starts its own offline backend on
+`CHROMIUM_PORT` (default 8000) and creates the folder with `report.json`,
+`terminal.log` and `test-results/`:
+
+```sh
+set -e
+out="$(mktemp -d)"
+export UV_PROJECT_ENVIRONMENT="$PWD/.venv"
+CHROMIUM_REPORT="$out/discovery.json" npm --prefix frontend run test:e2e -- \
+  --list --forbid-only --reporter=../tools/chromium-report.mjs
+for n in 1 2 3; do
+  CHROMIUM_PORT=8010 bash tools/chromium.sh "$n/3" "$out/chromium-$n"
+done
+node tools/chromium-report.mjs "$out/discovery.json" "$out"/chromium-{1,2,3}/report.json
+```
+
+Shards from one checkout run one after another. Concurrent local shards need
+separate checkouts and runtimes, distinct `CHROMIUM_PORT` values and private
+output folders. `tools/chromium-report.mjs` is both the Playwright reporter and
+the standalone verification CLI and uses only Node builtins.
+
+CI installs `--with-deps --only-shell chromium` in each Chromium job. Browser
+installation may access the network; offline scenario execution does not
+thereby become a live-provider check, and no live tests run in CI.
 
 `frontend/src/integration/` connects the shell to the native session and
 reuses the chart/workflow components. `frontend/src/orderflow/` owns the shell

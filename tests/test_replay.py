@@ -686,6 +686,114 @@ def test_checkpoint_seek_restores_complete_state_clock_and_dedup(capture, mode):
         assert fingerprint(session) == final
 
 
+def persisted_state_hash(projection):
+    """Expected persisted digest from trusted, wire-valid native state."""
+    states = tuple(
+        (
+            str(stream),
+            projection.modes[stream],
+            replace(reducer._state(), last_event=None),
+        )
+        for stream, reducer in sorted(projection.reducers.items())
+    )
+    return sha256(dumps((states, tuple(projection.dedup)))).hexdigest()
+
+
+@pytest.mark.parametrize("digits", [128, 129])
+def test_state_hash_enforces_native_epoch_wire_digit_boundary(digits):
+    from src.workstation.demo import demo_source
+
+    source = demo_source(duration_seconds=1)
+    events = next(iter(source.inputs()))
+    projection = RecordingProjection(source.streams)
+    projection.apply_events((replace(events[0], connection_epoch=10 ** (digits - 1)),))
+
+    if digits == 128:
+        assert projection.state_hash == persisted_state_hash(projection)
+    else:
+        with pytest.raises(
+            ValueError, match="^integer wire value must be decimal text$"
+        ):
+            _ = projection.state_hash
+
+
+@pytest.fixture(params=["capture", "gap"])
+def hash_capture(request, tmp_path, streams):
+    if request.param == "capture":
+        return request.getfixturevalue("capture")
+    book, trades = streams
+    gap = synthetic_envelope(
+        book.instrument,
+        Gap(
+            "synthetic_network_loss",
+            first_missing_ordinal=6,
+            last_missing_ordinal=9,
+            continuity_lost=True,
+            capture_lost=False,
+            affected_streams=(book.stream_id,),
+        ),
+        ordinal=10,
+        epoch=1,
+        connection_id="connection-1",
+        mono_ns=100,
+        session_id=SessionId(SESSION),
+        stream_id=book.stream_id,
+        key=book.key,
+        clock_id=CLOCK,
+        segment_id=SegmentId("ws-1"),
+        source_mode="ws_snapshot",
+    )
+    return record(
+        tmp_path,
+        streams,
+        (
+            raw(book, 1, book_message()),
+            raw(trades, 3, trade_message()),
+            (gap,),
+            raw(trades, 4, trade_message()),
+            raw(book, 11, book_message("4.00000")),
+        ),
+    )
+
+
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+def test_state_hash_matches_persisted_checkpoint_at_every_cut(hash_capture, mode):
+    capture = hash_capture
+    with replay(capture, mode=mode) as session:
+        assert session.state_hash == persisted_state_hash(session.projection)
+        cuts = [(fingerprint(session), session.books(), session.clock.source_reading)]
+        for delivery, expected in enumerate(capture.batches, 1):
+            assert session.step() == (expected,)
+            assert session.state_hash == persisted_state_hash(session.projection)
+            first, last = expected.events[0], expected.events[-1]
+            assert session.cursor == ReplayCursor(
+                delivery, last.ingest_ordinal, last.event_index
+            )
+            assert session.clock.source_reading == ClockReading(
+                first.clock_id, first.receive_mono_ns, first.receive_wall_ns
+            )
+            cuts.append(
+                (fingerprint(session), session.books(), session.clock.source_reading)
+            )
+        assert session.state_hash == capture.state_hash
+        assert session.book_hash == capture.book_hash
+        statuses = set()
+        for delivery in reversed(range(len(cuts))):
+            session.seek_delivery(delivery)
+            statuses.add(session.checkpoint_status)
+            assert session.state_hash == persisted_state_hash(session.projection)
+            restored = (
+                fingerprint(session),
+                session.books(),
+                session.clock.source_reading,
+            )
+            assert restored == cuts[delivery]
+            if delivery < len(capture.batches):
+                assert session.step() == (capture.batches[delivery],)
+                assert fingerprint(session) == cuts[delivery + 1][0]
+        assert "restored" in statuses
+
+
 @pytest.mark.parametrize("incompatible", ["configuration", "auxiliary"])
 @pytest.mark.parametrize("mode", ["raw", "normalized"])
 def test_incompatible_checkpoint_falls_back_or_rejects_explicitly(

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { Catalog, Frame } from '../src/api';
 import type { IntelligenceView, Lane } from '../src/intelligence-client';
 import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 // Actual production HTTP handlers and native sessions. The isolated populated
 // fixture authors only controlled input; interception below delays real bytes.
@@ -78,7 +79,7 @@ const test = base.extend<{ isolated: Server }>({
         }
       });
       const server = await startup.promise;
-      api = await playwright.request.newContext({ baseURL: server.origin });
+      api = await playwright.request.newContext({ baseURL: server.origin, extraHTTPHeaders: fixtureHttp.headers });
       await expect.poll(async () => {
         try {
           const response = await api!.get('/api/v1/instruments', { timeout: 1000 });
@@ -156,9 +157,7 @@ async function openOwner(browser: Browser, origin: string, narrow = false): Prom
     }
   });
   try {
-    const response = await context.request.get('/api/v1/instruments');
-    expect(response.ok()).toBe(true);
-    const catalog = await response.json() as Catalog;
+    const catalog = await readFixtureCatalog(context.request);
     const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
     if (!source) throw new Error('A ready offline native demo is required; no live fallback');
     const created = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/sessions'
@@ -175,7 +174,7 @@ async function openOwner(browser: Browser, origin: string, narrow = false): Prom
     await page.close();
     try {
       for (const frame of await Promise.all(creates)) {
-        const retired = await context.request.delete(`/api/v1/sessions/${frame.session_id}`);
+        const retired = await context.request.delete(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
         expect(retired.ok() || retired.status() === 404, 'Failed startup must retire its own native session').toBe(true);
       }
     } finally { await context.close(); }
@@ -349,7 +348,7 @@ function baseline(owner: Owner): NativeBaseline {
   return { writes: [...owner.writes], sockets: [...owner.sockets], paper: [...owner.paper] };
 }
 async function unchanged(owner: Owner, before: NativeBaseline) {
-  const response = await owner.context.request.get(`/api/v1/sessions/${owner.frame.session_id}`);
+  const response = await owner.context.request.get(`/api/v1/sessions/${owner.frame.session_id}`, fixtureHttp);
   expect(response.ok()).toBe(true);
   const frame = await response.json() as Frame;
   expect({ id: frame.session_id, generation: frame.generation, selection: frame.selection,
@@ -364,12 +363,12 @@ async function closeOwner(owner: Owner) {
   try {
     await owner.page.close();
     for (const frame of await Promise.all(owner.creates)) {
-      const response = await owner.context.request.delete(`/api/v1/sessions/${frame.session_id}`);
+      const response = await owner.context.request.delete(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
       expect(response.ok() || response.status() === 404).toBe(true);
-      expect((await owner.context.request.get(`/api/v1/sessions/${frame.session_id}`)).status()).toBe(404);
+      expect((await owner.context.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp)).status()).toBe(404);
     }
     cleanup.available = true;
-    const health = await owner.context.request.get('/health/live');
+    const health = await owner.context.request.get('/health/live', fixtureHttp);
     expect(health.ok()).toBe(true);
     expect(await health.json()).toEqual({ live: true });
     cleanup.backend.available = true;

@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page, Request } from '@playwright/test';
-import type { Catalog, Frame } from '../src/api';
+import type { Frame } from '../src/api';
 import type { CandleHistory } from '../src/candle-model';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 const candleIntervals = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M'];
@@ -19,7 +20,7 @@ async function createdFrame(request: Request): Promise<Frame> {
 }
 
 async function listedOwners(request: APIRequestContext, owned: ReadonlySet<string>) {
-  const response = await request.get('/api/v1/sessions');
+  const response = await request.get('/api/v1/sessions', fixtureHttp);
   expect(response.ok()).toBe(true);
   const { sessions: active } = await response.json() as { sessions: { id: string }[] };
   return active.map(session => session.id).filter(id => owned.has(id));
@@ -48,7 +49,7 @@ test.afterEach(async ({ page, request }) => {
   }
   for (const id of owned) {
     try {
-      const response = await request.delete(`/api/v1/sessions/${id}`);
+      const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
       expect(response.ok() || response.status() === 404).toBe(true);
     } catch (error) { errors.push(error); }
   }
@@ -74,7 +75,7 @@ async function openObservedDemo(page: Page) {
       if (frame.type === 'frame') latest = frame;
     });
   });
-  const catalog = await (await page.request.get('/api/v1/instruments')).json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('The actual backend must provide its offline synthetic source');
   await page.goto(`/?source=${encodeURIComponent(source.id)}`);

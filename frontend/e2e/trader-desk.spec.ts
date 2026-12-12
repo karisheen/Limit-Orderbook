@@ -3,6 +3,7 @@ import type { Catalog, Frame } from '../src/api';
 import type { CandleHistory, PriceCandle } from '../src/candle-model';
 import type { ContextResponse } from '../src/workflow-api';
 import { frameNow, test as controlledTest } from './pr10-controlled';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 
 base.use({ trace: 'off', screenshot: 'off', video: 'off' });
 
@@ -31,9 +32,7 @@ const test = base.extend<{ desk: Desk }>({
     });
     page.on('pageerror', error => errors.push(error));
     try {
-      const catalogReply = await request.get('/api/v1/instruments');
-      expect(catalogReply.ok()).toBe(true);
-      const catalog = await catalogReply.json() as Catalog;
+      const catalog = await readFixtureCatalog(request);
       const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
       expect(source, 'Trusted harness must supply its real offline synthetic demo').toBeDefined();
       expect(source!.synthetic).toBe(true);
@@ -62,14 +61,14 @@ const test = base.extend<{ desk: Desk }>({
       try {
         // Require document retirement before emergency cleanup can hide a leak.
         await expect.poll(async () => {
-          const reply = await request.get('/api/v1/sessions');
+          const reply = await request.get('/api/v1/sessions', fixtureHttp);
           expect(reply.ok()).toBe(true);
           const active = await reply.json() as { sessions: { id: string }[] };
           return active.sessions.filter(owner => owners.has(owner.id));
         }, { message: 'The closed desk releases its own native sessions' }).toEqual([]);
       } finally {
         for (const id of owners) {
-          const reply = await request.delete(`/api/v1/sessions/${id}`);
+          const reply = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
           expect(reply.ok() || reply.status() === 404).toBe(true);
         }
       }
@@ -79,7 +78,7 @@ const test = base.extend<{ desk: Desk }>({
 });
 
 async function unchanged(page: Page, desk: Desk, before: { mutations: string[]; owners: string[] }) {
-  const reply = await page.request.get(`/api/v1/sessions/${desk.frame.session_id}`);
+  const reply = await page.request.get(`/api/v1/sessions/${desk.frame.session_id}`, fixtureHttp);
   expect(reply.ok()).toBe(true);
   const current = await reply.json() as Frame;
   expect(current).toMatchObject({ session_id: desk.frame.session_id, generation: desk.frame.generation,

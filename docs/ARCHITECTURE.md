@@ -2,6 +2,8 @@
 
 Status: **living architecture with finite local stabilization acceptance, not execution certification or an unconditional performance guarantee.** See [STABILITY_REVIEW](STABILITY_REVIEW.md) for measured defects, fixes, gates and remaining limits, and [QUICKSTART](QUICKSTART.md) for operation. The baseline audit and milestone-era ADR rationale below remain historical. The M4 cutover replaced the duplicate legacy engine with a thin native-API client. Implemented interfaces are in [CONTRACTS](CONTRACTS.md) and [API](API.md); historical receipts are not implied fresh passes.
 
+See the [prioritized architecture roadmap](ARCHITECTURE_ROADMAP.md) for CI, exactness and performance decisions.
+
 ## Current runtime ownership and transport
 
 - `cli serve` runs FastAPI/Uvicorn on loopback, port **8000**, with exactly one

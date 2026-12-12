@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from src.workstation.adapters.base import TransportRequest
+from src.workstation.adapters.base import TransportRequest, validate_public_endpoint
 from src.workstation.book import BookReducer
 from src.workstation.events import SubscriptionKey
 from src.workstation.ingestion import FeedFault, FeedSupervisor
@@ -365,3 +365,79 @@ def test_public_json_rpc_cannot_subscribe_to_private_or_unapproved_channels(chan
 def test_new_public_fields_do_not_enable_nested_rpc_or_private_operations(body):
     with pytest.raises(ValueError, match="unsupported public"):
         TransportRequest("WS", "wss://public.example/ws", json.dumps(body).encode())
+
+
+def test_repeated_valid_get_endpoint_does_not_authorize_other_request_shapes():
+    endpoint = "https://public.example/v5/orderbook?category=linear&symbol=BTCUSDT"
+    for _ in range(3):
+        assert TransportRequest("GET", endpoint).endpoint_id == endpoint
+    with pytest.raises(ValueError, match="secure"):
+        TransportRequest("WS", endpoint)
+    with pytest.raises(ValueError, match="secure"):
+        TransportRequest("GET", "wss" + endpoint.removeprefix("https"))
+    with pytest.raises(ValueError, match="must not supply a body"):
+        TransportRequest("GET", endpoint, b"{}")
+    with pytest.raises(ValueError, match="unsupported public request header"):
+        TransportRequest("GET", endpoint, headers=(("X-BAPI-API-KEY", "secret"),))
+    with pytest.raises(ValueError, match="unsupported public transport method"):
+        TransportRequest("DELETE", endpoint)
+    with pytest.raises(ValueError, match="unsupported public query"):
+        TransportRequest("GET", endpoint + "&access_token=secret")
+    peer = "https://peer.example/v5/orderbook?category=linear&symbol=BTCUSDT"
+    assert TransportRequest("GET", peer).endpoint_id == peer
+    for _ in range(2):
+        with pytest.raises(ValueError, match="secure"):
+            TransportRequest("GET", "http" + endpoint.removeprefix("https"))
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        None,
+        b"https://public.example/data",
+        ["https://public.example/data"],
+        {"endpoint": "https://public.example/data"},
+        "",
+        "https://user:pass@public.example/data",
+        "https://public.example:0/data",
+        "https://public.example:invalid/data",
+        "https://public.example/data#fragment",
+        "https://public.example/%0a",
+        "https://public.example/%ff",
+        "https://public.example/%zz",
+        "https://public.example/data?%74oken=secret",
+        "https://public.example/data?symbol=%00",
+        "https://public.example/data?symbol=%ff",
+        "https://public.example/data?symbol",
+    ],
+)
+def test_get_rejections_match_uncached_validator(endpoint):
+    with pytest.raises((TypeError, ValueError)) as uncached:
+        validate_public_endpoint(endpoint)
+    for _ in range(2):
+        with pytest.raises(type(uncached.value)) as request:
+            TransportRequest("GET", endpoint)
+        assert request.value.args == uncached.value.args
+
+
+def test_get_preserves_exact_uri_and_validates_string_subclasses_before_hashing():
+    class Endpoint(str):
+        pass
+
+    class UnhashableEndpoint(str):
+        __hash__ = None
+
+    uri = "https://public.example/data?symbol=BTC%2FUSD&limit=001&symbol=ETH%2FUSD"
+    for value in (uri, Endpoint(uri), uri):
+        assert TransportRequest("GET", value).endpoint_id == uri
+    # A fragment must be rejected before even the standard library URL cache.
+    with pytest.raises(ValueError, match="invalid public endpoint"):
+        TransportRequest("GET", UnhashableEndpoint(uri + "#fragment"))
+
+
+def test_get_endpoint_validation_survives_many_distinct_endpoints():
+    for index in range(300):
+        endpoint = f"https://public.example/data?symbol=S{index}"
+        assert TransportRequest("GET", endpoint).endpoint_id == endpoint
+        with pytest.raises(ValueError, match="unsupported public query"):
+            TransportRequest("GET", endpoint + "&apiKey=secret")

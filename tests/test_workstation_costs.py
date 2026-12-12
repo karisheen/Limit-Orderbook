@@ -2,8 +2,10 @@
 
 from dataclasses import FrozenInstanceError, replace
 from decimal import Decimal, localcontext
+from fractions import Fraction
 import json
 
+from hypothesis import given, settings, strategies as st
 import pytest
 
 from src.workstation.adapters.okx import OKXAdapter
@@ -1148,3 +1150,249 @@ def test_quanto_settlement_collateral_preserves_informational_depth_not_fx_or_ma
     assert "quanto_pair_requires_settlement_pnl_model" in result.reasons
     assert "no_feasible_quantity" not in result.reasons
     assert "derivative_collateral_margin_unavailable" in result.assumptions
+
+
+def _reference_walk(
+    levels,
+    lot,
+    side,
+    *,
+    base,
+    budget,
+    native_cap,
+    max_notional,
+    min_base,
+    min_notional,
+    limit,
+):
+    """Price-priority fill admitting one whole lot at a time; Fractions only.
+
+    Levels are (price, lot count) in walk order. The walk never skips a level:
+    the first lot that would breach a request, cap or limit ends it.
+    """
+    caps = [item for item in (budget, max_notional) if item is not None]
+    notional_cap = min(caps) if caps else None
+    consumed, lots, cash = [], 0, Fraction(0)
+    limit_reached = False
+    for price, available in levels:
+        if limit is not None and (price > limit if side == "buy" else price < limit):
+            limit_reached = True
+            break
+        taken = 0
+        while taken < available:
+            if (
+                base is not None
+                and (lots + 1) * lot > base
+                or native_cap is not None
+                and (lots + 1) * lot > native_cap
+                or notional_cap is not None
+                and cash + price * lot > notional_cap
+            ):
+                break
+            taken += 1
+            lots += 1
+            cash += price * lot
+        if taken:
+            consumed.append((price, taken * lot, taken * lot * price))
+        if taken < available:
+            break
+    exhausted = len(consumed) == len(levels) and consumed[-1][1] == (
+        levels[-1][1] * lot
+    )
+    below = bool(lots) and (
+        min_base is not None
+        and lots * lot < min_base
+        or min_notional is not None
+        and cash < min_notional
+    )
+    if below:
+        consumed, lots, cash, exhausted = [], 0, Fraction(0), False
+    return consumed, lots * lot, cash, limit_reached, below, exhausted
+
+
+def _synthetic_side(raw, tick, sign):
+    price, levels = 4000, []
+    for gap, count in raw:
+        price += sign * gap
+        levels.append((D(price) * tick, count))
+    return levels
+
+
+_RAW_LEVELS = st.lists(
+    st.tuples(st.integers(1, 3), st.integers(1, 6)), min_size=1, max_size=4
+)
+_HALF_LOTS = st.none() | st.integers(0, 52)
+_PREFIX_LOTS = st.none() | st.integers(0, 26)
+
+
+@settings(max_examples=150, deadline=None, derandomize=True, database=None)
+@given(
+    tick=st.sampled_from(("0.01", "0.25")),
+    lot=st.sampled_from(("0.001", "0.025", "0.3", "2")),
+    raw_bids=_RAW_LEVELS,
+    raw_asks=_RAW_LEVELS,
+    side=st.sampled_from(("buy", "sell")),
+    sizing=st.sampled_from(("base_quantity", "quote_budget")),
+    request=st.integers(0, 104),
+    nudge=st.integers(-1, 1),
+    rate=st.sampled_from(("0", "0.001", "0.0025", "0.01")),
+    min_half=_HALF_LOTS,
+    max_half=_HALF_LOTS,
+    market_half=_HALF_LOTS,
+    limit_half=_HALF_LOTS,
+    min_notional_lots=_PREFIX_LOTS,
+    max_notional_lots=_PREFIX_LOTS,
+    limit_offset=st.none() | st.integers(-2, 12),
+)
+def test_spot_walk_matches_independent_lot_by_lot_fraction_reference(
+    tick,
+    lot,
+    raw_bids,
+    raw_asks,
+    side,
+    sizing,
+    request,
+    nudge,
+    rate,
+    min_half,
+    max_half,
+    market_half,
+    limit_half,
+    min_notional_lots,
+    max_notional_lots,
+    limit_offset,
+):
+    """Base-unit spot with quote-asset fees only; inverse, contract, base-fee,
+    gate and p80-rounded ratios (vwap, effective, bps) stay with targeted tests.
+    """
+    tick, lot = D(tick), D(lot)
+    bids = _synthetic_side(raw_bids, tick, -1)
+    asks = _synthetic_side(raw_asks, tick, 1)
+    walked = asks if side == "buy" else bids
+    with localcontext(DECIMAL_CONTEXT):
+        lot_cash = [price * lot for price, count in walked for _ in range(count)]
+
+        def prefix(lots):
+            extra = max(0, lots - len(lot_cash)) * lot_cash[-1]
+            return sum(lot_cash[:lots], D("0")) + extra
+
+        def half_lots(extra):
+            return None if extra is None else D((min_half or 0) + extra) * lot / 2
+
+        boundary = nudge * D("1e-9")
+        min_base = None if min_half is None else D(min_half) * lot / 2
+        min_notional = None if min_notional_lots is None else prefix(min_notional_lots)
+        max_notional = (
+            None
+            if max_notional_lots is None
+            else max(D("0"), prefix(max_notional_lots) + boundary)
+        )
+        if None not in (min_notional, max_notional) and min_notional > max_notional:
+            min_notional, max_notional = max_notional, min_notional
+        amount = (
+            D(request) * lot / 4
+            if sizing == "base_quantity"
+            else max(D("0"), prefix(request // 4) + boundary)
+        )
+    max_base, order_cap = (
+        half_lots(max_half),
+        half_lots(market_half if limit_offset is None else limit_half),
+    )
+    native_caps = [item for item in (max_base, order_cap) if item is not None]
+    native_cap = min(native_caps) if native_caps else None
+    order = (
+        {}
+        if limit_offset is None
+        else {
+            "order_type": "limit",
+            "limit_price": walked[0][0]
+            + (limit_offset if side == "buy" else -limit_offset) * tick,
+        }
+    )
+    instrument, book, now = fixture(
+        bids=tuple((str(price), str(count * lot)) for price, count in bids),
+        asks=tuple((str(price), str(count * lot)) for price, count in asks),
+        tick_size=str(tick),
+        lot_size=str(lot),
+        constraints=OrderConstraints(
+            min_base=min_base,
+            max_base=max_base,
+            min_notional=min_notional,
+            max_notional=max_notional,
+            min_notional_currency="USD",
+            max_market_base=half_lots(market_half),
+            max_limit_base=half_lots(limit_half),
+        ),
+    )
+    fees = FeeSchedule(D(rate), provenance="synthetic assumption", asof_wall_ns=1)
+    result = walk(instrument, book, now, side, fees=fees, **{sizing: amount}, **order)
+
+    def exact(value):
+        return None if value is None else Fraction(value)
+
+    consumed, filled, cash, limit_reached, below, exhausted = _reference_walk(
+        [(Fraction(price), count) for price, count in walked],
+        Fraction(lot),
+        side,
+        base=exact(amount) if sizing == "base_quantity" else None,
+        budget=exact(amount) if sizing == "quote_budget" else None,
+        native_cap=exact(native_cap),
+        max_notional=exact(max_notional),
+        min_base=exact(min_base),
+        min_notional=exact(min_notional),
+        limit=exact(order.get("limit_price")),
+    )
+    assert result.eligibility.eligible
+    assert [
+        (
+            Fraction(level.price),
+            Fraction(level.native_quantity),
+            Fraction(level.base_quantity),
+            Fraction(level.notional_quote),
+        )
+        for level in result.consumed_levels
+    ] == [(price, quantity, quantity, paid) for price, quantity, paid in consumed]
+    assert Fraction(result.filled_base_quantity) == filled
+    assert Fraction(result.filled_native_quantity) == filled
+    assert (
+        Fraction(result.notional_quote)
+        == cash
+        == sum(
+            (Fraction(level.notional_quote) for level in result.consumed_levels),
+            Fraction(0),
+        )
+    )
+    assert Fraction(result.settlement_notional) == cash
+    assert Fraction(result.fee_amount) == cash * Fraction(rate)
+    assert result.fee_quote_equivalent == result.fee_amount
+    best = Fraction(walked[0][0])
+    assert Fraction(result.best_price) == best
+    if filled:
+        assert Fraction(result.slippage_quote) == (
+            cash - filled * best if side == "buy" else filled * best - cash
+        )
+    else:
+        assert result.vwap is result.slippage_quote is result.effective_price is None
+    if sizing == "base_quantity":
+        residual = Fraction(amount) - filled
+        assert Fraction(result.requested_base_quantity) == Fraction(amount)
+        assert Fraction(result.requested_native_quantity) == Fraction(amount)
+        assert Fraction(result.unfilled_base_quantity) == residual
+        assert Fraction(result.unfilled_native_quantity) == residual
+        assert result.quote_budget is result.unfilled_quote_budget is None
+    else:
+        residual = Fraction(amount) - cash
+        assert Fraction(result.unfilled_quote_budget) == residual
+        assert result.requested_base_quantity is result.unfilled_base_quantity is None
+        assert result.requested_native_quantity is None
+        assert result.unfilled_native_quantity is None
+    assert residual >= 0
+    assert result.partial is (residual > 0)
+    assert ("below_order_minimum" in result.reasons) is below
+    assert ("limit_price_reached" in result.reasons) is limit_reached
+    assert ("known_depth_exhausted" in result.reasons) is (result.partial and exhausted)
+    assert ("native_order_maximum" in result.reasons) is (
+        result.partial
+        and native_cap is not None
+        and filled >= Fraction(native_cap) // Fraction(lot) * Fraction(lot)
+    )

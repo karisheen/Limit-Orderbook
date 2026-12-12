@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { Frame } from '../src/api';
+import { fixtureHttp } from './fixture-http';
 
 async function confirmedPrimary(page: Page, frame: Frame) {
   const context = page.getByRole('banner', { name: 'Market context', exact: true });
@@ -76,7 +77,7 @@ test('documents own independent sessions and closing releases one owner', async 
   await expect(second.locator('.cursor')).toHaveText(secondCursor ?? '');
   await first.close();
   await expect.poll(async () => {
-    const response = await request.get('/api/v1/sessions');
+    const response = await request.get('/api/v1/sessions', fixtureHttp);
     const body = await response.json() as { sessions: { id: string }[] };
     return body.sessions.map(session => session.id);
   }).not.toContain(firstFrame.session_id);

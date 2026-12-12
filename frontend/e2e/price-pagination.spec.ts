@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
 import type { CandlePageRequest } from '../src/candle-api';
 import type { CandleHistory, PriceCandle } from '../src/candle-model';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
 
 // Test-only OHLCV transport fixtures, not market evidence. The app, native demo
@@ -21,7 +22,7 @@ test.afterEach(async ({ page, request }) => {
   try { await drainRoutes(page); } finally {
     await page.close();
     for (const id of new Set(created.map(frame => frame.session_id))) {
-      const response = await request.delete(`/api/v1/sessions/${id}`);
+      const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
       expect(response.ok() || response.status() === 404).toBe(true);
     }
   }
@@ -116,12 +117,10 @@ test('real renderer retains exact candles and detached viewport across two preci
   test.setTimeout(90_000);
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
-  const catalogResponse = await page.request.get('/api/v1/instruments');
-  expect(catalogResponse.ok()).toBe(true);
-  const catalog = await catalogResponse.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('Requires the actual native demo source');
-  const sourceCatalogResponse = await page.request.get(`/api/v1/instruments?source_id=${encodeURIComponent(source.id)}&include_sources=false`);
+  const sourceCatalogResponse = await page.request.get(`/api/v1/instruments?source_id=${encodeURIComponent(source.id)}&include_sources=false`, fixtureHttp);
   expect(sourceCatalogResponse.ok()).toBe(true);
   const sourceCatalog = await sourceCatalogResponse.json() as Catalog;
   const instrument = sourceCatalog.instruments.find(item => item.venue === 'binance-global' && item.market_type === 'spot' && item.base.ticker === 'BTC');
@@ -146,7 +145,7 @@ test('real renderer retains exact candles and detached viewport across two preci
   const plot = price.getByRole('group', { name: 'Price action chart', exact: true });
   await page.getByRole('combobox', { name: 'All candle intervals', exact: true }).selectOption('1m');
   // Get the session's real immutable source fence without querying an exchange.
-  const observedResponse = await page.request.post('/api/v1/candles', { data: {
+  const observedResponse = await page.request.post('/api/v1/candles', { ...fixtureHttp, data: {
     session_id: frame.session_id, generation: frame.generation, instrument_ids: [instrument.instrument_id],
     source: 'session_trades', interval: '1m', limit: 300,
   } });

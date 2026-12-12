@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { Catalog, Frame, NativeMarketData } from '../src/api';
+import { fixtureHttp } from './fixture-http';
 
 // Real demo sessions and canvas pixels. Only the drawing operation is fault
 // injected; backend market evidence and successful draws are never substituted.
@@ -49,7 +50,7 @@ async function openDemo(page: Page) {
       return fill.apply(this, args);
     };
   });
-  const response = await page.request.get('/api/v1/sources');
+  const response = await page.request.get('/api/v1/sources', fixtureHttp);
   expect(response.ok()).toBe(true);
   const catalog = await response.json() as Catalog;
   const demo = catalog.sources.find(source => source.mode === 'demo' && source.status === 'ready');
@@ -130,7 +131,7 @@ test('paused shared panels repaint all themes and atomically follow DPR without 
   const paints = await canvas.getAttribute('data-test-paints');
   await settlePresentation(page);
   expect(await canvas.getAttribute('data-test-paints')).toBe(paints);
-  const active = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`)).json() as Frame;
+  const active = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp)).json() as Frame;
   expect(active.replay?.cursor).toEqual(frame.replay?.cursor);
   expect(active.generation).toBe(frame.generation);
   await cdp.send('Emulation.clearDeviceMetricsOverride');
@@ -305,7 +306,7 @@ test('390px paused Paper and Graphite OBI reentry paints actual theme pixels and
       await expectNarrowOBIPixels(canvas, theme, ratio);
       await expect(panel.getByRole('alert')).toHaveCount(0);
     }
-    const response = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
+    const response = await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
     expect(response.ok()).toBe(true);
     const active = await response.json() as Frame;
     expect(active.status).toBe('paused');

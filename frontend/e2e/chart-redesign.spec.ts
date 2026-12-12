@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page, Request } from '@playwright/test';
-import type { Catalog, Frame, NativeMarketData } from '../src/api';
+import type { Frame, NativeMarketData } from '../src/api';
+import { fixtureHttp, readFixtureCatalog } from './fixture-http';
 import type { CandleHistory } from '../src/candle-model';
 import type { PositioningHistory } from '../src/positioning-model';
 import { drainRoutes, routeGate, trackedRoute } from './route-lifecycle';
@@ -21,16 +22,14 @@ test.afterEach(async ({ page, request }) => {
   try { await drainRoutes(page); } finally {
     await page.close();
     for (const id of new Set(created.map(frame => frame.session_id))) {
-      const response = await request.delete(`/api/v1/sessions/${id}`);
+      const response = await request.delete(`/api/v1/sessions/${id}`, fixtureHttp);
       expect(response.ok() || response.status() === 404).toBe(true);
     }
   }
 });
 
 async function openDemo(page: Page) {
-  const response = await page.request.get('/api/v1/instruments');
-  expect(response.ok()).toBe(true);
-  const catalog = await response.json() as Catalog;
+  const catalog = await readFixtureCatalog(page.request);
   const source = catalog.sources.find(item => item.mode === 'demo' && item.status === 'ready');
   if (!source) throw new Error('Chart redesign regressions require the real native synthetic demo');
   await page.goto(`/?source=${encodeURIComponent(source.id)}`);
@@ -146,7 +145,7 @@ test('explicit venue history is primary-only in an aggregate replay and never sh
   await expect(price).toHaveAttribute('data-presented-scope', 'aggregate');
   await expect(price).toHaveAttribute('data-presented-generation', selected.generation);
   await expect(price.locator('.price-chart__legend dd').nth(3)).toHaveText(observed.candles.at(-1)!.close);
-  const active = await (await page.request.get(`/api/v1/sessions/${selected.session_id}`)).json() as Frame;
+  const active = await (await page.request.get(`/api/v1/sessions/${selected.session_id}`, fixtureHttp)).json() as Frame;
   expect(active.generation).toBe(selected.generation);
   expect(active.source).toEqual(selected.source);
   expect(active.selection).toEqual(selected.selection);
@@ -215,7 +214,7 @@ test('a delayed old ticker response cannot leak into the newly selected native i
     await expect(price.locator('.price-chart__legend dd').nth(3)).toHaveText(current.candles.at(-1)!.close);
     await expect(price).toHaveAttribute('data-presented-source', 'venue_ohlcv');
     await expect(price.getByText(/Current external venue history is not replay evidence\./)).toBeVisible();
-    const active = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`)).json() as Frame;
+    const active = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp)).json() as Frame;
     expect(active.source).toEqual(frame.source);
     expect(active.replay?.cursor).toEqual(frame.replay?.cursor);
     await price.getByText('Chart help & provenance', { exact: true }).click();
@@ -397,7 +396,7 @@ async function editNamedGrid(page: Page, width: number, theme: 'Graphite' | 'Pap
   expect((await toolbar.boundingBox())!.height).toBe(toolbarHeight);
   expect(await measureGrid()).toEqual(placed);
   expect(await readPersistedGrid()).toEqual({ version: 2, grid: addedGrid });
-  const unchangedResponse = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
+  const unchangedResponse = await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
   expect(unchangedResponse.ok()).toBe(true);
   const unchanged = await unchangedResponse.json() as Frame;
   expect(unchanged.session_id).toBe(frame.session_id);
@@ -434,7 +433,7 @@ async function editNamedGrid(page: Page, width: number, theme: 'Graphite' | 'Pap
   await toolbar.getByText('Saved layouts', { exact: true }).click();
   await toolbar.getByRole('button', { name: 'Load layout', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Cumulative Delta', exact: true })).toBeVisible();
-  const activeResponse = await page.request.get(`/api/v1/sessions/${frame.session_id}`);
+  const activeResponse = await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp);
   expect(activeResponse.ok()).toBe(true);
   const active = await activeResponse.json() as Frame;
   expect(active.session_id).toBe(selected.session_id);
@@ -509,7 +508,7 @@ for (const width of [1440, 1280, 390]) {
       expect([await chart.getAttribute('data-start-ns'), await chart.getAttribute('data-end-ns')]).toEqual(range);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
-    const active = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`)).json() as Frame;
+    const active = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp)).json() as Frame;
     expect(active.generation).toBe(frame.generation);
     expect(active.selection).toEqual(frame.selection);
     expect(active.replay?.cursor).toEqual(frame.replay?.cursor);
@@ -662,7 +661,7 @@ test('offscreen price presentation stops painting and history requests while nat
   expect(await pricePaints(page)).toBe(paintBefore);
   expect(nativeRequests).toBeGreaterThan(nativeBefore);
   await expect(price.locator('.price-chart__legend')).toHaveText(readout!);
-  const retained = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`)).json() as Frame;
+  const retained = await (await page.request.get(`/api/v1/sessions/${frame.session_id}`, fixtureHttp)).json() as Frame;
   expect(retained.generation).toBe(frame.generation);
   expect(retained.replay?.cursor).toEqual(frame.replay?.cursor);
 
