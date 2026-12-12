@@ -1083,3 +1083,189 @@ under the changed source identity, not an automatic transfer of historical
 timings or a new matched speed measurement. No active Paper observer was
 present. They establish no active-Paper setup, SQLite, funding or restore
 latency, and no live-capacity conclusion.
+
+## Phase II.1 writer-tail latency
+
+This is a new **synthetic, offline writer comparison**, not a rerun of the historical A/B above.
+A is qualified Paper-corrected `2874dcc8be698c1b64906d3882f35df9333ec0eb`; B is writer change `c362e6b3bb`.
+Their workstation SHA-256 identities are respectively `c76e3178543d79b1c5081843c2a55862b447f42bab5775555a72846e7554413a`
+and `209912fc71de6ccb70c661f720459078e2047723447729327d367e5039c78db0`.
+See the [writer decision](ARCHITECTURE_ROADMAP.md#phase-ii1-writer-tail-latency) and
+[writer bounds/checkpoint ownership](RECORDING.md#writer-bounds-and-checkpoint-ownership); earlier results and limits remain historical.
+
+### Protocol and distributions
+
+Same locked CPython 3.13.5, macOS 13.7.8, Intel two-physical/four-logical-core CPU, 8 GiB RAM and `PYTHONHASHSEED=1`.
+Each observation used a fresh process; OS caches were not evicted. Input construction/admission and suffix hashing preceded
+`e.record` only: no replay, independent audit or tracing in these timing populations. The unchanged sustained fixture has
+4,620 raw frames / 4,620 one-event deliveries, 12 streams and the 256-level-per-side Coinbase book described above.
+Eight processes per side at 700/s ran **ABBABAABBAABABBA**; four per side at 2,000/s ran **ABBABAAB**.
+Two per side of the 1,452-delivery steady (500/s) and unpaced burst controls ran **ABBA** and **BAAB**. Schedules are synthetic.
+Limits remained 4,096 queue items / 128 MiB, 1,000-delivery checkpoint cadence, 100,000 admitted items/events/checkpoints,
+128 MiB accounted input and a 180-second producer deadline.
+
+`SAMPLE_CAPACITY=10000` retains every event-dispatch observation (4,620 or 1,452 per run).
+Dispatch is accepted timestamp→worker entry, including the pre-dispatch disk check, not receive latency or exact queue residence.
+Entries are **medians of per-run nearest-rank quantiles**, with observed min–max, not pooled quantiles or confidence intervals.
+“Worst” is the largest individual observation.
+
+| Workload / side | Dispatch p50 ms | p95 ms [range] | p99 ms [range] | Worst ms | Queue HWM median [range] |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 700/s A | 0.266 | 20.969 [18.360–81.594] | 96.080 [92.470–257.013] | 320.610 | 184.5 [180–355] |
+| 700/s B | 0.254 | 8.741 [8.030–136.404] | 24.673 [23.921–181.611] | 265.813 | 57 [55–282] |
+| 2,000/s A | 105.373 | 178.446 [168.647–287.791] | 190.300 [181.773–304.115] | 307.594 | 772.5 [740–1,232] |
+| 2,000/s B | 22.176 | 80.973 [78.592–97.356] | 96.675 [91.669–111.826] | 115.709 | 409 [386–464] |
+| 500/s A | 0.276 | 0.401 [0.388–0.413] | 0.855 [0.780–0.929] | 13.840 | 15.5 [14–17] |
+| 500/s B | 0.265 | 0.401 [0.399–0.404] | 8.985 [7.379–10.592] | 29.375 | 28 [25–31] |
+| Burst A | 266.608 | 451.341 [450.372–452.310] | 466.064 [465.122–467.006] | 470.592 | 2,899.5 [2,898–2,901] |
+| Burst B | 263.176 | 447.698 [437.804–457.593] | 483.162 [473.667–492.658] | 496.603 | 2,899 [2,898–2,900] |
+
+Seven of eight adjacent primary pairs improved for each of p95, p99 and queue HWM; the adverse B run retains its **136.404 ms p95**.
+Primary median queue byte HWM was 342,233.5→247,045; pressure was 1,429,283.5→756,662.5 bytes.
+The short-history regression is real: 500/s p99 rose **0.85→8.99 ms**, and burst p99 worsened.
+Both short workloads wrote **12→16 Parquet files**, with declared session bytes **1,721,500→1,768,168**.
+Sustained/pressure retained 48 Parquet files but bytes rose **5,538,462→5,542,091**. Grouping is not free.
+
+### Inclusive cost and offered versus achieved load
+
+All entries are per-run medians. Setup is recorder construction, before producer timing;
+producer includes schedule sleeps, validation/accounting and offers; drain includes sealing.
+Achieved delivery rates divide the complete delivery count by producer+drain, or by
+setup+producer+drain in the final column. They exclude input admission and later verification.
+
+| Offered load | Setup ms A→B | Producer ms A→B | Drain/seal ms A→B | Through-seal ms A→B | Achieved/s A→B | Including setup/s A→B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 700/s | 675.741→743.439 | 6,599.098→6,599.076 | 176.827→94.774 | 6,775.845→6,694.031 | 681.834→690.167 | 618.741→620.869 |
+| 2,000/s | 671.682→718.071 | 2,309.868→2,309.763 | 291.972→159.248 | 2,601.855→2,469.012 | 1,775.657→1,871.195 | 1,407.267→1,450.674 |
+| 500/s | 664.261→732.767 | 2,902.523→2,902.671 | 125.198→81.087 | 3,027.721→2,983.758 | 479.569→486.635 | 393.285→390.713 |
+| Unpaced | 702.989→770.130 | 76.271→77.382 | 597.305→561.955 | 673.577→639.337 | 2,155.658→2,271.583 | 1,054.825→1,031.728 |
+
+Primary setup-inclusive median wall was **7.467→7.441 s**, ranges 7.436–7.701→7.417–8.002 s; B drain reached 662.337 ms.
+Pressure's scheduled span was 2.3095 s, but complete setup-inclusive wall was **3.283→3.185 s**.
+No required input was rejected or omitted. This finite 2,000/s offer is **not sustainable throughput or live capacity**.
+Schedule-lateness p99 medians were 2.451→1.400 ms at 700/s and 7.879→3.771 ms under pressure;
+worst late offers were 26.928→106.674 ms and 30.646→21.004 ms. Smaller typical queues do not eliminate producer stalls.
+
+| Load | Worker CPU s A→B | Worker lifetime wall s A→B | Process CPU s A→B | Lifetime peak RSS MiB A→B |
+| --- | ---: | ---: | ---: | ---: |
+| 700/s | 3.335→3.198 | 6.770→6.687 | 5.009→4.933 | 134.088→136.486 |
+| 2,000/s | 2.144→2.017 | 2.598→2.462 | 3.402→3.316 | 134.238→136.660 |
+| 500/s | 1.114→1.087 | 3.023→2.977 | 2.202→2.238 | 117.963→117.232 |
+| Burst | 0.578→0.549 | 0.662→0.636 | 1.438→1.481 | 117.951→117.400 |
+
+Worker lifetime includes waiting and finalization, not just service; process CPU covers
+`e.record`, including setup and both threads. RSS is the process-lifetime highwater,
+including prebuilt input, not recorder allocation. The separate **one-pass startup control**
+also regressed: setup 779.702→1,136.233 ms, drain 517.662→828.830 ms,
+setup-through-seal 1,307.720→1,973.289 ms, dispatch p99 336.313→583.229 ms.
+One process per side is a control observation, not a startup distribution.
+
+### Attribution and unresolved stalls
+
+A separate instrumented timeline ran **B then A**, outside the primary population.
+A→B worker lifetime wall/CPU was **6.795/3.958→6.693/3.785 s**;
+setup 721.702→730.655 ms and drain 201.532→98.220 ms are separate.
+Within worker dispatch (excluding final teardown), flush/commit calls fell **36→9**; flush wall/CPU totals were
+**417.450/341.793→310.281/258.057 ms**, commit **110.167/62.907→48.474/28.984 ms**.
+A had three 12-consecutive-delivery flush clusters at D1525–1536, D3061–3072 and D4597–4608;
+B had nine grouped calls, including D2962, D3006 and D3050 around the unchanged D3000 checkpoint.
+Periodic CP-save inclusive worker totals were **100.29→99.116 ms**, excluding final D4620.
+Raw-service wall/CPU was 1,315.437/1,265.092→1,189.299/1,149.681 ms;
+event-service was 2,245.117/2,138.344→2,153.225/2,073.958 ms. Nested timings overlap.
+During dispatch, each side made 44 file and 44 directory fsyncs: wall totals were respectively
+**6.894→6.902 ms** and **0.307→0.328 ms**, excluding internal SQLite sync.
+Raw tell calls fell **9,239→0**; wall totals were raw gzip **331.063→334.312 ms**,
+raw lexical **286.063→288.395 ms**, normalized lexical **554.590→558.541 ms** and worker GC pauses **2.956→1.870 ms**.
+Wall-minus-CPU gaps can include waits, GIL contention and scheduling; the timeline perturbs timing and proves neither attribution nor a trend.
+The first A worker Parquet import cost 40.412 ms; B moved a 31.939 ms import into pre-lease setup: relocation, not elimination.
+
+An earlier, heavier main-engine probe recorded **six raw file writes over 1 ms**, maximum **72.863 ms wall / approximately 0.08 ms CPU**;
+these six stalls in one trace are not a trend.
+Every such write aligned with a file-buffer rollover in an independent same-layout replay.
+An isolated buffer test observed **660→39 underlying file-position advances** before close with 4 KiB→64 KiB buffering,
+excluding forced disk-accounting refresh. These observations support reducing flush bursts and buffered-write exposure,
+not identifying the OS/filesystem cause of every wall stall. The historical **4,834.449 ms** outlier is **not reproduced or solved**:
+B3 had one 2,596,654-byte raw file, below 16 MiB rotation; total worker CPU 3.013 s was below its 4.718 s raw-service maximum.
+This rules out pure worker CPU and raw rotation for that stall, not which blocking call caused it.
+
+Separate recorder-only tracing began **after admission**, included setup and stopped after `e.record`;
+A/B peaks were **43,267,317 / 43,193,675 bytes**: Python allocations excluding preexisting input/native allocations, **not RSS**.
+Tracing perturbed both dispatch maxima above two seconds (**2,036.51 / 2,084.07 ms**); these are not pooled latency evidence.
+
+### Exact evidence and reproduction
+
+Independent read-only auditing imported **no `src` or `tools` code**. SQLite/gzip/pyarrow inspection checked all normalized columns,
+ordered rows, raw indexes, direct raw/checkpoint/auxiliary bytes, and independently expanded ordered logical CP+auxiliary digests.
+All **48 stores / 41 comparisons** agreed within schedule cohorts; normalized grouping and derived index/catalog bytes could differ.
+Totals: 156,656 raw / 157,176 deliveries and events / 8,534 logical CP. Twelve full controls (six workloads per engine:
+startup/forced/steady/burst/sustained/deep) retained **8,100 deliveries / 3,331 logical CP per side** and
+**120 strict raw/normalized end→zero→middle→continuation→end outcomes**. Cross-reading in **both directions**
+gave 120 more outcomes with every store byte unchanged. Production replay is not an independent reducer oracle.
+Ordered-input and logical CP+auxiliary SHA-256 values in [Evidence scope](#evidence-scope) remain exact, including sustained input
+`c7840421679108aef696c5b0693d9b83b96545ad243ae01cf90f800d741105b7` (9,240 framed records / 11,229,027 encoded bytes).
+Independently decoded sustained all-column normalized rows: `063ee4b4d4a8a9a4f71d0da316e9092eb8410cceb711bb7229afe130176deb29`.
+
+Run from B's checkout with its locked `.venv`; fresh roots use the unchanged reviewed driver/generator/helper hashes above.
+CWD selects the engine before candidate-side tools; stdin avoids script-directory precedence.
+Admission hashes the complete prefix; `Digest` adds the exact continuation suffix. For pressure, **only rate,
+configuration `offered_rate_per_second`, and provenance `offered at 700/s.`→`offered at 2000/s.` change**; inputs stay identical.
+
+```bash
+set -eo pipefail
+umask 077
+candidate=$PWD; python="$candidate/.venv/bin/python"; experiment=$(mktemp -d)
+mkdir "$experiment/A"
+git archive 2874dcc8be698c1b64906d3882f35df9333ec0eb \
+  src tests/fixtures/workstation/demo-v3.json tools/benchmark_recording.py |
+  tar -x -C "$experiment/A"
+writer_run() {
+  local side=$1 label=$2 workload=$3 rate=$4
+  local engine="$candidate"
+  if [ "$side" = A ]; then engine="$experiment/A"; fi
+  (cd "$engine"; PYTHONHASHSEED=1 PYTHONPATH="$candidate" "$python" - \
+    "$experiment/$label" "$workload" "$rate" <<'PY'
+import json, resource, sys, time
+from dataclasses import replace
+from itertools import islice
+from pathlib import Path
+from tools import benchmark_engine as e
+assert Path(e.demo.__file__).resolve().is_relative_to(Path.cwd().resolve() / "src")
+e.SAMPLE_CAPACITY = 10000
+root = e._create_output_root(Path(sys.argv[1]))
+revision = e.demo.source_tree_revision()
+value = e.workload(sys.argv[2])
+if sys.argv[3] != "default":
+    rate = sys.argv[3]
+    assert sys.argv[2] == "sustained"
+    value = replace(value, rate=int(rate),
+        config=tuple((k, rate if k == "offered_rate_per_second" else v)
+                     for k, v in value.config),
+        provenance=value.provenance.replace("offered at 700/s.", f"offered at {rate}/s."))
+source, proof = e.admit(value)
+suffix = e.Digest()
+for batch in islice(source.batches, (proof["batch_count"] - 1) // 2, None):
+    suffix.add((batch.delivery_index, batch.events))
+proof["continuation_normalized"] = suffix.report()
+report = {"engine_revision": revision, "input_proof": proof, "recording": {}}
+started = time.process_time()
+e.record(value, root, proof, revision, report["recording"])
+report["process_cpu_s"] = time.process_time() - started
+report["maxrss"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+(root / "report.json").write_text(json.dumps(report, indent=2))
+PY
+  )
+}
+for spec in primary:ABBABAABBAABABBA:sustained:default \
+  pressure:ABBABAAB:sustained:2000 steady:ABBA:steady:default burst:BAAB:burst:default; do
+  IFS=: read -r label order workload rate <<< "$spec"
+  for ((i=0; i<${#order}; i++)); do
+    writer_run "${order:i:1}" "$label-$i-${order:i:1}" "$workload" "$rate"
+  done
+done
+```
+
+For the **separate full controls**, use the same CWD/environment selection and fresh roots:
+`"$python" -c 'from tools import benchmark_engine as e; e.SAMPLE_CAPACITY=10000; raise SystemExit(e.main())' --workload "$workload" --output-root "$output"`.
+This raises the full-control cap too; plain `-m tools.benchmark_engine` retains its 2,000-sample default.
+Full replay/audit and tracing are not part of `e.record`. Local qualification: **513 selected pytest passes**, Ruff, focused mypy and clean LSP.
+No local full suite, hosted qualification, UI, provider, active Paper, PR10.1 or formal-assurance result is claimed.

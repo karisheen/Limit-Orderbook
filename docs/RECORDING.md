@@ -120,10 +120,11 @@ rejects unsupported options. Current venue constructors consume only Hyperliquid
 including `poll_interval` and `dedup_capacity` when not using defaults.
 
 Arrow's first Python-to-table conversion is also prepared with an empty table
-using the real normalized schema before the worker starts or a source can attach.
-This moves lazy conversion/dependency initialization out of the first required
-flush; preparation failure releases the active lock and remains recoverably
-incomplete, never admitting a capture that cannot encode its normalized rows.
+using the real normalized schema, and `pyarrow.parquet` is imported, before the
+worker starts or a source can attach. This moves lazy conversion/dependency
+initialization out of the first required flush; preparation failure releases the
+active lock and remains recoverably incomplete, never admitting a capture that
+cannot encode its normalized rows.
 
 `code_revision`, `provenance`, `license`, and `clock_id` must be nonempty strings of
 at most 4,096 characters. Initialization bounds the complete encoded metadata to
@@ -156,7 +157,9 @@ catalog has `sessions(session_id,path,state,created_ns,bytes)` and
 - `normalized/<stream-id-sha256-prefix>/00000001.parquet`, etc.: stream-partitioned
   Zstd Parquet. One row represents an entire delivered callback transaction;
   bounded row groups combine up to `parquet_batch_count` rows from the same stream.
-  Per-stream buffering avoids writing tiny files at each cross-stream flush.
+  Near-full stream groups may seal together as separate partition files sharing
+  one synchronous SQLite commit; first-group targets can be staggered. See
+  [writer bounds](#writer-bounds-and-checkpoint-ownership) for exact grouping rules.
   Typed columns are `delivery_index`/`event_count` (int64), `payload`
   (binary), and text `stream_id`, `instrument_id`, `venue`, `ingest_ordinal`,
   `receive_wall_ns`, `receive_mono_ns`, `source_mode`, `segment_id`, `payload_kind`.
@@ -523,6 +526,35 @@ nor its manifest is relabeled complete.
 | History query result ceiling | 10,000 envelopes |
 | Manifest / retained gap evidence | 16 MiB / 1,024 gaps |
 
+For Parquet row cap `C >= 16`, first-group planning uses `d = C // 16`.
+When an unplanned stream reaches `C - d` pending rows, all unplanned streams
+already at least `C - d - 1` rows form cohorts of up to four in pending-stream
+order. This includes both startup and dynamically registered streams, not idle
+registered streams. With `K` cohorts, zero-based cohort `j` receives target
+`C - (j * d) // max(1, K - 1)`: one cohort stays at `C`; multiple cohorts span
+exactly `C` through `C - d`. Any flush consumes that stream's first-group plan,
+including global-pressure or final flushes; subsequent targets are `C`.
+
+A stream-triggered flush also selects up to three pending peers exactly one row
+short of their own target (or `C` if unplanned), in pending order. Up to four
+separately sealed partition files therefore share one synchronous SQLite commit,
+without adding a timer, sleep or wait for more rows. The earliest planned target
+is `C - C // 16`, with a peer eligible one row earlier (120/119 at the default
+128-row cap); later groups can likewise flush at `C - 1`. Caps below 16 retain
+full-cap stream-triggered groups without peer selection. Global pending count/
+byte pressure and finalization still flush **all** pending streams, including
+smaller groups. Smaller groups can increase file count and disk/metadata overhead;
+the existing file and disk limits still apply. Physical grouping/file hashes may
+change, but logical rows, delivery order, schema and publication semantics do not.
+
+Raw member offsets and rotation use an append-byte counter advanced only after a
+full compressed-member write, rather than seeking the file position per member.
+The raw file has a 64 KiB output buffer, separate from the unchanged 4,096-item/
+128 MiB queued-plus-in-flight admission limits; it is not extra queue capacity.
+A short raw write is a terminal writer failure, not a partial accepted frame.
+Rotation/final sealing still flushes, fsyncs and renames the raw file; buffering
+does not change the publication fence or power-loss limits below.
+
 Reader caches separately bound raw frames, Parquet row groups, decoded source
 batches, checkpoint evidence and auxiliary state (five caches, at most 160 MiB
 accounted total with defaults). Checkpoint row blocks and decoded reference
@@ -573,7 +605,9 @@ ordinarily refreshed from filesystem usage at most once per second. Initializati
 and finalization explicitly reconcile actual usage after their files are settled,
 so unused SQLite/compression reservations cannot falsely exhaust the manifest's
 budget. Reservations reduce the remaining free-space ledger immediately, avoiding
-a `statvfs` call per tiny raw row. External writers can change disk space between
+a `statvfs` call per tiny raw row. Buffered raw output is flushed before each
+actual disk-ledger refresh, so measured file sizes replace reservations without
+omitting buffered bytes. External writers can change disk space between
 refreshes; OS write failures remain capture failures.
 Retention runs before starting a new capture, comparing actual managed filesystem
 bytes (including manifests, initialization metadata and root catalog overhead),
