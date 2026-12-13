@@ -1,5 +1,7 @@
 # Architecture roadmap
 
+[Phase III — Formal correctness inventory](FORMAL_CORRECTNESS.md): prioritized invariants, independent evidence and bounded verification milestones.
+
 ## Phase II.1 writer-tail latency
 
 **Retained decision:** keep the bounded, single-owner Python writer and exact ordered evidence; retain `c362e6b3bb` over qualified baseline `2874dcc8be698c1b64906d3882f35df9333ec0eb`. Measured workstation source SHA-256 is `209912fc71de6ccb70c661f720459078e2047723447729327d367e5039c78db0`. Phase II.1 adds explicit raw byte offsets, settled **64 KiB** buffered writes and pre-admission Parquet module preparation. Spread only near-full first groups over the final 1/16 of the count cap in four-stream cohorts, and co-seal at most three one-row-short peers with a count-triggered stream; later groups use the normal cap. Weak checkpoint identity anchors, identity-based auxiliary reuse and Arrow empty-table conversion already existed; they are not Phase II.1 optimizations. The new changes reduce redundant work and synchronized seals, not required evidence. [Measurements, protocol and full distributions](CORE_PERFORMANCE.md#phase-ii1-writer-tail-latency) and [writer bounds and checkpoint ownership](RECORDING.md#writer-bounds-and-checkpoint-ownership) own the details.
