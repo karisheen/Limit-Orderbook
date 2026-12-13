@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
-import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries, PriceScaleMode, createChart } from 'lightweight-charts';
+import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSeries, LineStyle, PriceScaleMode, createChart } from 'lightweight-charts';
 import type { IChartApi, ISeriesApi, LineData, HistogramData, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
 import type { Frame, Instrument } from './api';
 import { useCandleHistory } from './candle-api';
@@ -249,7 +249,9 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
         fontFamily: palette.font, fontSize: 12, attributionLogo: true,
         panes: { enableResize: true, separatorColor: palette.border, separatorHoverColor: palette.text } },
       grid: { vertLines: { color: palette.grid }, horzLines: { color: palette.grid } },
-      crosshair: { mode: CrosshairMode.Normal },
+      // One continuous time guide through every study. Chromium can raster
+      // dash endpoints differently on fresh and resumed marker overlays.
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { style: LineStyle.Solid, color: palette.text } },
       rightPriceScale: { borderColor: palette.border, minimumWidth: 80 },
       timeScale: { borderColor: palette.border, timeVisible: true, secondsVisible: false, barSpacing: saved?.barSpacing ?? 8, minBarSpacing: 2,
         maxBarSpacing: 36, rightOffset: callbacks.current.rightOffset, shiftVisibleRangeOnNewBar: false },
@@ -362,6 +364,7 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
         layout: { background: { type: ColorType.Solid, color: colors.background }, textColor: colors.text, fontFamily: colors.font,
           panes: { separatorColor: colors.border, separatorHoverColor: colors.text } },
         grid: { vertLines: { color: colors.grid }, horzLines: { color: colors.grid } },
+        crosshair: { vertLine: { color: colors.text } },
         rightPriceScale: { borderColor: colors.border }, timeScale: { borderColor: colors.border },
       });
       price.applyOptions({ upColor: colors.up, downColor: colors.down, wickUpColor: colors.up, wickDownColor: colors.down });

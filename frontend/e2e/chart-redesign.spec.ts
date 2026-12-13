@@ -640,6 +640,7 @@ test('offscreen price presentation stops painting and history requests while nat
   const contextReply = page.waitForResponse(response => response.url().endsWith('/api/v1/positioning') && response.ok());
   await price.getByRole('button', { name: 'OI & funding', exact: true }).click();
   await contextReply;
+  await expect(plot).toHaveAttribute('data-positioning-pane-count', '2');
   await plot.scrollIntoViewIfNeeded();
   await page.mouse.move(0, 0);
   await plot.press('Home');
@@ -669,6 +670,7 @@ test('offscreen price presentation stops painting and history requests while nat
   await plot.scrollIntoViewIfNeeded();
   await resumed;
   await expect(price).toHaveAttribute('data-presentation-active', 'true');
+  await expect(plot).toHaveAttribute('data-positioning-pane-count', '2');
   await expect(price.locator('.price-chart__legend')).toHaveText(readout!);
   await expect(price.getByRole('button', { name: 'Latest', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await settlePriceLayout(page);
