@@ -144,6 +144,40 @@
 .placed-surface.native-surface .evidence pre { overflow: auto; max-height: 45vh; }
 .placed-surface.native-surface :is(button, summary, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .native-chart-workspace[data-maximized]:not([data-maximized=""]) .native-book-tape > .placed-surface-anchor { flex: 1; }
+/* Fixed columns keep incoming live rows from moving their neighbours. Long
+   native decimals wrap locally rather than disappearing or widening the desk. */
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface :is(.ladder-scroll, .tape-scroll) { scrollbar-gutter: stable; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface :is(.depth-ladder .ladder, .tape-scroll table) { table-layout: fixed; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .depth-ladder .ladder th:first-child { width: 16%; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .depth-ladder .ladder th:not(:first-child) { width: 42%; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .depth-ladder .ladder :is(th, td) { height: 20px; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .dom-aligned .number { flex-shrink: 1; white-space: normal; overflow-wrap: anywhere; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .tape-scroll th:nth-child(1) { width: 23%; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .tape-scroll th:nth-child(2) { width: 24%; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .tape-scroll th:nth-child(3) { width: 23%; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .tape-scroll th:nth-child(4) { width: 30%; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .tape-scroll :is(th, td, button) { white-space: normal; overflow-wrap: anywhere; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface :is(.tape-counts, .freshness) { font-size: 11px; line-height: 15px; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .tape-latest { font-variant-numeric: tabular-nums; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface :is(.depth-ladder, .tape-panel) > .panel-heading { background: var(--bg-surface); }
+/* Compact live-only chrome reserves the sidecar for native touches and prints.
+   Expanded disclosures remain in normal flow and scroll inside their own pane. */
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .dom-toolbar { min-height: 26px; gap: 2px 10px; padding-block: 1px; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .dom-status { margin-right: auto; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .dom-coverage { min-width: 0; font-size: 11px; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface :is(.dom-coverage, .tape-coverage) > summary { min-height: 24px; box-sizing: border-box; padding-block: 4px; cursor: pointer; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .dom-coverage[open] { flex-basis: 100%; order: 1; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .dom-coverage-content { max-height: 160px; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; border-top: 1px solid var(--border); }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .dom-coverage-content code { white-space: normal; overflow-wrap: anywhere; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .dom-touch-strip { gap: 1px 10px; padding-block: 2px; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .dom-native-spread { padding-block: 1px 2px; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .tape-coverage { flex: none; min-width: 0; color: var(--text-secondary); font: 11px/15px var(--font-ui); border-bottom: 1px solid var(--border); }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .tape-coverage > summary { padding-inline: 5px; overflow-wrap: anywhere; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .depth-ladder .ladder :is(th, td) { white-space: normal; overflow-wrap: anywhere; }
+.terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface .depth-ladder .ladder:has(th:nth-child(4)) th:not(:first-child) { width: 28%; }
+@media (pointer: coarse) {
+  .terminal[data-display-only="true"]:has(.price-chart[data-display-live]) .placed-surface.native-surface :is(.dom-coverage, .dom-settings, .tape-coverage, .tape-settings) > summary { min-height: 32px; }
+}
 @media (max-width: 965px) {
   .native-book-tape > .placed-surface-anchor:has(> .placed-surface > :is(.dom-pane, .tape-pane):not([hidden])) { flex: 1; }
   .native-stage-slot .native-chart-content,

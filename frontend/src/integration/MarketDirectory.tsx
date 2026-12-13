@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
-import type { Frame } from '../api';
+import type { Frame, Instrument } from '../api';
 import { label, venueLabel } from '../format';
 import { displayOnly } from '../display-mode';
 import { selectableInstrument } from '../instrument-metadata';
@@ -41,7 +41,13 @@ function ReadinessLanes({ readiness, connected, live, receivedAt, now, compact =
     {(['book', 'trades'] as const).map(kind => {
       const channel = displayedChannel(readiness?.[kind], live, receivedAt, now);
       const eligible = connected && !unavailable && channel?.eligible === true && channel.state === 'current';
-      return <span key={kind} data-readiness-channel={kind} data-state={unavailable ? 'unavailable' : !channel ? 'not-checked' : connected ? channel.state : 'disconnected'} data-eligible={eligible} data-observation-age-ns={channel?.age_ns ?? undefined} className={eligible ? 'positive' : 'warning'}>{unavailable ? `${kind === 'book' ? 'Book' : 'Trades'} unavailable · display budget` : channelObservation(channel, kind, connected)}</span>;
+      const name = kind === 'book' ? 'Book' : 'Trades';
+      const description = unavailable ? `${name} unavailable · display budget` : channelObservation(channel, kind, connected);
+      const state = !connected ? 'disconnected' : !channel ? 'not checked' : channel.state === 'current' && !channel.eligible ? 'degraded' : channel.state;
+      const text = displayOnly && compact && !unavailable
+        ? `${name} ${state}${channel?.last_observed_mono_ns != null ? ` · ${observationAge(channel.age_ns)}` : ' · unobserved'}`
+        : description;
+      return <span key={kind} title={description} aria-label={description} data-readiness-channel={kind} data-state={unavailable ? 'unavailable' : !channel ? 'not-checked' : connected ? channel.state : 'disconnected'} data-eligible={eligible} data-observation-age-ns={channel?.age_ns ?? undefined} className={eligible ? 'positive' : 'warning'}>{text}</span>;
     })}
     {!compact && readiness && [...new Set([...readiness.book.reasons, ...readiness.trades.reasons].map(traderReason))].map(reason => <small key={reason}>{reason}</small>)}
   </div>;
@@ -58,9 +64,14 @@ function HistoricalReadinessLanes({ observation, now }: { observation: RetainedM
 
 /** Only already admitted lanes; rendering this band never acquires data. */
 export function MarketReadinessBand() {
-  const { terminal, connected } = useNativeTerminal();
+  const { terminal, connected, instruments } = useNativeTerminal();
   const { frame } = terminal;
   const now = useObservationNow(frame?.source.mode === 'live');
+  const instrumentsById = useMemo(() => {
+    const byId = new Map<string, Instrument>();
+    if (displayOnly) for (const item of instruments) byId.set(item.instrument_id, item);
+    return byId;
+  }, [instruments]);
   if (!frame || frame.source.mode !== 'live') return null;
   const ids = [...new Set([frame.selection.instrument_id, ...(frame.selection.comparison_ids ?? [])].filter((id): id is string => !!id))];
   const budget = displayOnly ? frame.budget : undefined;
@@ -73,10 +84,17 @@ export function MarketReadinessBand() {
         {!budget ? 'Display budget unavailable' : !connected ? `Last budget: ${budget.state} · expiry unavailable while disconnected` : `Budget ${budget.state === 'open' && remaining === 0 ? 'expired' : label(budget.state)}${budget.state === 'open' && remaining !== null && remaining > 0 ? ` · expires in ${Math.ceil(remaining)}s` : ''}`}
       </span>
     </div>}
-    {ids.map(id => <div className="market-readiness-lane" key={id} data-readiness-instrument-id={id}>
-      <strong>{id === frame.selection.instrument_id ? 'Primary' : 'Comparison'} · {id}</strong>
-      <ReadinessLanes readiness={frame.market_readiness?.find(row => row.instrument_id === id)} connected={connected} unavailable={!budgetAvailable || !!budget?.blocked[id.slice(0, id.indexOf(':'))]} live receivedAt={terminal.frameReceivedAt} now={now} />
-    </div>)}
+    {ids.map(id => {
+      const instrument = instrumentsById.get(id);
+      return <div className="market-readiness-lane" key={id} data-readiness-instrument-id={id}>
+        <strong title={id}>{id === frame.selection.instrument_id ? 'Primary' : 'Comparison'} · {instrument ? `${instrument.native_symbol} · ${venueLabel(instrument.venue)}` : id}</strong>
+        <ReadinessLanes readiness={frame.market_readiness?.find(row => row.instrument_id === id)} connected={connected} unavailable={!budgetAvailable || !!budget?.blocked[id.slice(0, id.indexOf(':'))]} compact={displayOnly} live receivedAt={terminal.frameReceivedAt} now={now} />
+      </div>;
+    })}
+    {displayOnly && <span className="display-session-timing" title="Native publish-to-browser-paint acknowledgement upper bound, rounded upward. Includes transport, browser scheduling and acknowledgement return; not exchange-to-display market latency.">
+      ACK {connected && budgetAvailable && frame.telemetry.publish_to_ack_upper_bound_ms !== null ? `≤ ${Math.ceil(frame.telemetry.publish_to_ack_upper_bound_ms)} ms` : 'unavailable'} · not market latency
+    </span>}
+    {displayOnly && budget && (budget.state !== 'open' || remaining === 0) && <span className="display-session-recovery warning">Live budget ended · choose offline Data source; Reconnect cannot renew it.</span>}
   </section>;
 }
 

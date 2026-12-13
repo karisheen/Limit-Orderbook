@@ -19,6 +19,7 @@ import StatusBar from "@/components/StatusBar";
 import { GridWorkspace } from "../../grid/GridWorkspace";
 import { NativeControls, NativeChartArea, NativeTools } from "../../integration/NativePanels";
 import { useNativeTerminal } from "../../integration/NativeContext";
+import { QuoteRibbon } from "../../integration/QuoteRibbon";
 import { TaskRail } from "../../navigation/TaskRail";
 import { FunctionDirectory } from "../../navigation/FunctionDirectory";
 import { DESTINATIONS } from "../../navigation/commands";
@@ -74,6 +75,9 @@ function SessionTerminal() {
   const destinationLabel = displayOnly && destination === "capture" ? "Replay" : DESTINATIONS.find(item => item.id === destination)!.label;
   const [layoutHost, setLayoutHost] = useState<HTMLElement | null>(null);
   const [inspectorHost, setInspectorHost] = useState<HTMLElement | null>(null);
+  const [workspaceControlsOpen, setWorkspaceControlsOpen] = useState(false);
+  const workspaceControls = useRef<HTMLDivElement>(null);
+  const workspaceControlsToggle = useRef<HTMLButtonElement>(null);
   const [pageHost, setPageHost] = useState<HTMLElement | null>(null);
   const [request, setRequest] = useState<ControlRequest | null>(null);
   const [viewRequest, setViewRequest] = useState<ViewRequest | null>(null);
@@ -180,6 +184,10 @@ function SessionTerminal() {
   }, [terminal.frame, connected, usable]);
 
   const onCommand = useCallback((command: ShellCommand) => {
+    if (displayOnly && command.kind === "control" &&
+      (command.control === "presets" || command.control === "layouts" || command.control === "display")) {
+      setWorkspaceControlsOpen(true);
+    }
     if (displayOnly && (
       command.kind === "destination" && (command.destination === "simulation" || command.destination === "research")
       || command.kind === "panel" && command.tab !== "context" && command.tab !== "analytics"
@@ -229,6 +237,18 @@ function SessionTerminal() {
   }, [docketActive, analytical, analyticalDocketHost, captureDocketHost, selection]);
 
   useEffect(() => {
+    if (!displayOnly) return;
+    const narrow = window.matchMedia("(max-width: 965px)");
+    const preserveControlFocus = () => {
+      if (narrow.matches && workspaceControls.current?.contains(document.activeElement)) {
+        setWorkspaceControlsOpen(true);
+      }
+    };
+    narrow.addEventListener("change", preserveControlFocus);
+    return () => narrow.removeEventListener("change", preserveControlFocus);
+  }, []);
+
+  useEffect(() => {
     void useUIStore.persist?.rehydrate();
   }, []);
 
@@ -251,16 +271,37 @@ function SessionTerminal() {
         </div>
         <FunctionDirectory onCommand={onCommand} chartAvailable={chartAvailable}
           scope={usable && terminal.frame ? `${terminalSourceLabel(terminal.frame.source)} · ${instrument?.native_symbol ?? "Market unavailable"} · ${terminal.frame.status}${terminal.frame.replay ? ` · D${terminal.frame.replay.cursor.delivery_index}` : ""}` : "No current market evidence"} />
-        <div className="analytical-layout-row" hidden={!analytical && destination !== "simulation"}>
-          <div className="command-layout-host" ref={setLayoutHost} hidden={!analytical} />
-          <div className="analytical-presentation-controls">
-            <PrecisionControls />
-            <label className="analytical-side-choice" hidden={!analytical}><span>Side evidence</span><select aria-label="Side evidence" title={sideEvidenceNotice} disabled={nativeInspection || !sidePanelsAvailable} value={sideEvidence} onChange={event => setSideChoice(event.target.value as "display" | "native")}><option value="display">Display book &amp; tape</option><option value="native" aria-label="Native book & tape · selected primary only" disabled={!preferences.rightOpen}>Native primary only{!preferences.rightOpen ? " · unavailable" : ""}</option></select></label>
+        {displayOnly && <button ref={workspaceControlsToggle} type="button" className="command-workspace-toggle"
+          aria-label="Workspace controls" aria-expanded={workspaceControlsOpen} aria-controls="command-workspace-controls"
+          onKeyDown={event => {
+            if (workspaceControlsOpen && event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              setWorkspaceControlsOpen(false);
+            }
+          }}
+          onClick={() => setWorkspaceControlsOpen(open => !open)}>Workspace <span aria-hidden="true">{workspaceControlsOpen ? "−" : "+"}</span></button>}
+        <div ref={workspaceControls} id="command-workspace-controls" className="command-workspace-controls"
+          data-expanded={workspaceControlsOpen}
+          onKeyDown={event => {
+            if (!displayOnly || event.defaultPrevented || event.key !== "Escape" ||
+              !window.matchMedia("(max-width: 965px)").matches) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setWorkspaceControlsOpen(false);
+            workspaceControlsToggle.current?.focus({ preventScroll: true });
+          }}>
+          <div className="analytical-layout-row" hidden={!analytical && destination !== "simulation"}>
+            <div className="command-layout-host" ref={setLayoutHost} hidden={!analytical} />
+            <div className="analytical-presentation-controls">
+              <PrecisionControls />
+              <label className="analytical-side-choice" hidden={!analytical}><span>Side evidence</span><select aria-label="Side evidence" title={sideEvidenceNotice} disabled={nativeInspection || !sidePanelsAvailable} value={sideEvidence} onChange={event => setSideChoice(event.target.value as "display" | "native")}><option value="display">Display book &amp; tape</option><option value="native" aria-label="Native book & tape · selected primary only" disabled={!preferences.rightOpen}>Native primary only{!preferences.rightOpen ? " · unavailable" : ""}</option></select></label>
+            </div>
           </div>
-        </div>
-        <div className="command-utilities">
-          <div className="command-inspector-host" ref={setInspectorHost} hidden={!analytical} />
-          <DisplayControls request={request} />
+          <div className="command-utilities">
+            <div className="command-inspector-host" ref={setInspectorHost} hidden={!analytical} />
+            <DisplayControls request={request} />
+          </div>
         </div>
       </header>
       <div className="terminal-body">
@@ -277,6 +318,7 @@ function SessionTerminal() {
                 onContinue={continueHandoff} />}
             </TopBar>
           </div>
+          {displayOnly && terminal.selectionMode === "live" && <QuoteRibbon onOpen={() => setRequest({ control: "instrument" })} />}
           <main ref={main} className="task-stage" aria-label={destinationLabel} tabIndex={-1}>
             <div className="analytical-docket-layout" hidden={!analytical}>
             <div className="analytic-workspace" hidden={!analytical}>

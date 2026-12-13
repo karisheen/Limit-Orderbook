@@ -28,6 +28,8 @@
 .command-context strong { color: var(--text-primary); font-weight: 500; }
 .command-context > span { border-left: 1px solid var(--border); padding-left: 8px; }
 .command-header .function-directory-trigger { background: var(--bg-surface); }
+.command-workspace-controls { display: contents; }
+.command-workspace-toggle { display: none; }
 .command-layout-host { min-width: 0; margin-left: auto; }
 .command-inspector-host { display: flex; align-items: center; flex: none; flex-wrap: wrap; gap: 4px; min-width: 0; border-radius: var(--radius-sm); background: var(--bg-surface); }
 .command-utilities { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 5px; margin-left: auto; min-width: 0; max-width: 100%; }
@@ -201,4 +203,56 @@
   .terminal-shell:is([data-destination="simulation"], [data-destination="research"]) .native-tools-content { overflow: visible; }
   .terminal-shell:is([data-destination="simulation"], [data-destination="research"]) .research-scroll { overflow: visible; }
   .session-band :is(.native-control-body, .workspace-configuration-body, .source-inspector-body) { max-height: 65dvh; }
+}
+
+/* Display-only phones lead with source, exact market and price. Workspace
+   preferences remain mounted and keyboard-addressable behind one disclosure. */
+@media (max-width: 965px) {
+  .terminal-shell[data-display-only="true"] .command-header {
+    grid-template-columns: minmax(0, 1fr) max-content max-content;
+    column-gap: 6px;
+  }
+  .terminal-shell[data-display-only="true"] .command-header .command-brand { grid-column: 1; grid-row: 1; }
+  .terminal-shell[data-display-only="true"] .command-header .function-directory-trigger { grid-column: 2; grid-row: 1; min-height: 32px; }
+  .terminal-shell[data-display-only="true"] .command-workspace-toggle {
+    display: inline-flex;
+    grid-column: 3;
+    grid-row: 1;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 32px;
+    padding: 4px 7px;
+    border: 1px solid var(--control-edge);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: 500 11px var(--font-ui);
+    cursor: pointer;
+  }
+  .terminal-shell[data-display-only="true"] .command-workspace-toggle:hover { background: var(--bg-hover); }
+  .terminal-shell[data-display-only="true"] .command-workspace-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .terminal-shell[data-display-only="true"] .command-workspace-controls {
+    display: none;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    min-width: 0;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-muted);
+  }
+  .terminal-shell[data-display-only="true"] .command-workspace-controls[data-expanded="true"] { display: flex; flex-direction: column; gap: 6px; }
+  .terminal-shell[data-display-only="true"] .command-header .analytical-layout-row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    margin: 0;
+  }
+  .terminal-shell[data-display-only="true"] .command-header .analytical-presentation-controls { display: flex; justify-content: space-between; flex-wrap: wrap; }
+  .terminal-shell[data-display-only="true"] .command-header .command-utilities { display: flex; justify-content: space-between; margin: 0; }
+  .terminal-shell[data-display-only="true"] .command-header .command-inspector-host { flex: 1 1 auto; }
+  .terminal-shell[data-display-only="true"] .command-header .global-display-controls { margin-left: auto; }
+  .terminal-shell[data-display-only="true"] .command-header .analytical-side-choice { flex: 0 1 auto; }
+  .terminal-shell[data-display-only="true"] .command-header .analytical-side-choice select { flex: none; width: 156px; }
+  .terminal-shell[data-display-only="true"] .command-workspace-controls :is(button, select, summary) { min-height: 32px; }
 }

@@ -1,0 +1,88 @@
+.quote-ribbon {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  height: 50px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+}
+.quote-ribbon-controls {
+  display: flex;
+  flex: 0 0 72px;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+}
+.quote-ribbon button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+.quote-ribbon button:hover { background: var(--bg-hover); }
+.quote-ribbon button:focus-visible,
+.quote-ribbon-rail:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.quote-ribbon-open {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 12px;
+  font-weight: 600;
+}
+.quote-ribbon-count { color: var(--text-secondary); font-size: 9px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.quote-ribbon-scroll-controls { display: flex; flex: 0 0 24px; }
+.quote-ribbon-scroll-controls button { flex: 1; min-width: 24px; padding: 0; color: var(--text-secondary); font-size: 19px; line-height: 24px; }
+.quote-ribbon-scroll-controls .quote-ribbon-selected { color: var(--text-accent); font-size: 15px; }
+.quote-ribbon button:disabled { cursor: default; }
+.quote-ribbon-controls button:disabled { color: var(--text-muted); }
+.quote-ribbon-rail {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--control-edge) transparent;
+}
+.quote-ribbon-rail::-webkit-scrollbar { height: 3px; }
+.quote-ribbon-rail::-webkit-scrollbar-thumb { background: var(--control-edge); }
+.quote-ribbon .quote-ribbon-market {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  min-width: 156px;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border-right: 1px solid var(--border-muted);
+  text-align: left;
+  white-space: nowrap;
+}
+.quote-ribbon-market[aria-pressed="true"] { box-shadow: inset 0 2px var(--accent); background: var(--bg-surface); }
+.quote-ribbon-market[aria-pressed="true"] .quote-ribbon-identity strong { color: var(--text-accent); }
+.quote-ribbon-identity { display: flex; align-items: baseline; gap: 5px; line-height: 12px; }
+.quote-ribbon-identity strong { font-size: 11px; font-weight: 650; }
+.quote-ribbon-market-type { color: var(--text-secondary); font-size: 9px; text-transform: capitalize; }
+.quote-ribbon-venue { display: flex; align-items: center; gap: 4px; color: var(--text-secondary); font-size: 10px; line-height: 12px; }
+.quote-ribbon-venue .venue-logo { padding: 0; border-radius: 2px; }
+.quote-ribbon-value { display: flex; align-items: baseline; gap: 3px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.quote-ribbon-mid-label { color: var(--text-secondary); font-size: 10px; }
+.quote-ribbon-value strong { color: var(--text-primary); font: 600 13px/16px var(--font-mono); }
+.quote-ribbon-value strong[data-direction="up"] { color: var(--buy); }
+.quote-ribbon-value strong[data-direction="down"] { color: var(--sell); }
+.quote-ribbon-direction { flex: 0 0 9px; color: var(--text-secondary); font-size: 11px; text-align: center; }
+.quote-ribbon-age { margin-left: auto; color: var(--text-secondary); font-size: 9px; text-transform: capitalize; }
+.quote-ribbon-market:is([data-quote-state="blocked"], [data-quote-state="stale"], [data-quote-state="recovering"], [data-quote-state="unavailable"]) .quote-ribbon-age { color: var(--warn); }
+.quote-ribbon-empty { align-self: center; padding: 8px 12px; color: var(--text-secondary); font-size: 11px; }

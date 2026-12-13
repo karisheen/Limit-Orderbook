@@ -16,6 +16,7 @@
   font-variant-numeric: tabular-nums;
 }
 .price-chart[hidden] { display: none; }
+.price-chart__secondary[hidden] { display: none; }
 .price-chart button, .price-chart input {
   min-height: 26px;
   padding: 2px 6px;
@@ -153,6 +154,36 @@
 .analytical-precision__options select { min-height: 26px; color: var(--text-primary); background: var(--bg-panel-alt); border: 1px solid var(--control-edge); font: inherit; }
 .analytical-precision__options small { font-size: 11px; line-height: 1.4; }
 .analytical-precision :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* Live display keeps evidence available below, never on top of, the price canvas. */
+.price-chart[data-display-live] .price-chart__heading { grid-template-columns: minmax(0, 1fr) auto; padding-block: 3px; }
+.price-chart[data-display-live] .price-chart__origin { grid-column: 1 / -1; grid-row: 2; display: flex; border: 0; padding: 0; min-height: 16px; gap: 0 10px; }
+.price-chart[data-display-live] .price-chart__desk-actions { grid-column: 2; grid-row: 1; background: transparent; }
+.price-chart[data-display-live] .price-chart__status { flex: 0 0 25ch; text-align: right; font-variant-numeric: tabular-nums; }
+.price-chart[data-display-live] .price-chart__legend { height: 28px; min-height: 28px; }
+.price-chart[data-display-live] .price-chart__value dd { min-width: 8ch; text-align: right; }
+.price-chart[data-display-live] .price-chart__secondary { flex: 0 0 100px; min-height: 0; max-height: 25%; }
+.price-chart__display-rail { display: flex; align-items: center; flex: none; gap: 4px 12px; min-height: 30px; padding: 0 8px; border-top: 1px solid var(--border-muted); background: var(--bg-surface); color: var(--text-secondary); font: 11px/16px var(--font-ui); }
+.price-chart__display-rail > * { flex-shrink: 0; }
+.price-chart__display-rail button { font-size: 11px; border-color: transparent; background: transparent; }
+.price-chart__display-rail .price-chart__retained-status { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.price-chart__display-rail a { color: var(--text-secondary); text-decoration: underline; text-underline-offset: 2px; }
+.price-chart__display-rail a:hover { color: var(--text-primary); }
+.price-chart__paging-policy { flex-basis: 100%; }
+@container (max-width: 650px) {
+  .price-chart[data-display-live] .price-chart__origin { gap: 0 8px; }
+  .price-chart[data-display-live] .price-chart__origin > :first-child { flex-basis: 100%; }
+  .price-chart[data-display-live] .price-chart__status { flex-basis: auto; margin-left: 0; text-align: left; }
+  .price-chart[data-display-live] .price-chart__display-rail { flex-wrap: wrap; gap: 0 8px; padding-block: 2px; }
+  .price-chart[data-display-live] .price-chart__retained-status { flex-basis: calc(100% - 140px); text-align: right; }
+  .price-chart[data-display-live] .price-chart__display-rail a { margin-left: auto; }
+}
+@container (max-height: 390px) {
+  .price-chart[data-display-live] .price-chart__secondary { flex-basis: 72px; }
+}
+@media (pointer: coarse) {
+  .price-chart[data-display-live] button, .price-chart[data-display-live] input,
+  .price-chart[data-display-live] summary { min-height: 32px; }
+}
 /* Horizontal controls stay a single row at every tile width. */
 .price-chart__toolbar { scroll-padding-inline: 6px; }
 @media (max-width: 700px) {
@@ -183,4 +214,13 @@
   .price-chart__secondary { flex-basis: 90px; }
   .price-chart__positioning, .price-chart__footer, .price-chart__warning { padding-left: 8px; padding-right: 8px; }
   .price-chart__print { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  /* Keep all provenance on two readable lines, rather than spending a line on
+     source alone. Action targets retain the coarse-pointer minimum above. */
+  .price-chart[data-display-live] .price-chart__heading { padding: 2px 6px; row-gap: 0; }
+  .price-chart[data-display-live] .price-chart__origin { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 0 8px; font-size: 11px; line-height: 15px; }
+  .price-chart[data-display-live] .price-chart__origin > :first-child { grid-column: 1; grid-row: 1; min-width: 0; }
+  .price-chart[data-display-live] .price-chart__origin .price-chart__status { grid-column: 2; grid-row: 1; margin-left: 0; text-align: right; }
+  .price-chart[data-display-live] .price-chart__origin .price-chart__coverage { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
 }

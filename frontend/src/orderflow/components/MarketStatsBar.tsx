@@ -9,6 +9,8 @@ import { zTone } from "./VolumeZScorePanel";
 import { useNativeTerminal } from "../../integration/NativeContext";
 import { displayMarketType, displaySymbol, displayVenue } from "@/lib/config/instruments";
 import { venueLabel } from "../../format";
+import { displayOnly } from "../../display-mode";
+import { PrimaryQuote } from "../../integration/PrimaryQuote";
 
 // ─── Market context strip ────────────────────────────────────────
 // Session-level read-outs derived from the same normalized stream
@@ -58,6 +60,15 @@ export default function MarketStatsBar() {
   const changePct = session && session.open ? (change / session.open) * 100 : 0;
   const hasSessionChange = !!session && Number.isFinite(last) && last > 0;
   const quote = instrument?.quote.ticker ?? symbol.split("/")[1] ?? "";
+
+  if (displayOnly && terminal.selectionMode === "live") return (
+    <PrimaryQuote>
+      <details className="hero-session-details" onToggle={(event) => setStatsOpen(event.currentTarget.open)}>
+        <summary>Session stats</summary>
+        {statsOpen && <SessionMetrics />}
+      </details>
+    </PrimaryQuote>
+  );
 
   return (
     <section className="hero" aria-label="Session statistics" tabIndex={0}>

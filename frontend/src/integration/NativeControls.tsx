@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ControlRequest, Destination } from '../navigation/commands';
 import '../navigation/session.css';
@@ -13,6 +13,7 @@ import { metadataNotice, nativeReadinessEvidence } from '../instrument-metadata'
 import type { ReplaySeekIntent } from './replay-position';
 import { SystemWorkbench } from './SystemWorkbench';
 import { MarketDirectory, MarketReadinessBand } from './MarketDirectory';
+import { LiveDirectory } from './LiveDirectory';
 
 const abbreviateCaptureLabel = (value: string) => value.replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, id => `${id.slice(0, 8)}…`);
 
@@ -29,6 +30,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
   const { terminal, preferences: p, updatePreferences: update, instrument: selected, instruments, connected, usable,
     selectSource: changeSource, workspace } = useNativeTerminal();
   const { catalog, frame } = terminal;
+  const liveDirectory = displayOnly && terminal.selectionMode === 'live';
   const sourceLabel = displayOnly && frame?.source.mode === 'live' && !frame.source.synthetic
     ? 'Personal live display' : terminalSourceLabel(frame?.source);
   const sourceTitle = frame ? `${frame.source.label} · ${frame.source.id}` : undefined;
@@ -56,13 +58,22 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
       update({ leftOpen: false });
       const invoker = watchlistInvoker.current;
       watchlistInvoker.current = null;
-      if (restoreFocus && invoker?.isConnected && invoker.getClientRects().length) {
+      if (restoreFocus && invoker?.isConnected && invoker !== document.body && invoker !== document.documentElement && invoker.getClientRects().length) {
         invoker.focus({ preventScroll: true });
-        return;
+        if (document.activeElement === invoker) return;
+      }
+      if (restoreFocus && liveDirectory) {
+        // The original quote can disappear or become disabled during a request.
+        // Return to a visible desk invoker before the off-screen Watchlist.
+        for (const trigger of document.querySelectorAll<HTMLElement>('#desk-markets-trigger, #quote-monitor-trigger')) {
+          if (!trigger.getClientRects().length || trigger.matches(':disabled')) continue;
+          trigger.focus({ preventScroll: true });
+          if (document.activeElement === trigger) return;
+        }
       }
     }
     if (restoreFocus) details.querySelector<HTMLElement>(':scope > summary')?.focus({ preventScroll: true });
-  }, [update]);
+  }, [update, liveDirectory]);
   useEffect(() => {
     const root = controls.current;
     if (!root) return;
@@ -72,7 +83,12 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
     const dismissOutside = (event: PointerEvent | FocusEvent) => {
       if (!(event.target instanceof Node)) return;
       for (const details of root.querySelectorAll<HTMLDetailsElement>(popovers)) {
-        if (!details.contains(event.target)) closeDetails(details, event.type === 'pointerdown' && details.contains(document.activeElement));
+        // Disabling a pending action can send focus to the document. That is
+        // not an intentional departure; actual outside focus still dismisses.
+        if (liveDirectory && details === watchlist.current && event.type === 'focusin'
+          && (event.target === document.body || event.target === document.documentElement)) continue;
+        if (!details.contains(event.target)) closeDetails(details,
+          event.type === 'pointerdown' && details.contains(document.activeElement) && !(liveDirectory && details === watchlist.current));
       }
     };
     const exclusive = (event: Event) => {
@@ -83,7 +99,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
       }
     };
     const rememberMarketInvoker = (event: MouseEvent) => {
-      const invoker = event.target instanceof Element ? event.target.closest<HTMLElement>('#desk-markets-trigger') : null;
+      const invoker = event.target instanceof Element ? event.target.closest<HTMLElement>('#desk-markets-trigger, #quote-monitor-trigger') : null;
       if (invoker) watchlistInvoker.current = invoker;
     };
     document.addEventListener('click', rememberMarketInvoker, true);
@@ -96,19 +112,52 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
       document.removeEventListener('focusin', dismissOutside);
       root.removeEventListener('toggle', exclusive, true);
     };
-  }, [closeDetails]);
+  }, [closeDetails, liveDirectory]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey
+        || (event.repeat && !(liveDirectory && event.key === 'Tab'))) return;
       const target = event.target;
+      const marketDialog = liveDirectory && watchlist.current?.open ? watchlist.current : null;
+      const documentTarget = target === document || target === document.body || target === document.documentElement;
+      const inMarketDialog = !!marketDialog && (documentTarget || target instanceof Node && marketDialog.contains(target));
       if (event.key === 'Escape') {
-        const disclosure = target instanceof Element ? target.closest<HTMLDetailsElement>('details[open]') : null;
+        // Close the innermost native disclosure first. Lost focus after a
+        // pending action must still leave Escape owned by the open dialog.
+        const nested = target instanceof Element ? target.closest<HTMLDetailsElement>('details[open]') : null;
+        const disclosure = nested ?? (inMarketDialog ? marketDialog : null);
         if (disclosure && controls.current?.contains(disclosure)) { event.preventDefault(); closeDetails(disclosure, true); }
         return;
       }
-      if (target instanceof Element && target.closest('input,select,textarea,button,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="dialog"],[role="menu"]')) return;
+      if (event.key === 'Tab' && inMarketDialog) {
+        const panel = marketDialog?.querySelector<HTMLElement>('#desk-markets-panel');
+        if (panel) {
+          const focusable = Array.from(panel.querySelectorAll<HTMLElement>('button,input,select,textarea,a[href],summary,[tabindex]'))
+            .filter(element => element.tabIndex >= 0 && !element.matches(':disabled')
+              && !element.closest('[hidden],[inert]') && element.getClientRects().length > 0
+              && getComputedStyle(element).visibility === 'visible');
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          const active = document.activeElement;
+          if (!focusable.some(element => element === active)
+            || (event.shiftKey && active === first) || (!event.shiftKey && active === last)) {
+            event.preventDefault();
+            // Let native focus reveal the destination inside the dialog's
+            // scroll area; the background document stays locked while open.
+            (event.shiftKey ? last : first)?.focus();
+          }
+        }
+        return;
+      }
+      if (event.key === '/' && inMarketDialog && documentTarget) {
+        event.preventDefault();
+        search.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (target instanceof Element && (target.closest('input,select,textarea,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="dialog"],[role="menu"]')
+        || target.closest(liveDirectory ? '[role="application"],canvas,.price-chart,.chart-panel' : 'button'))) return;
       if (event.key === '/') {
-        watchlistInvoker.current = null;
+        watchlistInvoker.current = liveDirectory && document.activeElement instanceof HTMLElement ? document.activeElement : null;
         event.preventDefault(); update({ leftOpen: true });
         if (watchlist.current) watchlist.current.open = true;
         search.current?.focus({ preventScroll: true });
@@ -116,11 +165,19 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [update, closeDetails]);
+  }, [update, closeDetails, liveDirectory]);
+  useLayoutEffect(() => {
+    if (p.leftOpen) search.current?.focus({ preventScroll: true });
+  }, [p.leftOpen, liveDirectory]);
   useEffect(() => {
     if (request?.control !== 'instrument' || handledRequest.current === request) return;
     handledRequest.current = request;
-    if (document.activeElement instanceof HTMLElement && document.activeElement.id === 'desk-markets-trigger') watchlistInvoker.current = document.activeElement;
+    // A Find handoff briefly focuses the task stage, not the market invoker.
+    // Only an explicit desk trigger owns return focus; otherwise use Watchlist.
+    const invoker = document.activeElement;
+    if (invoker instanceof HTMLElement && invoker.matches('#desk-markets-trigger, #quote-monitor-trigger')) {
+      watchlistInvoker.current = invoker;
+    }
     update({ leftOpen: true });
     if (watchlist.current) watchlist.current.open = true;
     search.current?.focus({ preventScroll: true });
@@ -194,11 +251,16 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
         return <option key={source.id} value={source.id} disabled={source.status !== 'ready' && !onDemand} title={[source.label, ...source.reasons.map(traderReason)].join('; ')}>{abbreviateCaptureLabel(source.label)} · {source.mode} · {onDemand && source.status === 'loading' ? 'on demand' : source.status}{source.synthetic ? ' · SYNTHETIC' : ''}{source.reasons.length ? ` · ${[...new Set(source.reasons.map(traderReason))].join('; ')}` : ''}</option>;
       })}</select></label>
       </div></details>
-      <span className="status muted" title="Browser-to-native transport only; source readiness and pane freshness are separate.">{displayOnly ? 'Local transport' : 'Transport'}: {terminal.connection}</span><button onClick={terminal.reconnect} aria-label="Reconnect terminal" disabled={incident?.recovery === 'choose-source'}>Reconnect</button>
+      <span className="status muted" title="Browser-to-native transport only; source readiness and pane freshness are separate.">{displayOnly ? 'Local transport' : 'Transport'}: {terminal.connection}</span><button onClick={terminal.reconnect} aria-label="Reconnect terminal" title={displayOnly ? 'Restore the local connection. Reconnecting does not renew an expired display budget or establish market readiness.' : undefined} disabled={incident?.recovery === 'choose-source'}>Reconnect</button>
       <button aria-label="Open System diagnostics" onClick={showDiagnostics}>Diagnostics</button>
-      <details ref={watchlist} className="market-directory-disclosure" open={p.leftOpen} onToggle={event => { if (event.currentTarget.open !== p.leftOpen) update({ leftOpen: event.currentTarget.open }); }}><summary onClick={() => { watchlistInvoker.current = null; }}>Watchlist</summary><div id="desk-markets-panel" className="native-control-body market-directory-popover" role="region" aria-label="Market directory">
-        <header className="market-directory-heading"><strong>Markets</strong><span className="caption">Select an exact native market · / to search</span><button aria-label="Close market directory" onClick={() => { if (watchlist.current) closeDetails(watchlist.current, true); }}>Close</button></header>
-        <MarketDirectory active={p.leftOpen} searchRef={search} onSelect={() => { if (watchlist.current) closeDetails(watchlist.current, true); }} />
+      <details ref={watchlist} className="market-directory-disclosure" open={p.leftOpen} onToggle={event => {
+        if (!event.currentTarget.open) watchlistInvoker.current = null;
+        if (event.currentTarget.open !== p.leftOpen) update({ leftOpen: event.currentTarget.open });
+      }}><summary onClick={event => { watchlistInvoker.current = event.currentTarget; }}>Watchlist</summary><div id="desk-markets-panel" className="native-control-body market-directory-popover" data-live-directory={liveDirectory || undefined} role={liveDirectory ? 'dialog' : 'region'} aria-label="Market directory">
+        <header className="market-directory-heading"><strong>Markets</strong><span className="caption">Select an exact native market · / to search</span><button aria-label="Close market directory" onClick={() => { if (watchlist.current) closeDetails(watchlist.current, true); }}>Close <kbd>Esc</kbd></button></header>
+        {liveDirectory
+          ? <LiveDirectory active={p.leftOpen} searchRef={search} onSelect={() => { if (watchlist.current) closeDetails(watchlist.current, true); }} />
+          : <MarketDirectory active={p.leftOpen} searchRef={search} onSelect={() => { if (watchlist.current) closeDetails(watchlist.current, true); }} />}
       </div></details>
     </div>
     <div className="source-banner"><strong title={sourceTitle}>{frame ? sourceLabel.toUpperCase() : 'NO ADMITTED SESSION'}</strong>{frame?.source.mode === 'live' ? <MarketReadinessBand /> : <><span className={`source-readiness ${evidence.bookObserved && frame?.health.ready && usable ? 'positive' : 'warning'}`} title="Selected native book only; not trade-stream readiness or execution support.">{!usable ? 'Book unavailable' : !evidence.bookObserved ? 'Book unobserved' : !frame?.health.ready ? 'Book observed · degraded' : frame.book?.quality.coverage.full_depth ? 'Book observed' : 'Book observed · bounded'}</span>{displayOnly && <span className="source-readiness" title="Retained non-history prints; independent from book readiness.">{!usable ? 'Trades unavailable' : evidence.tradesObserved ? 'Trades observed' : 'Trades unobserved'}</span>}<span className="source-state">{label(frame?.status ?? 'loading')}</span></>}
@@ -219,6 +281,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
         {terminal.preferenceNotice && <p role="status" className="caption" data-testid="source-preference-notice">{traderReason(terminal.preferenceNotice)}</p>}
         {displayOnly ? <p>{frame?.source.recording ? 'Registered read-only replay.' : frame?.source.synthetic ? 'Synthetic observations, not live market data.' : 'Operator-authorized personal display.'} Recording disabled. Switch between available live, demo and registered replay sources using Data source.</p>
           : <p>{frame?.source.recording ? 'Recorded source · playback provenance, not active capture' : 'Source provenance is separate from active recording.'} Inspect capture ownership in <button onClick={() => { if (sourceInspector.current) closeDetails(sourceInspector.current, true); navigate('capture'); }}>Capture &amp; Replay</button>.</p>}
+        {displayOnly && <p className="caption">Reconnect restores only the local transport; it does not renew the display budget. If the budget expires or is exhausted, use Data source for an offline demo or registered replay. Resuming live display requires a new operator-authorized session. Book and trade readiness remain independent of transport and quote monitoring.</p>}
         <p className="caption">{frame?.source.label ?? 'Opening independent session'}</p>
         <p className="source-state">{evidence.tradesObserved ? 'Trades observed' : 'Trades unobserved'} · {evidence.metadataVerified ? 'Metadata verified · pinned' : 'Metadata unverified · pinned'}</p>
         {capabilityNotice && <p className="caption warning">{capabilityNotice}</p>}
