@@ -108,6 +108,7 @@ _PUBLIC_BODY_FIELDS = frozenset(
         "channel",
         "symbol",
         "snapshot",
+        "event_trigger",
         "depth",
         "product_ids",
         "op",
@@ -137,6 +138,7 @@ _PUBLIC_TYPES = frozenset(
         "metaAndAssetCtxs",
         "perpDexs",
         "l2Book",
+        "bbo",
         "allMids",
         "spotMetaAndAssetCtxs",
         "trades",
@@ -253,6 +255,14 @@ def _validate_public_body(body: bytes) -> None:
                 not isinstance(item["type"], str) or item["type"] not in _PUBLIC_TYPES
             ):
                 raise ValueError("unsupported public request type")
+            if "event_trigger" in item and (
+                item is not value.get("params")
+                or value.get("method") not in ("subscribe", "unsubscribe")
+                or item.get("channel") != "ticker"
+                or not isinstance(item["event_trigger"], str)
+                or item["event_trigger"] not in ("bbo", "trades")
+            ):
+                raise ValueError("unsupported public ticker event trigger")
             pending.extend(item.values())
         elif isinstance(item, list):
             pending.extend(item)

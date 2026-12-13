@@ -1,0 +1,667 @@
+"""Authored quote sockets: no provider access, service patches, or wall-clock waits."""
+
+import asyncio
+from collections import deque
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from decimal import Decimal
+import json
+from typing import Any
+
+import pytest
+from websockets.datastructures import Headers
+from websockets.exceptions import InvalidStatus
+from websockets.http11 import Response
+
+from src.workstation.instruments import AssetId, AssetIdentity, Instrument, InstrumentId
+from src.workstation.quote_monitor import QuoteMonitor
+
+
+class ManualClock:
+    def __init__(self) -> None:
+        self.now = 1_000
+
+    def __call__(self) -> int:
+        return self.now
+
+
+class Socket:
+    """A next-read barrier acknowledges consumption, not merely queue insertion."""
+
+    def __init__(self) -> None:
+        self.incoming: asyncio.Queue[tuple[Any, asyncio.Future[None] | None]] = (
+            asyncio.Queue()
+        )
+        self.reading = asyncio.Event()
+        self.entered = asyncio.Event()
+        self.closing = asyncio.Event()
+        self.closed = asyncio.Event()
+        self.allow_enter = asyncio.Event()
+        self.allow_close = asyncio.Event()
+        self.allow_enter.set()
+        self.allow_close.set()
+        self.enter_error: Exception | None = None
+        self.pending: asyncio.Future[None] | None = None
+        self.sent: list[str] = []
+
+    async def __aenter__(self) -> "Socket":
+        self.entered.set()
+        await self.allow_enter.wait()
+        if self.enter_error is not None:
+            raise self.enter_error
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.closing.set()
+        await self.allow_close.wait()
+        self.closed.set()
+
+    async def send(self, payload: str) -> None:
+        self.sent.append(payload)
+
+    def __aiter__(self) -> "Socket":
+        return self
+
+    async def __anext__(self) -> str | bytes:
+        if self.pending is not None:
+            self.pending.set_result(None)
+            self.pending = None
+        self.reading.set()
+        payload, self.pending = await self.incoming.get()
+        if payload is None:
+            raise StopAsyncIteration
+        if isinstance(payload, Exception):
+            raise payload
+        return payload
+
+    async def publish(self, payload: dict[str, Any] | str | bytes) -> None:
+        if isinstance(payload, dict):
+            payload = json.dumps(payload, separators=(",", ":"))
+        consumed = asyncio.get_running_loop().create_future()
+        self.incoming.put_nowait((payload, consumed))
+        await consumed
+
+    async def fault(self, payload: Any) -> None:
+        if isinstance(payload, dict):
+            payload = json.dumps(payload, separators=(",", ":"))
+        self.incoming.put_nowait((payload, None))
+        await self.closing.wait()
+
+
+class SocketFactory:
+    def __init__(self) -> None:
+        self.planned: deque[Socket] = deque()
+        self.started: asyncio.Queue[Socket] = asyncio.Queue()
+        self.sockets: list[Socket] = []
+
+    def plan(self) -> Socket:
+        socket = Socket()
+        self.planned.append(socket)
+        return socket
+
+    def __call__(self, endpoint: str, **options: Any) -> Socket:
+        socket = self.planned.popleft() if self.planned else Socket()
+        self.sockets.append(socket)
+        self.started.put_nowait(socket)
+        return socket
+
+    async def ready(self) -> Socket:
+        socket = await self.started.get()
+        await socket.reading.wait()
+        return socket
+
+
+@asynccontextmanager
+async def running():
+    factory, clock = SocketFactory(), ManualClock()
+    monitor = QuoteMonitor(factory, clock_ns=clock, stale_ns=100, reconnect_seconds=0)
+    async with asyncio.timeout(5):
+        try:
+            yield monitor, factory, clock
+        finally:
+            for socket in (*factory.sockets, *factory.planned):
+                socket.allow_enter.set()
+                socket.allow_close.set()
+            await monitor.close()
+
+
+async def turn() -> None:
+    """Join one explicitly scheduled callback, never poll for readiness."""
+    reached = asyncio.get_running_loop().create_future()
+    asyncio.get_running_loop().call_soon(reached.set_result, None)
+    await reached
+
+
+def instrument(symbol: str = "BTC", *, venue: str = "kraken") -> Instrument:
+    families = {
+        "kraken": "spot-v2",
+        "binance-us": "spot-v3",
+        "coinbase": "advanced-trade",
+        "hyperliquid": "info",
+    }
+    market = "perpetual" if venue == "hyperliquid" else "spot"
+    quote = "USDT" if venue == "hyperliquid" else "USD"
+    native = {
+        "kraken": f"{symbol}/{quote}",
+        "binance-us": f"{symbol}{quote}",
+        "coinbase": f"{symbol}-{quote}",
+        "hyperliquid": symbol,
+    }[venue]
+    return Instrument(
+        instrument_id=InstrumentId(f"{venue}:{families[venue]}:{market}:{native}"),
+        metadata_version="authored-v1",
+        venue=venue,
+        api_family=families[venue],
+        native_symbol=native,
+        base=AssetIdentity(AssetId(symbol), symbol),
+        quote=AssetIdentity(AssetId(quote), quote),
+        tick_size=Decimal("0.01"),
+        lot_size=Decimal("0.01"),
+        market_type=market,
+        dex_namespace="default" if venue == "hyperliquid" else None,
+        native_asset_id="0" if venue == "hyperliquid" else None,
+        settlement=(
+            AssetIdentity(AssetId("USDC"), "USDC") if venue == "hyperliquid" else None
+        ),
+        data_access="available",
+        metadata_source="authored-offline",
+    )
+
+
+def ticker(item: Instrument, *, bid: str = "100.00") -> dict[str, Any]:
+    return {
+        "symbol": item.native_symbol,
+        "bid": bid,
+        "ask": "102.00",
+        "bid_qty": "1.00",
+        "ask_qty": "2.00",
+        "last": "101.00",
+    }
+
+
+def kraken(*items: Instrument, bid: str = "100.00") -> dict[str, Any]:
+    return {
+        "channel": "ticker",
+        "type": "snapshot",
+        "data": [ticker(item, bid=bid) for item in items],
+    }
+
+
+def binance(item: Instrument, sequence: int, *, bid: str = "100.00") -> dict:
+    return {
+        "stream": f"{item.native_symbol.lower()}@bookTicker",
+        "data": {
+            "u": sequence,
+            "s": item.native_symbol,
+            "b": bid,
+            "B": "1.00",
+            "a": "102.00",
+            "A": "2.00",
+        },
+    }
+
+
+def rows(monitor: QuoteMonitor, owner: str = "desk") -> list[dict[str, Any]]:
+    return monitor.snapshot(owner)["rows"]
+
+
+def row(monitor: QuoteMonitor, owner: str = "desk") -> dict[str, Any]:
+    selected = rows(monitor, owner)
+    assert len(selected) == 1
+    return selected[0]
+
+
+@pytest.mark.asyncio
+async def test_overlapping_owners_share_multiplexed_latest_quotes_without_scope_leaks():
+    btc, eth, sol = (instrument(name) for name in ("BTC", "ETH", "SOL"))
+    async with running() as (monitor, factory, _):
+        await monitor.replace("left", (btc, eth, sol))
+        socket = await factory.ready()
+        await socket.publish(kraken(btc, eth, sol))
+        await monitor.replace("right", (eth, btc))
+        assert [r["instrument_id"] for r in rows(monitor, "right")] == [
+            eth.instrument_id,
+            btc.instrument_id,
+        ]
+        assert all(r["state"] == "current" for r in rows(monitor, "right"))
+        baseline = monitor.snapshot("left")
+        assert baseline["connections"] == 1
+        assert baseline["subscriptions"] == 3
+        assert rows(monitor, "unknown") == []
+        assert all("SOL" not in json.dumps(r) for r in rows(monitor, "right"))
+
+        await monitor.replace("left", (sol, btc, eth))
+        await monitor.replace("left", (sol, btc, eth))
+        await monitor.replace("right", (btc,))
+        assert monitor.snapshot("left")["attempts"] == baseline["attempts"]
+        assert [r["instrument_id"] for r in rows(monitor, "left")] == [
+            sol.instrument_id,
+            btc.instrument_id,
+            eth.instrument_id,
+        ]
+        await socket.publish(kraken(btc, bid="99.00"))
+        assert row(monitor, "right")["touch"]["bid"] == "99.00"
+        assert rows(monitor, "left")[1]["touch"]["bid"] == "99.00"
+        detached = row(monitor, "right")
+        detached["touch"]["bid"] = "1.00"
+        assert row(monitor, "right")["touch"]["bid"] == "99.00"
+
+        await monitor.release("right")
+        await monitor.release("right")
+        assert rows(monitor, "right") == []
+        assert monitor.snapshot("left")["connections"] == 1
+        assert monitor.snapshot("left")["attempts"] == baseline["attempts"]
+        await monitor.release("left")
+        assert socket.closed.is_set()
+        empty = monitor.snapshot("left")
+        assert empty["rows"] == []
+        assert empty["connections"] == empty["subscriptions"] == 0
+        await monitor.replace("right", (btc,))
+        fresh = await factory.ready()
+        assert fresh is not socket
+        assert row(monitor, "right")["touch"] is None
+        await fresh.publish(kraken(btc, bid="98.00"))
+        assert row(monitor, "right")["touch"]["bid"] == "98.00"
+
+
+@pytest.mark.asyncio
+async def test_changed_group_is_joined_before_replacement_other_venue_stays_current():
+    btc, eth = instrument(), instrument("ETH")
+    other = instrument(venue="binance-us")
+    async with running() as (monitor, factory, _):
+        await monitor.replace("desk", (btc,))
+        old = await factory.ready()
+        await old.publish(kraken(btc))
+        await monitor.replace("peer", (other,))
+        independent = await factory.ready()
+        await independent.publish(binance(other, 10))
+        old.allow_close.clear()
+        replacement = asyncio.create_task(monitor.replace("desk", (eth,)))
+        try:
+            await old.closing.wait()
+            assert not replacement.done()
+            assert all(r["touch"] is None for r in rows(monitor))
+            assert row(monitor, "peer")["state"] == "current"
+            assert monitor.snapshot("peer")["attempts"] == 2
+            old.allow_close.set()
+            await replacement
+            fresh = await factory.ready()
+            assert old.closed.is_set()
+            assert row(monitor)["instrument_id"] == eth.instrument_id
+            assert row(monitor)["touch"] is None
+            await fresh.publish(kraken(eth, bid="97.00"))
+            assert row(monitor)["touch"]["bid"] == "97.00"
+            assert row(monitor, "peer")["touch"]["bid"] == "100.00"
+        finally:
+            old.allow_close.set()
+            await asyncio.gather(replacement, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_repeated_release_cancellation_cannot_outlive_socket_cleanup():
+    btc = instrument()
+    async with running() as (monitor, factory, _):
+        await monitor.replace("desk", (btc,))
+        socket = await factory.ready()
+        await socket.publish(kraken(btc))
+        socket.allow_close.clear()
+        releasing = asyncio.create_task(monitor.release("desk"))
+        try:
+            await socket.closing.wait()
+            assert rows(monitor) == []
+            for _ in range(2):
+                releasing.cancel()
+                await turn()
+                assert not releasing.done()
+                assert not socket.closed.is_set()
+            socket.allow_close.set()
+            with pytest.raises(asyncio.CancelledError):
+                await releasing
+            assert socket.closed.is_set()
+            assert monitor.snapshot("desk")["subscriptions"] == 0
+            assert monitor.snapshot("desk")["connections"] == 0
+            await monitor.replace("desk", (btc,))
+            await factory.ready()
+            assert row(monitor)["touch"] is None
+        finally:
+            socket.allow_close.set()
+            await asyncio.gather(releasing, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_quiet_market_and_heartbeats_never_refresh_receiver_age():
+    btc, eth = instrument(), instrument("ETH")
+    async with running() as (monitor, factory, clock):
+        await monitor.replace("desk", (btc, eth))
+        socket = await factory.ready()
+        assert all(r["state"] == "waiting" for r in rows(monitor))
+        await socket.publish({"channel": "heartbeat"})
+        assert all(r["touch"] is None for r in rows(monitor))
+        await socket.publish(kraken(btc, eth))
+        clock.now = 1_099
+        before = rows(monitor)
+        assert all(r["state"] == "current" for r in before)
+        assert all(r["touch"]["age_ns"] == "99" for r in before)
+        clock.now = 1_100
+        await socket.publish({"channel": "heartbeat"})
+        assert all(r["state"] == "stale" for r in rows(monitor))
+        assert all(r["touch"] is None for r in rows(monitor))
+        await socket.publish(kraken(btc, bid="99.00"))
+        current, quiet = rows(monitor)
+        assert current["state"] == "current"
+        assert quiet["state"] == "stale" and quiet["touch"] is None
+        clock.now = 1_050
+        assert rows(monitor)[0]["touch"]["age_ns"] == "0"
+        assert monitor.snapshot("desk")["attempts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_context_freshness_is_independent_and_never_substitutes_for_touch():
+    btc = instrument(venue="hyperliquid")
+    async with running() as (monitor, factory, clock):
+        await monitor.replace("desk", (btc,))
+        socket = await factory.ready()
+        context = {
+            "channel": "activeAssetCtx",
+            "data": {
+                "coin": "BTC",
+                "ctx": {
+                    "markPx": "101.00",
+                    "oraclePx": "100.00",
+                    "funding": "0.0001",
+                    "openInterest": "2.00",
+                },
+            },
+        }
+        await socket.publish(context)
+        assert row(monitor)["state"] == "waiting"
+        assert row(monitor)["touch"] is None
+        assert row(monitor)["context"]["mark"] == "101.00"
+        assert "index" not in row(monitor)["context"]
+        clock.now = 1_050
+        await socket.publish(
+            {
+                "channel": "bbo",
+                "data": {
+                    "coin": "BTC",
+                    "time": 1,
+                    "bbo": [
+                        {"px": "100.00", "sz": "1.00", "n": 1},
+                        {"px": "102.00", "sz": "2.00", "n": 1},
+                    ],
+                },
+            }
+        )
+        touch = row(monitor)["touch"]
+        assert touch["exchange_ns"] == "1000000"
+        assert "last" not in touch
+        clock.now = 1_100
+        assert row(monitor)["state"] == "current"
+        assert row(monitor)["touch"]["age_ns"] == "50"
+        assert row(monitor)["context"] is None
+        clock.now = 1_150
+        context["data"]["ctx"]["markPx"] = "102.00"
+        await socket.publish(context)
+        assert row(monitor)["state"] == "stale"
+        assert row(monitor)["touch"] is None
+        assert row(monitor)["context"]["mark"] == "102.00"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [None, OSError("authored-private-failure"), "{"])
+async def test_fault_invalidates_before_close_and_reconnect_resets_sequence(fault):
+    btc = instrument(venue="binance-us")
+    async with running() as (monitor, factory, _):
+        await monitor.replace("desk", (btc,))
+        old = await factory.ready()
+        await old.publish(binance(btc, 900))
+        epoch = row(monitor)["epoch"]
+        old.allow_close.clear()
+        await old.fault(fault)
+        failed = row(monitor)
+        assert failed["state"] == "recovering"
+        assert failed["touch"] is failed["context"] is None
+        assert "authored-private-failure" not in json.dumps(failed)
+        assert not old.closed.is_set()
+        assert monitor.snapshot("desk")["attempts"] == 1
+        old.allow_close.set()
+        fresh = await factory.ready()
+        assert row(monitor)["touch"] is None
+        assert row(monitor)["epoch"] > epoch
+        await fresh.publish(binance(btc, 1, bid="99.00"))
+        restored = row(monitor)
+        assert restored["state"] == "current"
+        assert restored["touch"]["bid"] == "99.00"
+        assert "last" not in restored["touch"]
+        assert monitor.snapshot("desk")["attempts"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("binary", [False, True])
+async def test_oversized_utf8_payload_invalidates_without_exposing_new_values(binary):
+    btc = instrument()
+    async with running() as (monitor, factory, _):
+        await monitor.replace("desk", (btc,))
+        socket = await factory.ready()
+        await socket.publish(kraken(btc))
+        oversized = json.dumps(
+            {**kraken(btc, bid="1.00"), "padding": "é" * 600_000},
+            ensure_ascii=False,
+        )
+        assert len(oversized) < 1_048_576 < len(oversized.encode("utf-8"))
+        socket.allow_close.clear()
+        await socket.fault(oversized.encode("utf-8") if binary else oversized)
+        assert row(monitor)["state"] == "recovering"
+        assert row(monitor)["touch"] is None
+        assert "padding" not in json.dumps(monitor.snapshot("desk"))
+        assert not socket.closed.is_set()
+        socket.allow_close.set()
+        fresh = await factory.ready()
+        await fresh.publish(kraken(btc, bid="99.00"))
+        assert row(monitor)["state"] == "current"
+        assert row(monitor)["touch"]["bid"] == "99.00"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_updates_do_not_refresh_age_or_double_count_shared_ingress():
+    btc = instrument(venue="binance-us")
+    async with running() as (monitor, factory, clock):
+        await monitor.replace("desk", (btc,))
+        socket = await factory.ready()
+        await monitor.replace("peer", (btc,))
+        first = json.dumps(binance(btc, 7), separators=(",", ":")).encode()
+        await socket.publish(first)
+        clock.now = 1_100
+        duplicate = json.dumps(binance(btc, 7, bid="1.00"), separators=(",", ":"))
+        await socket.publish(duplicate)
+        assert row(monitor)["state"] == "stale"
+        assert row(monitor, "peer")["touch"] is None
+        latest = json.dumps(binance(btc, 90, bid="99.00"), separators=(",", ":"))
+        await socket.publish(latest)
+        for owner in ("desk", "peer"):
+            snapshot = monitor.snapshot(owner)
+            assert snapshot["rows"][0]["touch"]["bid"] == "99.00"
+            assert snapshot["rows"][0]["touch"]["age_ns"] == "0"
+            assert snapshot["messages"] == 3
+            assert snapshot["payload_bytes"] == (
+                len(first) + len(duplicate.encode()) + len(latest.encode())
+            )
+            assert snapshot["connections"] == snapshot["subscriptions"] == 1
+
+
+@pytest.mark.asyncio
+async def test_unowned_member_rejects_entire_message_without_partial_publication():
+    btc, unowned = instrument(), instrument("PRIVATE")
+    async with running() as (monitor, factory, _):
+        await monitor.replace("desk", (btc,))
+        socket = await factory.ready()
+        await socket.publish(kraken(btc))
+        socket.allow_close.clear()
+        await socket.fault(kraken(btc, unowned, bid="1.00"))
+        failed = monitor.snapshot("desk")
+        assert [r["instrument_id"] for r in failed["rows"]] == [btc.instrument_id]
+        assert failed["rows"][0]["touch"] is None
+        assert failed["rows"][0]["state"] == "recovering"
+        assert "PRIVATE" not in json.dumps(failed)
+        assert rows(monitor, "stranger") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [
+        (401, "blocked"),
+        (403, "blocked"),
+        (451, "blocked"),
+        (404, "unavailable"),
+        (410, "unavailable"),
+        (429, "blocked"),
+    ],
+)
+async def test_remote_denial_is_sanitized_and_parked_across_shared_owners(
+    status, state
+):
+    btc = instrument()
+    async with running() as (monitor, factory, _):
+        refused = factory.plan()
+        refused.allow_enter.clear()
+        refused.enter_error = InvalidStatus(
+            Response(status, "authored-private-status", Headers(), b"private-body")
+        )
+        await monitor.replace("desk", (btc,))
+        await refused.entered.wait()
+        assert row(monitor)["state"] == "connecting"
+        refused.allow_enter.set()
+        await turn()
+        denied = row(monitor)
+        assert denied["state"] == state
+        assert denied["touch"] is denied["context"] is None
+        assert denied["reason"]
+        assert "private" not in json.dumps(denied)
+        await monitor.replace("desk", (btc,))
+        await monitor.replace("peer", (btc,))
+        await turn()
+        assert row(monitor, "peer")["state"] == state
+        assert monitor.snapshot("desk")["attempts"] == 1
+        await monitor.release("desk")
+        assert row(monitor, "peer")["state"] == state
+        await monitor.release("peer")
+        assert monitor.snapshot("peer")["connections"] == 0
+
+
+@pytest.mark.asyncio
+async def test_protocol_refusal_removes_current_touch_before_close_and_parks():
+    btc = instrument()
+    async with running() as (monitor, factory, _):
+        await monitor.replace("desk", (btc,))
+        socket = await factory.ready()
+        await socket.publish(kraken(btc))
+        socket.allow_close.clear()
+        await socket.fault(
+            {
+                "method": "subscribe",
+                "success": False,
+                "error": "authored-private-provider-refusal",
+            }
+        )
+        denied = row(monitor)
+        assert denied["state"] == "blocked"
+        assert denied["touch"] is None
+        assert "authored-private-provider-refusal" not in json.dumps(denied)
+        socket.allow_close.set()
+        await socket.closed.wait()
+        await monitor.replace("peer", (btc,))
+        await turn()
+        assert row(monitor, "peer")["state"] == "blocked"
+        assert monitor.snapshot("peer")["attempts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_invalid_membership_and_metadata_collision_leave_previous_scope_intact():
+    btc, eth = instrument(), instrument("ETH")
+    async with running() as (monitor, factory, _):
+        await monitor.replace("desk", (btc,))
+        socket = await factory.ready()
+        await socket.publish(kraken(btc))
+        original = monitor.snapshot("desk")
+        invalid = (
+            (btc, btc),
+            (btc, replace(eth, status="unavailable")),
+            (btc, replace(eth, data_access="blocked")),
+            (btc, replace(eth, api_family="unrecognized")),
+            (btc, replace(eth, native_symbol=btc.native_symbol)),
+        )
+        for proposed in invalid:
+            with pytest.raises(ValueError):
+                await monitor.replace("desk", proposed)
+            assert monitor.snapshot("desk") == original
+        for changed in (
+            replace(btc, metadata_version="authored-v2"),
+            replace(btc, tick_size=Decimal("1")),
+        ):
+            with pytest.raises(ValueError):
+                await monitor.replace("peer", (changed,))
+            assert rows(monitor, "peer") == []
+            assert monitor.snapshot("desk") == original
+        with pytest.raises(ValueError):
+            await monitor.replace("", (eth,))
+        assert monitor.snapshot("desk") == original
+        await monitor.release("desk")
+        updated = replace(btc, metadata_version="authored-v2")
+        await monitor.replace("peer", (updated,))
+        fresh = await factory.ready()
+        assert row(monitor, "peer")["metadata_version"] == "authored-v2"
+        assert row(monitor, "peer")["touch"] is None
+        await fresh.publish(kraken(updated))
+        assert row(monitor, "peer")["state"] == "current"
+
+
+@pytest.mark.asyncio
+async def test_owner_and_watch_capacity_reject_atomically_and_release_restores_room():
+    instruments = tuple(instrument(f"ASSET{index}") for index in range(65))
+    async with running() as (monitor, factory, _):
+        await monitor.replace("desk", instruments[:48])
+        first = await factory.ready()
+        await first.publish(kraken(*instruments[:48]))
+        assert monitor.snapshot("desk")["limit"] == 48
+        assert monitor.snapshot("desk")["stale_ns"] == "100"
+        original = monitor.snapshot("desk")
+        with pytest.raises(ValueError):
+            await monitor.replace("desk", instruments[:49])
+        assert monitor.snapshot("desk") == original
+        await monitor.replace("peer", instruments[48:64])
+        multiplexed = await factory.ready()
+        await multiplexed.publish(kraken(*instruments[:64]))
+        await monitor.replace("third", instruments[:1])
+        await monitor.replace("fourth", instruments[1:2])
+        full = monitor.snapshot("desk")
+        assert full["subscriptions"] == 64
+        assert full["connections"] == 1
+        with pytest.raises(ValueError):
+            await monitor.replace("peer", instruments[48:65])
+        with pytest.raises(ValueError):
+            await monitor.replace("fifth", instruments[:1])
+        assert monitor.snapshot("desk") == full
+        assert len(rows(monitor, "peer")) == 16
+        assert rows(monitor, "fifth") == []
+        await monitor.release("fourth")
+        await monitor.replace("fifth", instruments[1:2])
+        assert row(monitor, "fifth")["state"] == "current"
+        assert monitor.snapshot("desk")["attempts"] == full["attempts"]
+        await monitor.replace("peer", instruments[49:65])
+        replacement = await factory.ready()
+        await replacement.publish(kraken(*instruments[:48], *instruments[49:65]))
+        assert monitor.snapshot("desk")["subscriptions"] == 64
+        assert [r["instrument_id"] for r in rows(monitor, "peer")] == [
+            item.instrument_id for item in instruments[49:65]
+        ]
+        assert all(r["state"] == "current" for r in rows(monitor, "peer"))
+        await monitor.close()
+        await monitor.close()
+        assert all(socket.closed.is_set() for socket in factory.sockets)
+        for owner in ("desk", "peer", "third", "fourth", "fifth"):
+            snapshot = monitor.snapshot(owner)
+            assert snapshot["rows"] == []
+            assert snapshot["connections"] == snapshot["subscriptions"] == 0
+        with pytest.raises(RuntimeError):
+            await monitor.replace("desk", instruments[:1])

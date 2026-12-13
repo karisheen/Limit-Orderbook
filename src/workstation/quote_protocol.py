@@ -1,0 +1,442 @@
+"""Pure, bounded public quote decoding; no connection or analytical ownership."""
+
+from dataclasses import dataclass
+from decimal import Decimal, localcontext
+import json
+import re
+from typing import Any, Literal
+
+from .adapters.base import TransportRequest, parse_rfc3339_ns
+from .adapters.hyperliquid import validate_price as validate_hyperliquid_price
+from .instruments import Instrument
+from .precision import DECIMAL_CONTEXT, decimal, exact_json_loads, nonnegative_int
+from .transport import PublicTransportError
+
+
+@dataclass(frozen=True)
+class QuoteUpdate:
+    instrument_id: str
+    lane: Literal["touch", "context"]
+    channel: str
+    exchange_ns: int | None
+    values: dict[str, str]
+
+
+def _object(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError("expected quote object")
+    return value
+
+
+def _array(value: Any) -> list[Any]:
+    if not isinstance(value, list):
+        raise ValueError("expected quote array")
+    return value
+
+
+def _timestamp(value: Any) -> int | None:
+    return parse_rfc3339_ns(value)
+
+
+def _milliseconds(value: Any) -> int | None:
+    return None if value is None else nonnegative_int(value, "quote time") * 1_000_000
+
+
+def _touch(
+    instrument: Instrument,
+    channel: str,
+    stamp: int | None,
+    fields: dict[str, Any],
+) -> QuoteUpdate:
+    values: dict[str, str] = {}
+    prices: dict[str, Decimal] = {}
+    for name, raw in fields.items():
+        value = decimal(raw, positive=True)
+        if name.endswith("_size"):
+            instrument.validate_quantity(value)
+        else:
+            if instrument.venue == "hyperliquid":
+                validate_hyperliquid_price(instrument, value)
+            else:
+                instrument.validate_price(value)
+            prices[name] = value
+        values[name] = format(value, "f")
+    if "bid" in prices and "ask" in prices:
+        if prices["bid"] >= prices["ask"]:
+            raise ValueError("locked or crossed quote")
+        with localcontext(DECIMAL_CONTEXT):
+            values["spread"] = format(prices["ask"] - prices["bid"], "f")
+            values["mid"] = format((prices["ask"] + prices["bid"]) / 2, "f")
+    return QuoteUpdate(str(instrument.instrument_id), "touch", channel, stamp, values)
+
+
+class QuoteProtocol:
+    """One fresh decoder per physical connection, scoped to verified metadata."""
+
+    endpoint: str
+    requests: tuple[TransportRequest, ...]
+
+    def __init__(self, instruments: tuple[Instrument, ...]) -> None:
+        if not isinstance(instruments, tuple) or not instruments:
+            raise ValueError("quote scope must be a nonempty tuple")
+        self._instruments: dict[str, Instrument] = {}
+        identities: set[str] = set()
+        venue: str | None = None
+        for instrument in instruments:
+            if not isinstance(instrument, Instrument):
+                raise ValueError("invalid quote instrument")
+            if (
+                instrument.metadata_status != "verified"
+                or instrument.status != "active"
+                or not instrument.streamable
+                or instrument.data_access in ("blocked", "unsupported")
+                or instrument.lot_size is None
+            ):
+                raise ValueError("quote metadata unavailable")
+            family = (instrument.venue, instrument.api_family, instrument.market_type)
+            if family not in (
+                ("kraken", "spot-v2", "spot"),
+                ("coinbase", "advanced-trade", "spot"),
+                ("binance-us", "spot-v3", "spot"),
+                ("hyperliquid", "info", "perpetual"),
+                ("hyperliquid", "info", "spot"),
+            ):
+                raise ValueError("unsupported quote family")
+            symbol = instrument.native_symbol
+            if instrument.instrument_id != (
+                f"{instrument.venue}:{instrument.api_family}:"
+                f"{instrument.market_type}:{symbol}"
+            ):
+                raise ValueError("invalid quote instrument identity")
+            if instrument.venue == "hyperliquid":
+                if instrument.market_type == "perpetual":
+                    valid = instrument.dex_namespace == "default" and (
+                        re.fullmatch(r"[A-Za-z0-9]+", symbol, re.ASCII) is not None
+                    )
+                else:
+                    valid = instrument.dex_namespace in (None, "spot") and (
+                        symbol == "PURR/USDC"
+                        or re.fullmatch(r"@[1-9][0-9]*", symbol, re.ASCII) is not None
+                    )
+                if not valid:
+                    raise ValueError("unsupported Hyperliquid quote identity")
+            else:
+                pattern = {
+                    "kraken": r"[A-Z0-9]+/[A-Z0-9]+",
+                    "coinbase": r"[A-Z0-9]+-[A-Z0-9]+",
+                    "binance-us": r"[A-Z0-9]+",
+                }[instrument.venue]
+                if re.fullmatch(pattern, symbol, re.ASCII) is None:
+                    raise ValueError("invalid native quote symbol")
+                if instrument.tick_size is None:
+                    raise ValueError("quote tick unavailable")
+            if instrument.venue == "coinbase" and symbol.endswith("-USDC"):
+                # Unified-book aliases do not identify independent native liquidity.
+                # Distinct exceptions require a separately documented admission.
+                raise ValueError("unsupported Coinbase unified alias")
+            if (
+                venue is not None
+                and venue != instrument.venue
+                or symbol in self._instruments
+                or instrument.instrument_id in identities
+            ):
+                raise ValueError("ambiguous quote scope")
+            venue = instrument.venue
+            self._instruments[symbol] = instrument
+            identities.add(instrument.instrument_id)
+        self._venue = instruments[0].venue
+        bodies: list[dict[str, Any]]
+        symbols = list(self._instruments)
+        if self._venue == "kraken":
+            self.endpoint = "wss://ws.kraken.com/v2"
+            bodies = [
+                {
+                    "method": "subscribe",
+                    "params": {
+                        "channel": "ticker",
+                        "symbol": symbols,
+                        "event_trigger": "bbo",
+                        "snapshot": True,
+                    },
+                }
+            ]
+        elif self._venue == "coinbase":
+            self.endpoint = "wss://advanced-trade-ws.coinbase.com"
+            bodies = [
+                {"type": "subscribe", "channel": channel, "product_ids": symbols}
+                for channel in ("ticker", "heartbeats")
+            ]
+        elif self._venue == "binance-us":
+            self.endpoint = "wss://stream.binance.us:9443/stream"
+            bodies = [
+                {
+                    "method": "SUBSCRIBE",
+                    "params": [f"{symbol.lower()}@bookTicker" for symbol in symbols],
+                    "id": 1,
+                }
+            ]
+        else:
+            self.endpoint = "wss://api.hyperliquid.xyz/ws"
+            bodies = [
+                {
+                    "method": "subscribe",
+                    "subscription": {"type": channel, "coin": symbol},
+                }
+                for symbol in symbols
+                for channel in ("bbo", "activeAssetCtx")
+            ]
+        self.requests = tuple(
+            TransportRequest(
+                "WS", self.endpoint, json.dumps(body, separators=(",", ":")).encode()
+            )
+            for body in bodies
+        )
+        self._sequence: int | None = None
+        self._updates: dict[str, int] = {}
+        self._last: dict[
+            tuple[str, str], tuple[int | None, tuple[tuple[str, str], ...]]
+        ] = {}
+
+    def _instrument(self, symbol: Any) -> Instrument:
+        if not isinstance(symbol, str) or symbol not in self._instruments:
+            raise ValueError("quote symbol outside scope")
+        return self._instruments[symbol]
+
+    def decode(self, payload: str | bytes) -> tuple[QuoteUpdate, ...]:
+        """Decode atomically; rejected frames never advance sequence or observations."""
+        # exact_json_loads bounds characters too; enforce UTF-8 wire bytes for text.
+        if isinstance(payload, str):
+            if len(payload) > 1_048_576:
+                raise ValueError("quote frame size exceeded")
+            if not payload.isascii():
+                try:
+                    size = len(payload.encode("utf-8"))
+                except UnicodeError as exc:
+                    raise ValueError("invalid quote text") from exc
+                if size > 1_048_576:
+                    raise ValueError("quote frame size exceeded")
+        try:
+            message = _object(exact_json_loads(payload, max_bytes=1_048_576))
+            if (
+                message.get("type") == "error"
+                or message.get("channel") == "error"
+                or message.get("success") is False
+                or message.get("error") is not None
+                or "code" in message
+                and "msg" in message
+            ):
+                raise PublicTransportError("blocked")
+            sequence: int | None = None
+            update_id: tuple[str, int] | None = None
+            if self._venue == "kraken":
+                updates = self._kraken(message)
+            elif self._venue == "coinbase":
+                sequence = nonnegative_int(message["sequence_num"], "quote sequence")
+                updates = self._coinbase(message)
+                if self._sequence is None:
+                    if sequence != 0:
+                        raise ValueError("quote sequence gap")
+                else:
+                    if sequence <= self._sequence:
+                        return ()
+                    if sequence != self._sequence + 1:
+                        raise ValueError("quote sequence gap")
+            elif self._venue == "binance-us":
+                updates, update_id = self._binance(message)
+                if update_id is not None:
+                    previous = self._updates.get(update_id[0])
+                    if previous is not None and update_id[1] <= previous:
+                        return ()
+            else:
+                updates = self._hyperliquid(message)
+        except (KeyError, TypeError, ArithmeticError) as exc:
+            raise ValueError("invalid quote payload") from exc
+        # All rows, symbols and clocks are validated before any state is committed.
+        result: list[QuoteUpdate] = []
+        for update in updates:
+            if sequence is not None or update_id is not None:
+                result.append(update)
+                continue
+            key = (update.instrument_id, update.lane)
+            fingerprint = (update.exchange_ns, tuple(update.values.items()))
+            if self._last.get(key) != fingerprint:
+                result.append(update)
+                self._last[key] = fingerprint
+        if sequence is not None:
+            self._sequence = sequence
+        if update_id is not None:
+            self._updates[update_id[0]] = update_id[1]
+        return tuple(result)
+
+    def _kraken(self, message: dict[str, Any]) -> list[QuoteUpdate]:
+        channel = message.get("channel")
+        if message.get("method") == "subscribe":
+            if message.get("success") is not True:
+                raise ValueError("invalid quote acknowledgement")
+            result = _object(message["result"])
+            self._instrument(result["symbol"])
+            if result.get("channel") != "ticker":
+                raise ValueError("wrong quote acknowledgement channel")
+            return []
+        if channel == "heartbeat" or message.get("method") == "pong":
+            return []
+        if channel == "status":
+            rows = _array(message["data"])
+            if not rows:
+                raise ValueError("empty quote status")
+            if any(_object(row).get("system") != "online" for row in rows):
+                raise ValueError("quote venue not online")
+            return []
+        if channel != "ticker" or message.get("type") not in ("snapshot", "update"):
+            raise ValueError("unexpected Kraken quote channel")
+        updates = []
+        for raw in _array(message["data"]):
+            row = _object(raw)
+            instrument = self._instrument(row["symbol"])
+            fields = {
+                "bid": row["bid"],
+                "ask": row["ask"],
+                "bid_size": row["bid_qty"],
+                "ask_size": row["ask_qty"],
+            }
+            if "last" in row:
+                fields["last"] = row["last"]
+            updates.append(
+                _touch(instrument, "ticker", _timestamp(row.get("timestamp")), fields)
+            )
+        if not updates:
+            raise ValueError("empty quote data")
+        return updates
+
+    def _coinbase(self, message: dict[str, Any]) -> list[QuoteUpdate]:
+        channel = message["channel"]
+        stamp = _timestamp(message.get("timestamp"))
+        events = _array(message["events"])
+        updates = []
+        for raw_event in events:
+            event = _object(raw_event)
+            if channel == "subscriptions":
+                for name, raw_symbols in _object(event["subscriptions"]).items():
+                    if name not in ("ticker", "heartbeats"):
+                        raise ValueError("unexpected quote subscription")
+                    for symbol in _array(raw_symbols):
+                        if not (name == "heartbeats" and symbol == "heartbeats"):
+                            self._instrument(symbol)
+            elif channel == "heartbeats":
+                continue
+            elif channel == "ticker":
+                if event.get("type") not in ("snapshot", "update"):
+                    raise ValueError("invalid ticker event")
+                for raw in _array(event["tickers"]):
+                    row = _object(raw)
+                    instrument = self._instrument(row["product_id"])
+                    fields = {"bid": row["best_bid"], "ask": row["best_ask"]}
+                    for source, target in (
+                        ("best_bid_quantity", "bid_size"),
+                        ("best_ask_quantity", "ask_size"),
+                        ("price", "last"),
+                    ):
+                        if source in row:
+                            fields[target] = row[source]
+                    updates.append(_touch(instrument, "ticker", stamp, fields))
+            else:
+                raise ValueError("unexpected Coinbase quote channel")
+        if channel not in ("ticker", "subscriptions", "heartbeats"):
+            raise ValueError("unexpected Coinbase quote channel")
+        if channel == "ticker" and not updates:
+            raise ValueError("empty quote data")
+        return updates
+
+    def _binance(
+        self, message: dict[str, Any]
+    ) -> tuple[list[QuoteUpdate], tuple[str, int] | None]:
+        if "result" in message:
+            if message.get("id") != 1 or type(message.get("id")) is not int:
+                raise ValueError("wrong quote acknowledgement")
+            if message["result"] is not None:
+                raise PublicTransportError("blocked")
+            return [], None
+        row = _object(message["data"])
+        instrument = self._instrument(row["s"])
+        if message.get("stream") != f"{instrument.native_symbol.lower()}@bookTicker":
+            raise ValueError("wrong quote stream")
+        update_id = nonnegative_int(row["u"], "quote update")
+        update = _touch(
+            instrument,
+            "bookTicker",
+            _milliseconds(row.get("E")),
+            {
+                "bid": row["b"],
+                "ask": row["a"],
+                "bid_size": row["B"],
+                "ask_size": row["A"],
+            },
+        )
+        return [update], (instrument.native_symbol, update_id)
+
+    def _hyperliquid(self, message: dict[str, Any]) -> list[QuoteUpdate]:
+        channel = message.get("channel")
+        if channel == "pong":
+            return []
+        data = _object(message["data"])
+        if channel == "subscriptionResponse":
+            subscription = _object(data["subscription"])
+            self._instrument(subscription["coin"])
+            if (
+                data.get("method") != "subscribe"
+                or subscription.get("type") not in ("bbo", "activeAssetCtx")
+                or set(subscription) != {"type", "coin"}
+            ):
+                raise ValueError("wrong quote acknowledgement")
+            return []
+        instrument = self._instrument(data["coin"])
+        if channel == "bbo":
+            sides = _array(data["bbo"])
+            if len(sides) != 2:
+                raise ValueError("quote requires two sides")
+            fields = {}
+            for side, raw in zip(("bid", "ask"), sides):
+                if raw is not None:
+                    level = _object(raw)
+                    fields[side] = level["px"]
+                    fields[f"{side}_size"] = level["sz"]
+                    nonnegative_int(level["n"], "quote order count")
+            return [_touch(instrument, "bbo", _milliseconds(data.get("time")), fields)]
+        expected = (
+            "activeSpotAssetCtx"
+            if instrument.market_type == "spot"
+            else "activeAssetCtx"
+        )
+        if channel != expected:
+            raise ValueError("unexpected Hyperliquid quote channel")
+        ctx = _object(data["ctx"])
+        if (
+            instrument.market_type == "spot"
+            and {"oraclePx", "funding", "openInterest"} & ctx.keys()
+        ):
+            raise ValueError("perpetual context on spot quote")
+        values = {}
+        for source, target in (
+            ("markPx", "mark"),
+            ("oraclePx", "oracle"),
+            ("funding", "funding"),
+            ("openInterest", "open_interest"),
+        ):
+            if source in ctx:
+                value = decimal(
+                    ctx[source],
+                    positive=target in ("mark", "oracle"),
+                    nonnegative=target == "open_interest",
+                )
+                values[target] = format(value, "f")
+        if not values:
+            raise ValueError("empty quote context")
+        return [
+            QuoteUpdate(
+                str(instrument.instrument_id),
+                "context",
+                expected,
+                _milliseconds(data.get("time")),
+                values,
+            )
+        ]
