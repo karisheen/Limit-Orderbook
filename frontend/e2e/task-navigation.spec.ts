@@ -324,6 +324,58 @@ test('directory keyboard navigation, IME, no results and focus containment canno
   await sameOwner(page, frame, writes);
 });
 
+test('explicit directory routes override prior tabs and restore the chosen comparison without carrying evidence', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const before = await openDemo(page);
+  const writes = [...observed.get(page)!.mutations];
+  const trigger = page.getByRole('button', { name: 'Function directory', exact: true });
+  const open = async (query: string) => {
+    await trigger.focus();
+    await page.keyboard.press('Control+k');
+    await searchFunctions(page).fill(query);
+    await searchFunctions(page).press('Enter');
+    await expect(directory(page)).toBeHidden();
+  };
+  const taskButton = (name: TaskName) => rail(page).getByRole('button', { name, exact: true });
+  await taskButton('Market').press('End');
+  await expect(taskButton('System')).toBeFocused();
+  await expect(taskButton('Market')).toHaveAttribute('aria-current', 'page');
+  await page.keyboard.press('ArrowRight');
+  await expect(taskButton('Market')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('main', { name: 'Microstructure' })).toBeFocused();
+  await trigger.click();
+  await directory(page).getByRole('button', { name: 'Desk guide' }).click();
+  await directory(page).getByRole('button', { name: 'Find trade delta' }).click();
+  const delta = page.getByRole('button', { name: 'Trade delta', exact: true });
+  await expect(delta).toBeFocused();
+  await expect(delta).toHaveAttribute('aria-pressed', 'false');
+  for (const [query, tab] of [['journal', 'Journal'], ['fees', 'Costs & proposed risk'], ['paper', 'Paper'],
+    ['alerts', 'Alerts'], ['metrics', 'Core analytics'], ['basis', 'Context']] as const) {
+    await open(query);
+    await expect(workflowTabs(page).getByRole('tab', { name: tab, exact: true })).toBeFocused();
+    await expect(page.getByRole('tabpanel', { name: tab, exact: true })).toBeVisible();
+  }
+  await expect(page.getByRole('button', { name: 'Compare markets', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('.context-scope')).toBeInViewport();
+  await sameOwner(page, before, writes);
+  await rail(page).getByRole('button', { name: 'Expand navigation' }).click();
+  await expect(rail(page)).toHaveAttribute('data-expanded', 'true');
+  const next = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/sessions' && r.request().method() === 'POST');
+  await page.reload();
+  const replacement = await responseBody<Frame>(next);
+  expect(replacement.session_id).not.toBe(before.session_id);
+  await expect(rail(page)).toHaveAttribute('data-expanded', 'true');
+  await expect(workflowTabs(page).getByRole('tab', { name: 'Context', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.context-scope')).toContainText(/synthetic/i);
+  const afterReload = observed.get(page)!.mutations.slice(writes.length);
+  // Pagehide can close the named owner via its WebSocket before Chromium
+  // exposes the keepalive DELETE. No other mutation is allowed.
+  expect(afterReload.filter(path => path !== `DELETE /api/v1/sessions/${before.session_id}`)).toEqual(['POST /api/v1/sessions']);
+  expect(afterReload.length).toBeLessThanOrEqual(2);
+});
+
 test('form editing suppresses global shortcuts and directory handoffs only expose existing controls', async ({ page }) => {
   const frame = await openDemo(page);
   const writes = [...observed.get(page)!.mutations];

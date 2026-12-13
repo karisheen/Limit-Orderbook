@@ -1,7 +1,8 @@
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { Destination } from '../navigation/commands';
+import { WORKFLOW_TABS as workflowTabs } from '../navigation/commands';
+import type { Destination, PanelRequest, WorkflowTab } from '../navigation/commands';
 import type { Instrument } from '../api';
 import { ProposalRiskPanel } from '../ProposalRiskPanel';
 import { AlertsPanel, ContextPanel, ResearchPanel } from '../SignalPanels';
@@ -12,13 +13,7 @@ import { IntelligenceWorkbench } from '../IntelligenceWorkbench';
 import type { IntelligenceHandoff } from '../IntelligenceWorkbench';
 import '../navigation/workflow.css';
 
-const workflowTabs = [
-  ['costs', 'Costs & proposed risk'], ['analytics', 'Core analytics'],
-  ['alerts', 'Alerts'], ['context', 'Context'], ['paper', 'Paper'],
-  ['journal', 'Journal'], ['research', 'Research'], ['intelligence', 'Market intelligence'],
-] as const;
-type WorkflowTab = typeof workflowTabs[number][0];
-type WorkflowDestination = Extract<Destination, 'market' | 'microstructure' | 'simulation' | 'research'>;
+type WorkflowDestination = Extract<Destination, 'microstructure' | 'simulation' | 'research'>;
 const simulationTabs = [workflowTabs[4], workflowTabs[0], workflowTabs[5]] as const;
 const researchTabs = [workflowTabs[6], workflowTabs[7], workflowTabs[1], workflowTabs[2], workflowTabs[3]] as const;
 const standardTabs = workflowTabs.slice(0, 7);
@@ -41,8 +36,9 @@ const WorkflowPane = memo(function WorkflowPane({ id, active, children }: PanePr
 }, (previous, next) => !previous.active && !next.active && previous.id === next.id
   && previous.scope === next.scope && previous.instruments === next.instruments);
 
-export function NativeTools({ destination, actionHost, handoff, navigate }: {
+export function NativeTools({ destination, actionHost, handoff, navigate, request }: {
   destination: Destination;
+  request: PanelRequest | null;
   actionHost: HTMLElement | null;
   handoff?: ReactNode;
   navigate?: (destination: 'research' | 'microstructure') => void;
@@ -50,7 +46,7 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
   const { terminal, preferences: p, updatePreferences: update, financialInstruments, usable, fence, selectInstrument: selectContextInstrument } = useNativeTerminal();
   const { frame } = terminal;
   const [selectedTabs, setSelectedTabs] = useState<Record<WorkflowDestination, WorkflowTab>>({
-    market: 'costs', microstructure: 'analytics', simulation: 'paper', research: 'research',
+    microstructure: 'analytics', simulation: 'paper', research: 'research',
   });
   const [microOpen, setMicroOpen] = useState<boolean | null>(null);
   const [microRecommendedOpen, setMicroRecommendedOpen] = useState<boolean | null>(null);
@@ -72,7 +68,24 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
   if (destination === 'microstructure' && microRecommendedOpen === null) setMicroRecommendedOpen(microRecommendation);
   const drawerOpen = destination === 'microstructure' ? microOpen ?? (microRecommendation || p.bottomOpen) : p.bottomOpen;
   const visible = fullPage || (analytical && drawerOpen);
-  const bottomTab = analytical || fullPage ? selectedTabs[destination as WorkflowDestination] : null;
+  // Resolve the explicitly requested tab before any other delegate can issue a
+  // read. A later manual selection must win over this one-shot handoff.
+  const [handled, setHandled] = useState<PanelRequest | null>(null);
+  if (request && request !== handled) {
+    setHandled(request);
+    if (request.destination !== 'market') setSelectedTabs(current => ({ ...current, [request.destination]: request.tab }));
+  }
+  const bottomTab = destination === 'market' ? p.marketInspector
+    : fullPage || destination === 'microstructure' ? selectedTabs[destination] : null;
+  useEffect(() => {
+    if (!request) return;
+    const tab = tabButtons.current[request.tab];
+    if (request.destination === 'market') inspectorOrigin.current = 'comparison';
+    tab?.focus({ preventScroll: true });
+    // On a stacked desk, nearest can reveal only the tab above the sticky
+    // status footer, leaving the requested evidence below the fold.
+    tab?.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }, [request]);
   const tabs = destination === 'simulation' ? simulationTabs : destination === 'research' ? researchTabs
     : destination === 'microstructure' ? workflowTabs : standardTabs;
   const workflow = { frame, instruments: financialInstruments, connected: usable, busy: terminal.busy, request: terminal.workflow };
@@ -85,7 +98,9 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
   };
   const selectTab = (tab: WorkflowTab) => {
     if (!analytical && !fullPage) return;
-    setSelectedTabs(current => ({ ...current, [destination]: tab }));
+    if (destination === 'market') {
+      if (tab !== 'intelligence') update({ marketInspector: tab });
+    } else setSelectedTabs(current => ({ ...current, [destination]: tab }));
   };
   const toggleInspector = () => {
     inspectorOrigin.current = 'inspector';
@@ -94,8 +109,7 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
   const openComparison = () => {
     inspectorOrigin.current = 'comparison';
     focusContext.current = true;
-    setSelectedTabs(current => ({ ...current, market: 'context' }));
-    update({ bottomOpen: true });
+    update({ bottomOpen: true, marketInspector: 'context' });
     if (drawerOpen && bottomTab === 'context') {
       focusContext.current = false;
       tabButtons.current.context?.focus();
@@ -202,7 +216,8 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
           <WorkflowPane {...pane('context')}><ContextPanel {...workflow} active={visible && bottomTab === 'context'} selectInstrument={selectContextInstrument} /></WorkflowPane>
           <WorkflowPane {...pane('paper')}><PaperPanel {...workflow} active={visible && bottomTab === 'paper'} resumeRun={terminal.resumePaper} /></WorkflowPane>
           <WorkflowPane {...pane('journal')}><JournalPanel {...workflow} active={visible && bottomTab === 'journal'} /></WorkflowPane>
-          <WorkflowPane {...pane('research')}><ResearchPanel {...workflow} active={visible && bottomTab === 'research'} /></WorkflowPane>
+          <WorkflowPane {...pane('research')}><ResearchPanel {...workflow} active={visible && bottomTab === 'research'}
+            inspectAnalytics={() => { selectTab('analytics'); tabButtons.current.analytics?.focus(); }} /></WorkflowPane>
           {visible && bottomTab === 'intelligence' && <div ref={intelligencePanel} id="workflow-panel-intelligence" role="tabpanel"
             aria-labelledby="workflow-tab-intelligence" tabIndex={0}>
             <IntelligenceWorkbench key={`${destination}:${fence}:${intelligenceEntry.revision}`} active

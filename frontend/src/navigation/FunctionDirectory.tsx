@@ -15,7 +15,8 @@ function shortcutBlocked(event: KeyboardEvent): boolean {
     !element.closest('[hidden],[inert],[aria-hidden="true"]') && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden');
 }
 
-export function FunctionDirectory({ onCommand, chartAvailable }: {
+export function FunctionDirectory({ onCommand, chartAvailable, scope }: {
+  scope: string;
   onCommand: (command: ShellCommand) => void;
   chartAvailable: boolean;
 }) {
@@ -111,6 +112,9 @@ export function FunctionDirectory({ onCommand, chartAvailable }: {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (results.length) setActive((selected + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length);
+    } else if ((event.key === 'Home' || event.key === 'End') && !query && results.length) {
+      event.preventDefault();
+      setActive(event.key === 'Home' ? 0 : results.length - 1);
     } else if (event.key === 'Enter') {
       event.preventDefault();
       if (results[selected]) choose(results[selected]);
@@ -130,7 +134,8 @@ export function FunctionDirectory({ onCommand, chartAvailable }: {
       onClose={event => { if (isOpen.current && !event.currentTarget.open) close(); }}>
       {open && <>
       <header className="directory-heading">
-        <h2>Function directory</h2>
+        <div><h2>Function directory</h2><p className="directory-scope">{scope}</p></div>
+        {page === 'search' && <button type="button" onClick={() => setPage('help')}>Desk guide</button>}
         <button type="button" aria-label="Close function directory" onClick={() => close()}>Close <kbd>Esc</kbd></button>
       </header>
       {page === 'search' ? <>
@@ -139,7 +144,7 @@ export function FunctionDirectory({ onCommand, chartAvailable }: {
           <input ref={input} id={`${id}-search`} type="text" role="combobox" autoComplete="off" spellCheck={false}
             aria-autocomplete="list" aria-expanded="true" aria-controls={`${id}-results`}
             aria-activedescendant={results[selected] ? `${id}-${results[selected].id}` : undefined}
-            aria-describedby={`${id}-guidance`} value={query} placeholder="Destination, chart view, layout, instrument, help…"
+            aria-describedby={`${id}-guidance`} value={query} placeholder="Try trade delta, basis, costs, alerts…"
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
             onChange={event => { setQuery(event.target.value); setActive(0); }} />
           <p id={`${id}-guidance`}>Navigate or open a control. Recording, replay, paper trading and saved-layout operations still require their explicit controls.</p>
@@ -158,15 +163,32 @@ export function FunctionDirectory({ onCommand, chartAvailable }: {
         </div>
       </> : <section className="directory-help" aria-labelledby={`${id}-help`}>
         <h3 id={`${id}-help`} ref={helpHeading} tabIndex={-1}>Keyboard shortcuts and help</h3>
+        <div className="directory-guide">
+          <strong>Read the auction</strong>
+          <p>Start with one exact venue and product. On a paused demo, choose 1m and use Play or Seek to see more than the first bar.</p>
+          <button type="button" onClick={() => close({ kind: 'control', control: 'transport' })}>Open delivery transport</button>
+          {chartAvailable && <>
+            <p>What traded? Inspect a candle with ← and →. Trade delta needs Session trades; unknown-side volume withholds the result.</p>
+            <button type="button" onClick={() => close({ kind: 'study', study: 'delta' })}>Find trade delta</button>
+            <p>What was resting? Liquidity is sampled depth. A vanished level is not proof of a fill.</p>
+            <button type="button" onClick={() => close({ kind: 'view', view: 'resting' })}>Inspect resting liquidity</button>
+          </>}
+          <p>Can I compare the legs? Check quote, settlement and clock. Withheld basis is not zero.</p>
+          <button type="button" onClick={() => close({ kind: 'panel', destination: 'market', tab: 'context' })}>Inspect market comparison</button>
+        </div>
+        <h4>Keyboard reference</h4>
         <dl>
           <dt>⌘ / Ctrl K</dt><dd>Open this directory outside text entry, charts and open menus or dialogs. The Find a function button is always available.</dd>
           <dt>↑ / ↓</dt><dd>Choose a result while Search functions is focused. The list wraps at either end.</dd>
           <dt>Enter</dt><dd>Open the selected result. Held keys and composition input do not activate results.</dd>
           <dt>Tab / Shift Tab</dt><dd>Move between the directory’s controls without leaving the dialog.</dd>
           <dt>Escape</dt><dd>Close the directory and return focus to the exact control that opened it.</dd>
+          <dt>/</dt><dd>Search markets outside text entry. Choosing a market is separate.</dd>
+          <dt>Arrows · Home / End</dt><dd>On the task rail move focus, then press Enter. In an empty function search, Home and End jump to the first and last result.</dd>
+          <dt>Price chart</dt><dd>← / → inspect · + / − zoom · Home fits · End returns to Latest. Inspection never moves replay.</dd>
         </dl>
         <h4>What a result does</h4>
-        <p>Destinations reveal a workspace without starting a session operation. Chart views switch only between the four existing views and appear only when the grid contains a chart.</p>
+        <p>Destinations return to your workspace. Workflow results focus a specific tab or study control. Chart choices appear only when the grid contains a chart. A study result does not enable the study or switch its candle source.</p>
         <p>Every grid preset result opens Layout preset. Choose the preset there to apply it. Saved layouts opens the existing save, load, rename and delete controls; it never performs those operations itself.</p>
         <p>Instrument search opens the watchlist. Select an exact native instrument there. Display settings opens Theme and Chart layers; it does not change either on entry.</p>
         <p>Chart navigation shortcuts remain local to the focused chart. Use its visible help and controls. Replay transport, recording, paper orders and recovery actions are available only on their explicit controls.</p>

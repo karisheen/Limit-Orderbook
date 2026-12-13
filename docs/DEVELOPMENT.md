@@ -169,7 +169,7 @@ permissions; there is no automatic deployment.
   succeed, downloads every `chromium-coverage-*` artifact and verifies with
   `tools/chromium-report.mjs` that the shards partition the discovered tests.
 
-The current suite collects 207 tests: 204 must pass offline, and the only skips are
+The current suite collects 208 tests: 205 must pass offline, and the only skips are
 live-only tests in `recording.spec.ts`, `source-experience.spec.ts` and
 `streaming-metadata.spec.ts`. CI never enables live sources.
 

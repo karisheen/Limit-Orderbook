@@ -13,7 +13,7 @@ import { useNativeTerminal } from './NativeContext';
 import { paneForView, viewForPane } from './nativeWorkspace';
 import type { MarketPane } from './nativeWorkspace';
 import { useSessionStore } from '../orderflow/lib/session/SessionContext';
-import type { PresentationView } from '../navigation/commands';
+import type { PresentationView, ViewRequest } from '../navigation/commands';
 import type { ChartMode } from '../market-charts-model';
 import { PlacedSurface } from './PlacedSurface';
 import '../navigation/analytical.css';
@@ -31,8 +31,8 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
   sideEvidence: 'display' | 'native';
   bookTarget: HTMLElement | null;
   tapeTarget: HTMLElement | null;
-  viewRequest: { view: PresentationView } | null;
-  onViewRequestHandled: (request: { view: PresentationView }) => void;
+  viewRequest: ViewRequest | null;
+  onViewRequestHandled: (request: ViewRequest) => void;
 }) {
   const { terminal, preferences: p, updatePreferences: update, workspace: { setPreferences }, instrument: selectedMetadata, connected, usable, fence } = useNativeTerminal();
   const frame = terminal.selectionPending ? null : terminal.frame;
@@ -223,12 +223,22 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
   useEffect(() => { setRenderMode(null); }, [presentationView]);
   useEffect(() => {
     // Guard effect replay locally, then expire the command at its shell owner.
-    if (!active || !chartVisible || !viewRequest || consumedViewRequest.current === viewRequest) return;
-    consumedViewRequest.current = viewRequest;
-    selectView(viewRequest.view);
-    document.getElementById(`native-view-${viewRequest.view === 'native-footprint' ? 'footprint' : viewRequest.view}`)?.focus();
+    if (!active || !chartVisible || !viewRequest) return;
+    if (consumedViewRequest.current !== viewRequest) {
+      consumedViewRequest.current = viewRequest;
+      selectView(viewRequest.view);
+    }
+    if (viewRequest.study) {
+      if (!paneVisible('price')) return;
+      const study = shell.current?.querySelector<HTMLButtonElement>(`[data-price-study="${viewRequest.study}"]`);
+      const target = study?.disabled ? shell.current?.querySelector<HTMLButtonElement>('[data-candle-source="session_trades"]') : study;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else {
+      document.getElementById(`native-view-${viewRequest.view === 'native-footprint' ? 'footprint' : viewRequest.view}`)?.focus();
+    }
     onViewRequestHandled(viewRequest);
-  }, [active, chartVisible, viewRequest, selectView, onViewRequestHandled]);
+  }, [active, chartVisible, viewRequest, selectView, paneVisible, onViewRequestHandled]);
   const toggleLink = (pane: PaneId) => { setCrosshair(null); update({ links: { ...p.links, [pane]: !p.links[pane] } }); };
   const linkPrice = (price: string | null) => {
     if (!p.links.dom) { setDomCursor({ fence, price }); return; }

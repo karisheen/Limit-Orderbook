@@ -73,6 +73,27 @@ command header:
 | **Research** | Full-page read-only **Research** reports by default, with **Market intelligence**, **Core analytics**, **Alerts** and **Context** tabs. Alert edits remain explicit; this is not browser research execution. |
 | **System** | One native evidence workbench: **Overview** incident triage and explicit workflow reads, **Channels** scoped book/trade and shared ingestion evidence, **Timing** latest owner observations and passive last-painted receipts. |
 
+### A first investigation
+
+Press **⌘/Ctrl K → Desk guide** for a walkthrough that stays out of the chart.
+The directory shows current source, symbol, state and replay cut. In the paused
+synthetic demo, choose **1m**, open **Delivery transport**, and explicitly seek
+to delivery **5000**. Return to Market and search for **Trade delta**. The
+directory focuses the study; you decide whether to enable it. On exchange-clock
+history it focuses **Session trades** instead, without switching clocks.
+Focus the price plot and use Left/Right to inspect adjacent observed bars.
+Separate buy/sell/unknown; a missing delta is not zero. Try **Compare markets**
+and inspect native denominations before interpreting basis.
+
+Search **costs**, **paper**, **journal**, **core analytics**, **alerts**,
+**market intelligence** or **offline reports** to open the named panel, not
+just its parent task. **Basis** opens Market's comparison. No search submits
+a form. In the task rail, arrows or Home/End move focus; Enter activates.
+In the directory, Home/End jump through results only with an empty query.
+The rail's expanded state is local to this browser. Market remembers its
+inspector tab with the drawer, including in named layouts. Reopening restores
+presentation, never a prior observation, accounting authorization or cursor.
+
 The directory opens destinations, existing chart views and control surfaces.
 Its preset and saved-layout results only expose their controls; apply or load
 a layout explicitly there. Searching does not select a native instrument,

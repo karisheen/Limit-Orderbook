@@ -613,10 +613,10 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
       }}>View chart</button>}
       <div className="price-chart__view-actions price-chart__modes" role="group" aria-label="Candle source">
         <button type="button" aria-pressed={preferences.source === 'auto'} onClick={() => onPreferencesChange({ source: 'auto' })}>Auto source</button>
-        <button type="button" aria-pressed={preferences.source === 'session_trades'} onClick={() => onPreferencesChange({ source: 'session_trades' })}>Session trades</button>
+        <button type="button" data-candle-source="session_trades" aria-pressed={preferences.source === 'session_trades'} onClick={() => onPreferencesChange({ source: 'session_trades' })}>Session trades</button>
         <button type="button" aria-pressed={preferences.source === 'venue_ohlcv'} onClick={() => onPreferencesChange({ source: 'venue_ohlcv' })}>Venue history</button>
       </div>
-      <button type="button" aria-pressed={showFlow} disabled={source !== 'session_trades'} title={source === 'session_trades' ? 'Partial retained trade delta on the price receive-time axis; unknown side stays empty' : 'Native trade delta cannot share the exchange-time axis'} onClick={() => setFlowEnabled(value => !value)}>Trade delta</button>
+      <button type="button" data-price-study="delta" aria-pressed={showFlow} disabled={source !== 'session_trades'} title={source === 'session_trades' ? 'Partial retained trade delta on the price receive-time axis; unknown side stays empty' : 'Native trade delta cannot share the exchange-time axis'} onClick={() => setFlowEnabled(value => !value)}>Trade delta</button>
       <div className="price-chart__view-actions price-chart__viewport" role="group" aria-label="Candle viewport">
         <div className="price-chart__view-actions price-chart__modes" role="group" aria-label="Price scale">
           <button type="button" aria-pressed={preferences.autoScale} onClick={() => onPreferencesChange({ autoScale: !preferences.autoScale })}>Auto scale</button>
@@ -627,7 +627,7 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
           <button type="button" className={follow ? 'is-following' : ''} onClick={latest} disabled={!candles.length} aria-pressed={follow}>{query.historyLimitReached ? 'Latest / reset' : 'Latest'}</button>
         </div>
         <label className="price-chart__margin">Margin <input aria-label="Chart right margin in bars" type="number" min={0} max={50} step={1} value={preferences.rightOffset} onChange={event => { const value = event.currentTarget.valueAsNumber; if (Number.isFinite(value)) onPreferencesChange({ rightOffset: Math.max(0, Math.min(50, value)) }); }} /></label>
-        <button type="button" aria-pressed={showPositioning} disabled={source !== 'session_trades'} title={source === 'session_trades' ? 'Observed receive-time context; drag separators to resize panes' : 'Observed positioning cannot share the exchange-time axis'} onClick={() => onPreferencesChange({ positioning: !preferences.positioning })}>OI &amp; funding</button>
+        <button type="button" data-price-study="positioning" aria-pressed={showPositioning} disabled={source !== 'session_trades'} title={source === 'session_trades' ? 'Observed receive-time context; drag separators to resize panes' : 'Observed positioning cannot share the exchange-time axis'} onClick={() => onPreferencesChange({ positioning: !preferences.positioning })}>OI &amp; funding</button>
       </div>
     </ChartStrip>
     <ChartStrip className={`price-chart__legend price-chart__legend--${direction}`} label="Exact candle readout; scroll horizontally for all values" live={currentCursor?.keyboard ? 'polite' : 'off'}>
@@ -688,7 +688,10 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
         <span>{source === 'session_trades' ? 'Projected receive time · UTC' : 'Exchange time · UTC'}</span>
         {!data && <span role="status">Awaiting source coverage</span>}
         {data?.partial && <span className="price-chart__coverage" role="status">Partial coverage</span>}
-        {candles.length > 0 && candles.length < 20 && <span className="price-chart__coverage" role="status">Sparse · {candles.length} buckets</span>}
+        {candles.length > 0 && candles.length < 20 && <span className="price-chart__coverage" role="status">
+          {candles.length === 1 && frame?.source.mode === 'demo' && frame.status === 'paused' && source === 'session_trades'
+            ? 'One observed bar · try 1m, then Play or Seek' : `Sparse · ${candles.length} ${candles.length === 1 ? 'bucket' : 'buckets'}`}
+        </span>}
         {candles.length >= 20 && <span role="status">{candles.length} loaded bars</span>}
         {data?.history && <span role="status">History: {data.history.state.replace(/_/g, ' ')}{data.history.pagination === 'recent_only' && ' · recent only'}</span>}
         {query.historyLimitReached && <span className="price-chart__coverage" role="status">10,000-bar cap · growth paused</span>}

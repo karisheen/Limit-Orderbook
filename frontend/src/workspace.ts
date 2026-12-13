@@ -4,7 +4,8 @@ import type { Catalog, Mode, VisualGrid } from './api';
 import type { ChartTimeZone } from './chart-time';
 import { auctionDeskGrid, gridPreset, migrateShellGrid, validateGrid } from './grid/layout';
 import type { GridLayout } from './grid/layout';
-import type { ChartView } from './navigation/commands';
+import { WORKFLOW_TABS } from './navigation/commands';
+import type { ChartView, MarketInspector } from './navigation/commands';
 
 export type ChartMode = 'heatmap' | 'candles' | 'footprint' | 'profile' | 'cvd' | 'ofi';
 export type ChartSettings = Pick<WorkspacePreferences, 'mode' | 'contrast' | 'showTrades' | 'showQuotes' | 'footprintOverview' | 'timeZone' | 'priceStep' | 'bucket' | 'rangeSeconds' | 'range' | 'follow' | 'followSpanNs' | 'paused' | 'priceOffset'>;
@@ -17,7 +18,7 @@ export interface PriceChartPreferences {
   rightOffset: number;
   positioning: boolean;
 }
-export type LayoutSettings = Pick<WorkspacePreferences, 'grid' | 'nativeView' | 'desktopView' | 'candleInterval' | 'priceChart' | 'preset' | 'leftWidth' | 'rightWidth' | 'rightWidthMode' | 'bottomHeight' | 'leftOpen' | 'rightOpen' | 'bottomOpen' | 'mode' | 'contrast' | 'showTrades' | 'showQuotes' | 'footprintOverview' | 'timeZone' | 'priceStep' | 'bucket' | 'rangeSeconds' | 'followSpanNs' | 'priceOffset' | 'domRows' | 'domPriceStep' | 'domUnit' | 'domCumulative' | 'secondary' | 'chartSplit' | 'tapeSplit' | 'links' | 'rangeLinked' | 'tapeRows' | 'tapeSide'>;
+export type LayoutSettings = Pick<WorkspacePreferences, 'grid' | 'nativeView' | 'desktopView' | 'candleInterval' | 'priceChart' | 'preset' | 'leftWidth' | 'rightWidth' | 'rightWidthMode' | 'bottomHeight' | 'leftOpen' | 'rightOpen' | 'bottomOpen' | 'marketInspector' | 'mode' | 'contrast' | 'showTrades' | 'showQuotes' | 'footprintOverview' | 'timeZone' | 'priceStep' | 'bucket' | 'rangeSeconds' | 'followSpanNs' | 'priceOffset' | 'domRows' | 'domPriceStep' | 'domUnit' | 'domCumulative' | 'secondary' | 'chartSplit' | 'tapeSplit' | 'links' | 'rangeLinked' | 'tapeRows' | 'tapeSide'>;
 export interface NamedWorkspaceLayout { name: string; settings: LayoutSettings }
 export const MAX_LAYOUTS = 12;
 export const MAX_LAYOUT_NAME = 40;
@@ -31,6 +32,8 @@ export interface WorkspacePreferences {
   preset: 'balanced' | 'analysis' | 'ladder'; leftWidth: number; rightWidth: number; bottomHeight: number;
   rightWidthMode?: 'auto' | 'manual';
   leftOpen: boolean; rightOpen: boolean; bottomOpen: boolean;
+  marketInspector: MarketInspector;
+  railExpanded: boolean;
   mode: ChartMode; contrast: number; showTrades: boolean; showQuotes: boolean; footprintOverview: boolean; timeZone: ChartTimeZone;
   priceStep: string; bucket: string; rangeSeconds: number; range: { start_ns: string; end_ns: string } | null;
   follow: boolean; followSpanNs: string | null; paused: boolean; domFrozen: boolean; domRows: number; priceOffset: number;
@@ -52,6 +55,7 @@ const defaults: WorkspacePreferences = {
   version: 2, source: null, sourceExplicit: false, instrument: '', preset: 'balanced', leftWidth: 222, rightWidth: 360, rightWidthMode: 'auto', bottomHeight: 248,
   priceChart: { source: 'auto', scale: 'linear', autoScale: true, rightOffset: 5, positioning: false },
   grid: gridPreset('balanced'), layouts: [],
+  marketInspector: 'costs', railExpanded: false,
   desktopView: 'price', candleInterval: '1h',
   leftOpen: false, rightOpen: true, bottomOpen: false, mode: 'heatmap', contrast: 1,
   showTrades: true, showQuotes: true, footprintOverview: false, timeZone: 'UTC', priceStep: '', bucket: '1000000000', rangeSeconds: 180,
@@ -150,6 +154,9 @@ export function validatePreferences(value: unknown, nested = false): WorkspacePr
     positioning: price.positioning === true,
   };
   next.grid = validateGrid(p.grid);
+  next.railExpanded = p.railExpanded === true;
+  const inspector = WORKFLOW_TABS.find(([id]) => id === p.marketInspector)?.[0];
+  if (inspector && inspector !== 'intelligence') next.marketInspector = inspector;
   for (const key of ['leftOpen', 'rightOpen', 'bottomOpen', 'showTrades', 'showQuotes', 'footprintOverview', 'follow', 'paused', 'domFrozen', 'domCumulative', 'tapeFrozen', 'rangeLinked'] as const) if (typeof p[key] === 'boolean') next[key] = p[key];
   next.leftWidth = Math.round(bounded(p.leftWidth, 180, 360, defaults.leftWidth));
   next.rightWidth = Math.round(bounded(p.rightWidth, 250, 500, defaults.rightWidth));
@@ -270,7 +277,7 @@ export function layoutSettings(p: WorkspacePreferences): LayoutSettings {
     // Named snapshots pin the historical fallback, not a destination recommendation.
     grid: validateGrid(p.grid), nativeView: p.nativeView ?? (p.desktopView === 'orderflow' ? 'orderflow' : 'footprint'), desktopView: p.desktopView, candleInterval: p.candleInterval,
     priceChart: { ...p.priceChart }, preset: p.preset, leftWidth: p.leftWidth, rightWidth: p.rightWidth,
-    rightWidthMode: p.rightWidthMode, bottomHeight: p.bottomHeight, leftOpen: p.leftOpen, rightOpen: p.rightOpen, bottomOpen: p.bottomOpen,
+    rightWidthMode: p.rightWidthMode, bottomHeight: p.bottomHeight, leftOpen: p.leftOpen, rightOpen: p.rightOpen, bottomOpen: p.bottomOpen, marketInspector: p.marketInspector,
     mode: p.mode, contrast: p.contrast, showTrades: p.showTrades, showQuotes: p.showQuotes, footprintOverview: p.footprintOverview,
     timeZone: p.timeZone, priceStep: p.priceStep, bucket: p.bucket, rangeSeconds: p.rangeSeconds, followSpanNs: p.followSpanNs, priceOffset: p.priceOffset,
     domRows: p.domRows, domPriceStep: p.domPriceStep, domUnit: p.domUnit, domCumulative: p.domCumulative,

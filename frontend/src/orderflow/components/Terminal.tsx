@@ -22,7 +22,8 @@ import { useNativeTerminal } from "../../integration/NativeContext";
 import { TaskRail } from "../../navigation/TaskRail";
 import { FunctionDirectory } from "../../navigation/FunctionDirectory";
 import { DESTINATIONS } from "../../navigation/commands";
-import type { ChartView, PresentationView, ControlRequest, Destination, ShellCommand } from "../../navigation/commands";
+import type { ChartView, PresentationView, ControlRequest, Destination, ShellCommand, ViewRequest } from "../../navigation/commands";
+import { terminalSourceLabel } from "../../terminal-incident";
 import { PlacedSurface } from "../../integration/PlacedSurface";
 import { PrecisionProvider, PrecisionControls } from "../../integration/AnalyticalPrecision";
 import { EventDocket } from "../../integration/EventDocket";
@@ -74,7 +75,7 @@ function SessionTerminal() {
   const [inspectorHost, setInspectorHost] = useState<HTMLElement | null>(null);
   const [pageHost, setPageHost] = useState<HTMLElement | null>(null);
   const [request, setRequest] = useState<ControlRequest | null>(null);
-  const [viewRequest, setViewRequest] = useState<{ view: PresentationView } | null>(null);
+  const [viewRequest, setViewRequest] = useState<ViewRequest | null>(null);
   const [presentationOverride, setPresentationOverride] = useState<PresentationView | null>(null);
   const presentationView = presentationOverride ?? preferences.nativeView ?? (destination === "microstructure" ? "resting" : "price");
   const effectiveView: ChartView = presentationView === "resting" || presentationView === "executed" || presentationView === "native-footprint" ? "orderflow" : presentationView;
@@ -100,7 +101,7 @@ function SessionTerminal() {
     updatePreferences({ nativeView, ...(nativeView === "price" || nativeView === "orderflow" ? { desktopView: nativeView } : {}) });
   }, [updatePreferences]);
   const layoutApplied = useCallback(() => setPresentationOverride(null), []);
-  const acknowledgeViewRequest = useCallback((handled: { view: PresentationView }) => {
+  const acknowledgeViewRequest = useCallback((handled: ViewRequest) => {
     // Clear only this dispatch: a newer command must survive an older acknowledgement.
     setViewRequest(current => current === handled ? null : current);
   }, []);
@@ -176,8 +177,12 @@ function SessionTerminal() {
   const onCommand = useCallback((command: ShellCommand) => {
     setHandoff(null);
     setRequest(null);
-    setViewRequest(command.kind === "view" ? { view: command.view } : null);
-    const needsChartStage = command.kind === "view" ||
+    setViewRequest(command.kind === "view" ? { view: command.view }
+      : command.kind === "study" ? { view: "price", study: command.study } : null);
+    if (command.kind === "panel" && command.destination === "market") {
+      updatePreferences({ bottomOpen: true, marketInspector: command.tab });
+    }
+    const needsChartStage = command.kind === "view" || command.kind === "study" ||
       command.kind === "control" && (command.control === "presets" || command.control === "layouts");
     const needsCapture = command.kind === "control" && (command.control === "recordings" || command.control === "transport" ||
       command.control === "docket" && !analytical && destination !== "capture");
@@ -186,10 +191,10 @@ function SessionTerminal() {
       focusDocket.current = true;
       setDocketOpen(true);
     }
-    const next = command.kind === "destination" ? command.destination : needsCapture ? "capture" :
+    const next = command.kind === "destination" || command.kind === "panel" ? command.destination : needsCapture ? "capture" :
       needsChartStage && !analytical ? "market" : destination;
     setSelection({ destination: next, command, focus: true });
-  }, [analytical, destination]);
+  }, [analytical, destination, updatePreferences]);
 
   useLayoutEffect(() => {
     if (!selection.focus) return;
@@ -231,9 +236,10 @@ function SessionTerminal() {
       <header className="command-header native-surface">
         <div className="command-brand">
           <span className="command-wordmark">Limit Orderbook</span>
-          <span className="command-context"><strong>{destinationLabel}</strong><span>Synthetic</span></span>
+          <span className="command-context"><strong>{destinationLabel}</strong><span>{terminalSourceLabel(terminal.frame?.source)}</span></span>
         </div>
-        <FunctionDirectory onCommand={onCommand} chartAvailable={chartAvailable} />
+        <FunctionDirectory onCommand={onCommand} chartAvailable={chartAvailable}
+          scope={usable && terminal.frame ? `${terminalSourceLabel(terminal.frame.source)} · ${instrument?.native_symbol ?? "Market unavailable"} · ${terminal.frame.status}${terminal.frame.replay ? ` · D${terminal.frame.replay.cursor.delivery_index}` : ""}` : "No current market evidence"} />
         <div className="analytical-layout-row" hidden={!analytical && destination !== "simulation"}>
           <div className="command-layout-host" ref={setLayoutHost} hidden={!analytical} />
           <div className="analytical-presentation-controls">
@@ -247,7 +253,8 @@ function SessionTerminal() {
         </div>
       </header>
       <div className="terminal-body">
-        <TaskRail destination={destination} navigate={navigate} />
+        <TaskRail destination={destination} navigate={navigate} expanded={preferences.railExpanded}
+          onExpand={railExpanded => updatePreferences({ railExpanded })} />
         <div className="terminal-content">
           <div className="scope-strip">
             <TopBar>
@@ -295,6 +302,7 @@ function SessionTerminal() {
             </PlacedSurface>
             <div className="task-page-host native-surface" ref={setPageHost} hidden={destination !== "capture" && destination !== "system"} />
             <NativeTools destination={destination} actionHost={inspectorHost} navigate={navigate}
+              request={selection.command?.kind === "panel" ? selection.command : null}
               handoff={visibleHandoff?.destination === destination
                 ? <FinancialHandoffArrival context={visibleHandoff} onDismiss={() => setHandoff(null)} /> : null} />
           </main>

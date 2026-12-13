@@ -13,7 +13,7 @@ test('empty search offers the complete safe catalog in stable category order', (
     DESTINATIONS.map(destination => ({ kind: 'destination', destination: destination.id })));
   assert.deepEqual(DESTINATIONS.map(destination => destination.label),
     ['Market', 'Microstructure', 'Capture & Replay', 'Simulation', 'Research', 'System']);
-  assert.deepEqual([...new Set(all.map(entry => entry.category))], ['Destination', 'Chart view', 'Control', 'Grid preset', 'Help']);
+  assert.deepEqual([...new Set(all.map(entry => entry.category))], ['Destination', 'Chart view', 'Workflow', 'Control', 'Grid preset', 'Help']);
 });
 
 test('established views and native presentation requests are offered only when a chart exists', () => {
@@ -26,7 +26,7 @@ test('established views and native presentation requests are offered only when a
   assert.equal(matchDirectory('', false).some(entry => entry.action.kind === 'view'), false);
   assert.deepEqual(ids('footprint', false), []);
   assert.deepEqual(ids('candlestick', false), []);
-  assert.deepEqual(matchDirectory('', false), matchDirectory('', true).filter(entry => entry.action.kind !== 'view'));
+  assert.deepEqual(matchDirectory('', false), matchDirectory('', true).filter(entry => entry.action.kind !== 'view' && entry.action.kind !== 'study'));
 });
 
 test('native presentation aliases remain safe one-shot view requests, not operational or overlay commands', () => {
@@ -47,9 +47,9 @@ test('native presentation aliases remain safe one-shot view requests, not operat
 
 test('destination and control aliases match case-insensitive whole-word prefixes', () => {
   assert.deepEqual(ids('  DiAgNoStIcS  '), ['destination-system']);
-  assert.deepEqual(ids('paper'), ['destination-simulation']);
+  assert.deepEqual(ids('paper'), ['panel-paper']);
   assert.deepEqual(ids('recordings'), ['destination-capture']);
-  assert.deepEqual(ids('core analytics'), ['destination-microstructure']);
+  assert.deepEqual(ids('core analytics'), ['panel-analytics']);
   assert.deepEqual(ids('watchlist'), ['control-instrument']);
   assert.deepEqual(ids('symbol'), ['control-instrument']);
   assert.deepEqual(ids('THEME'), ['control-display']);
@@ -61,6 +61,19 @@ test('destination and control aliases match case-insensitive whole-word prefixes
   assert.deepEqual(ids('help'), ['help']);
   assert.deepEqual(ids('shortcuts'), ['help']);
   assert.deepEqual(matchDirectory('help', true)[0].action, { kind: 'help' });
+});
+
+test('workflow names reveal the requested surface; study names never change source or enable an overlay', () => {
+  for (const [query, destination, tab] of [
+    ['journal', 'simulation', 'journal'], ['fees', 'simulation', 'costs'], ['basis', 'market', 'context'],
+    ['alerts', 'research', 'alerts'], ['market intelligence', 'research', 'intelligence'],
+  ] as const) {
+    assert.deepEqual(matchDirectory(query, false).map(item => item.action), [{ kind: 'panel', destination, tab }]);
+  }
+  for (const [query, study] of [['trade delta', 'delta'], ['open interest', 'positioning']] as const) {
+    assert.deepEqual(matchDirectory(query, true).map(item => item.action), [{ kind: 'study', study }]);
+    assert.deepEqual(matchDirectory(query, false), []);
+  }
 });
 
 test('all five actual presets are discoverable but only navigate to the selector', () => {
