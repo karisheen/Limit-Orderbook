@@ -42,6 +42,11 @@
   border-bottom: 1px solid var(--border);
 }
 .directory-heading h2 { margin: 0; font-size: 13px; font-weight: 650; }
+.directory-heading > div { flex: 1; min-width: 0; }
+.directory-scope { font: 11px/1.5 var(--font-mono); color: var(--text-secondary); margin: 3px 0 0; overflow-wrap: anywhere; }
+.directory-guide { border-block: 1px solid var(--border); padding: 12px 0; }
+.directory-guide p { margin: 10px 0 4px; }
+.directory-guide button { text-align: left; }
 .function-directory button {
   min-height: 28px;
   padding: 3px 8px;
@@ -91,6 +96,8 @@
   .function-directory-trigger-short { display: inline; }
 }
 @media (max-width: 540px) {
+  .directory-heading { flex-wrap: wrap; gap: 6px; }
+  .directory-heading > div { flex-basis: 100%; }
   .directory-help dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .directory-help dd { margin-bottom: 10px; }
 }

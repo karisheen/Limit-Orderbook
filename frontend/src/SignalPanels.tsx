@@ -431,7 +431,7 @@ export function ContextPanel(props: WorkflowPanelProps & { selectInstrument: (id
   </Panel>;
 }
 
-export function ResearchPanel(props: WorkflowPanelProps) {
+export function ResearchPanel(props: WorkflowPanelProps & { inspectAnalytics: () => void }) {
   const scope = panelScope(props);
   const [selection, setSelection] = useState<{ scope: string; id: string; offset: number } | null>(null);
   const [comparison, setComparison] = useState<{ scope: string; pins: TrialPins } | null>(null);
@@ -463,7 +463,9 @@ export function ResearchPanel(props: WorkflowPanelProps) {
           </li>)}</ol>}
       </details></section>
       <div className="research-canvas">
-        {!chosen && <Empty>Select an attempt to inspect its exact source, configuration and native report. A failed or running attempt may not have a report.</Empty>}
+        {!chosen && (data.attempts.length
+          ? <Empty>Select an attempt to inspect its exact source, configuration and native report. A failed or running attempt may not have a report.</Empty>
+          : <p className="caption">Use the offline CLI above to generate a report, or <button type="button" onClick={props.inspectAnalytics}>Inspect current analytics</button> for this session. Session metrics are not a research trial.</p>)}
         {chosen && !attempt && query.enabled && <p className="caption" role="status">Loading selected attempt…</p>}
         {attempt && <section aria-label="Selected research attempt" className="research-attempt-summary"><details className="research-disclosure" open={!report}>
           <summary>Selected attempt · {attempt.status} · identity and provenance</summary>
@@ -478,7 +480,7 @@ export function ResearchPanel(props: WorkflowPanelProps) {
           <details className="research-disclosure"><summary>Exact attempt configuration and source provenance</summary><Details title="Native attempt record" value={attempt} /><Details title="Native configuration" value={data?.config} /><Details title="Native source and clocks" value={data?.source} /></details>
         </details></section>}
         {attempt && !report && !attempt.report_hash && <Empty>No immutable report is available for this attempt ({attempt.status}). This is not a zero-return or successful research outcome.</Empty>}
-        {!report && <ResearchComparison pins={pins} clearComparison={() => setComparison(null)} />}
+        {!report && (data.attempts.length > 0 || pins.a || pins.b) && <ResearchComparison pins={pins} clearComparison={() => setComparison(null)} />}
         {report && <ResearchReportView key={JSON.stringify([scope, chosen?.id, report.report_hash])} report={report} disabled={disabled} pins={pins} clearComparison={() => setComparison(null)}
           pin={(slot: keyof TrialPins, index: number, trial: ResearchTrial) => {
             const value = {

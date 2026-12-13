@@ -12,8 +12,23 @@ export const DESTINATIONS: readonly { id: Destination; label: string; short: str
 export type ChartView = 'footprint' | 'price' | 'orderflow' | 'book';
 export type PresentationView = ChartView | 'resting' | 'executed' | 'native-footprint';
 export type ControlRequest = { control: 'instrument' | 'presets' | 'layouts' | 'display' | 'recordings' | 'transport' | 'docket' | 'source' };
+export const WORKFLOW_TABS = [
+  ['costs', 'Costs & proposed risk'], ['analytics', 'Core analytics'],
+  ['alerts', 'Alerts'], ['context', 'Context'], ['paper', 'Paper'],
+  ['journal', 'Journal'], ['research', 'Research'], ['intelligence', 'Market intelligence'],
+] as const;
+export type WorkflowTab = typeof WORKFLOW_TABS[number][0];
+export type MarketInspector = Exclude<WorkflowTab, 'intelligence'>;
+export type PanelRequest =
+  | { kind: 'panel'; destination: 'simulation'; tab: 'paper' | 'costs' | 'journal' }
+  | { kind: 'panel'; destination: 'research'; tab: 'research' | 'intelligence' | 'analytics' | 'alerts' }
+  | { kind: 'panel'; destination: 'market'; tab: 'context' };
+export type Study = 'delta' | 'positioning';
+export type ViewRequest = { view: PresentationView; study?: Study };
 export type ShellCommand =
   | { kind: 'destination'; destination: Destination }
+  | PanelRequest
+  | { kind: 'study'; study: Study }
   | { kind: 'view'; view: PresentationView }
   | ({ kind: 'control' } & ControlRequest);
 
@@ -21,17 +36,17 @@ type DirectoryAction = ShellCommand | { kind: 'help' };
 export interface DirectoryEntry {
   id: string;
   label: string;
-  category: 'Destination' | 'Chart view' | 'Grid preset' | 'Control' | 'Help';
+  category: 'Destination' | 'Chart view' | 'Workflow' | 'Grid preset' | 'Control' | 'Help';
   description: string;
   aliases: readonly string[];
   action: DirectoryAction;
 }
 const DESTINATION_ALIASES: Record<Destination, readonly string[]> = {
   market: ['workspace', 'markets', 'trading screen'],
-  microstructure: ['micro', 'analytics', 'core analytics', 'metrics', 'profile', 'evidence'],
+  microstructure: ['micro', 'profile', 'evidence'],
   capture: ['recordings', 'recording', 'replay', 'captures'],
-  simulation: ['paper', 'paper trading', 'costs', 'risk', 'journal'],
-  research: ['reports', 'offline', 'trials', 'alerts', 'context'],
+  simulation: ['sim'],
+  research: ['research workspace'],
   system: ['diagnostics', 'health', 'connection', 'source details', 'telemetry'],
 };
 
@@ -48,6 +63,16 @@ const DIRECTORY: readonly DirectoryEntry[] = [
   { id: 'view-resting', label: 'Resting', category: 'Chart view', description: 'Inspect historical native resting depth', aliases: ['historical depth', 'resting flow', 'resting studies', 'resting overlay'], action: { kind: 'view', view: 'resting' } },
   { id: 'view-executed', label: 'Executed', category: 'Chart view', description: 'Inspect admitted native executed flow', aliases: ['executed flow', 'executed studies', 'trade evidence', 'executed inspection'], action: { kind: 'view', view: 'executed' } },
   { id: 'view-native-footprint', label: 'Native footprint', category: 'Chart view', description: 'Inspect native footprint aggregates', aliases: ['native aggregates', 'native flow', 'native studies', 'native inspection'], action: { kind: 'view', view: 'native-footprint' } },
+  { id: 'panel-analytics', label: 'Core analytics', category: 'Workflow', description: 'Research · inspect native metrics and their eligibility', aliases: ['metrics', 'depth band', 'imbalance'], action: { kind: 'panel', destination: 'research', tab: 'analytics' } },
+  { id: 'panel-context', label: 'Compare markets', category: 'Workflow', description: 'Market · inspect spot and perpetual references, units and missing FX', aliases: ['basis', 'context', 'mark', 'oracle', 'FX'], action: { kind: 'panel', destination: 'market', tab: 'context' } },
+  { id: 'panel-costs', label: 'Costs & proposed risk', category: 'Workflow', description: 'Simulation · inspect the worksheet without calculating', aliases: ['fees', 'slippage', 'risk budget', 'worksheet'], action: { kind: 'panel', destination: 'simulation', tab: 'costs' } },
+  { id: 'panel-paper', label: 'Paper', category: 'Workflow', description: 'Simulation · inspect the current run or configure one explicitly', aliases: ['paper trading', 'balances', 'fills'], action: { kind: 'panel', destination: 'simulation', tab: 'paper' } },
+  { id: 'panel-journal', label: 'Journal', category: 'Workflow', description: 'Simulation · review notes and linked evidence', aliases: ['notes', 'rationale'], action: { kind: 'panel', destination: 'simulation', tab: 'journal' } },
+  { id: 'panel-alerts', label: 'Alerts', category: 'Workflow', description: 'Research · review rules and recorded triggers', aliases: ['triggers', 'rules'], action: { kind: 'panel', destination: 'research', tab: 'alerts' } },
+  { id: 'panel-research', label: 'Offline reports', category: 'Workflow', description: 'Research · inspect local attempts and compare trials', aliases: ['trials', 'attempts', 'reports'], action: { kind: 'panel', destination: 'research', tab: 'research' } },
+  { id: 'panel-intelligence', label: 'Market intelligence', category: 'Workflow', description: 'Research · browse separately published datasets', aliases: ['datasets', 'publications'], action: { kind: 'panel', destination: 'research', tab: 'intelligence' } },
+  { id: 'study-delta', label: 'Trade delta', category: 'Workflow', description: 'Price · focus the study, or Session trades if the clock is incompatible', aliases: ['signed volume', 'unknown side'], action: { kind: 'study', study: 'delta' } },
+  { id: 'study-positioning', label: 'OI & funding', category: 'Workflow', description: 'Price · focus observed positioning without enabling it', aliases: ['open interest', 'positioning'], action: { kind: 'study', study: 'positioning' } },
   { id: 'control-presets', label: 'Layout presets', category: 'Control', description: 'Open the selector; choose a preset there to apply it', aliases: ['grid', 'workspace presets', 'edit layout', 'panels'], action: { kind: 'control', control: 'presets' } },
   ...Object.entries(GRID_PRESETS).map(([id, preset]): DirectoryEntry => ({
     id: `preset-${id}`, label: `${preset.label} preset`, category: 'Grid preset',
@@ -61,7 +86,7 @@ const DIRECTORY: readonly DirectoryEntry[] = [
   { id: 'control-transport', label: 'Delivery transport', category: 'Control', description: 'Reveal the shared transport; delivery changes require its explicit controls', aliases: ['delivery controls', 'seek controls'], action: { kind: 'control', control: 'transport' } },
   { id: 'control-docket', label: 'Event docket', category: 'Control', description: 'Open bounded event investigation; reading, staging a seek and opening a lens are separate actions', aliases: ['event window', 'docket'], action: { kind: 'control', control: 'docket' } },
   { id: 'control-source', label: 'Source selection', category: 'Control', description: 'Focus the source selector; choose a ready source explicitly there', aliases: ['data source'], action: { kind: 'control', control: 'source' } },
-  { id: 'help', label: 'Keyboard shortcuts and help', category: 'Help', description: 'Read directory navigation and safe-control guidance', aliases: ['help', 'shortcuts', 'keyboard', 'keys'], action: { kind: 'help' } },
+  { id: 'help', label: 'Keyboard shortcuts and help', category: 'Help', description: 'Open the desk guide and keyboard reference', aliases: ['help', 'shortcuts', 'keyboard', 'keys', 'guide', 'getting started'], action: { kind: 'help' } },
 ];
 
 /** Match only catalog words; a query is never interpreted as a command or instrument identity. */
@@ -71,7 +96,7 @@ export function matchDirectory(query: string, chartAvailable: boolean): readonly
   const terms = normalized.split(/[\s&/+?-]+/u).filter(Boolean);
   if (normalized && !terms.length) return [];
   return DIRECTORY.filter(entry => {
-    if (entry.action.kind === 'view' && !chartAvailable) return false;
+    if (!chartAvailable && (entry.action.kind === 'view' || entry.action.kind === 'study')) return false;
     const words = [entry.label, entry.category, ...entry.aliases].join(' ').toLocaleLowerCase().split(/[\s&/+?-]+/u);
     return terms.every(term => words.some(word => word.startsWith(term)));
   });

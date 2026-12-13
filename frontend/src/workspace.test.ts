@@ -5,6 +5,22 @@ import type { VisualColumn, VisualGrid } from './api.ts';
 import { changeGrid, GRID_BASE_ROWS, GRID_COLUMNS, GRID_MIN_ROW_HEIGHT, GRID_PRESETS, GRID_ROWS, gridColumnSeam, gridPreset, gridReadingOrder, gridRowHeight, migrateShellGrid, overlaps, PANEL_IDS, PANEL_MINIMUM, resizeGridColumn, validateGrid } from './grid/layout.ts';
 import type { GridPresetId } from './grid/layout.ts';
 
+test('restoring a comparison preserves its inspector but never the prior market, rail or frozen evidence', () => {
+  const saved = validatePreferences({ version: 2, instrument: 'a', bottomOpen: true, marketInspector: 'context', railExpanded: true });
+  const current = validatePreferences({ version: 2, instrument: 'b', paused: true, domFrozen: true });
+  const restored = applyLayoutSettings(current, layoutSettings(saved));
+  assert.equal(restored.marketInspector, 'context');
+  assert.ok(restored.bottomOpen && restored.paused && restored.domFrozen);
+  assert.equal(restored.instrument, 'b');
+  assert.equal(restored.railExpanded, false);
+  assert.equal(validatePreferences(JSON.parse(JSON.stringify(saved))).railExpanded, true);
+  for (const invalid of ['intelligence', 'submit', ['context'], false, null]) {
+    const legacy = validatePreferences({ version: 2, marketInspector: invalid, railExpanded: 'true' });
+    assert.equal(legacy.marketInspector, 'costs');
+    assert.equal(legacy.railExpanded, false);
+  }
+});
+
 test('legacy workspaces open hourly price action without losing their existing controls', () => {
   const range = { start_ns: '9007199254740993123', end_ns: '9007199255740993123' };
   const legacy = { version: 1, source: { mode: 'replay', id: 'recording' }, sourceExplicit: true,
