@@ -1,6 +1,14 @@
 # Architecture roadmap
 
-[Phase III — Formal correctness inventory](FORMAL_CORRECTNESS.md): prioritized invariants, independent evidence and bounded verification milestones.
+## Phase III — Advanced formal correctness
+
+[Coverage matrix and reproductions](FORMAL_CORRECTNESS.md#phase-iii-coverage-matrix) · [Observer-state reuse conditions](REPLAY.md#conditions-for-future-observer-state-reuse)
+
+Retain ordered, owner-isolated reconstruction. Exact lot feasibility and p80 accounting must both hold;
+a verified capture or a warm cursor cannot establish an observer's accounting prefix. The bounded models
+cover transactions, replay authority, isolated derivatives, publication and resource ownership. Their
+counterexamples justify targeted corrections, not a new performance, power-loss or live-data claim.
+The Phase II.1 writer decision and the acquisition restrictions below remain in force.
 
 ## Phase II.1 writer-tail latency
 

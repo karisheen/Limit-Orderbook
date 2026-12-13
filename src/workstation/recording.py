@@ -970,7 +970,8 @@ class Recorder:
                             (self.path / subdir).mkdir()
                         self._initialize_index()
                         for spec in streams:
-                            self._register(spec)
+                            self._validate_stream(spec)
+                            self._streams[spec.stream_id] = spec
                         _atomic(self.path / "session.json", initial_payload)
                         _sync_dir(self.root)
                         if (
@@ -1099,7 +1100,7 @@ class Recorder:
                 # A full diagnostic list must not conceal a dead required sink.
                 self._reasons[-1] = reason
 
-    def _register(self, spec: StreamSpec):
+    def _validate_stream(self, spec: StreamSpec):
         if not isinstance(spec, StreamSpec):
             raise TypeError("expected StreamSpec")
         previous = self._streams.get(spec.stream_id)
@@ -1107,14 +1108,14 @@ class Recorder:
             raise RecordingError("stream metadata cannot be replaced")
         if previous is None and len(self._streams) >= self.limits.max_streams:
             raise RecordingError("stream capacity exceeded")
-        self._streams[spec.stream_id] = spec
 
     def register_stream(self, spec: StreamSpec) -> None:
         with self._condition:
+            self._validate_stream(spec)
             if self._streams.get(spec.stream_id) == spec:
                 return
-            self._register(spec)
             self._offer("stream", spec, _size(spec))
+            self._streams[spec.stream_id] = spec
 
     def _identity(self, value):
         if value.session_id != self.session_id or value.clock_id != self.clock_id:
@@ -1147,9 +1148,11 @@ class Recorder:
             batch = RecordedBatch(self._delivery + 1, events)
             self._offer("events", batch, size)
             self._delivery += 1
-        for event in events:
-            if isinstance(event.payload, Gap) and event.payload.capture_lost:
-                self.mark_incomplete("source_capture_lost:" + event.payload.reason_code)
+            for event in events:
+                if isinstance(event.payload, Gap) and event.payload.capture_lost:
+                    self.mark_incomplete(
+                        "source_capture_lost:" + event.payload.reason_code
+                    )
 
     def append_checkpoint(
         self,

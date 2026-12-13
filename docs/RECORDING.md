@@ -131,9 +131,23 @@ at most 4,096 characters. Initialization bounds the complete encoded metadata to
 16 MiB before creating session files, then reserves its bytes plus 128 KiB for
 initial SQLite/catalog pages and journaling against the disk policy before writing.
 
-Stream registration precedes its raw and normalized data. Re-registering identical
-metadata is idempotent; replacing a stream's metadata is an error. All frames and
-envelopes must match the recorder's session/clock and registered metadata.
+Stream registration precedes its raw and normalized data. A new dynamic
+registration is accepted only when its required queue offer is admitted; refusal
+does not register the stream or add its descriptor to the final manifest.
+Re-registering identical **accepted** metadata is an idempotent no-op, without
+another queue item. This includes metadata supplied at construction; it is not
+a probe that the recorder remains writable or that the worker has persisted the
+registration. Replacing accepted metadata is an error. A refused registration
+cannot become an idempotent success on retry. All frames and envelopes must
+match the recorder's session/clock and registered metadata.
+
+Normalized admission assigns one delivery position to the whole source-message
+tuple. An admitted `Gap(capture_lost=True)` makes completeness sticky false at
+that same admission boundary, before concurrent finalization can close offers
+and seal the result. If finalization closes offers first, the batch is refused:
+it receives no delivery position and contributes no admitted gap evidence.
+Other explicit `mark_incomplete` calls remain the owner's responsibility before
+finalization; they are not a way to amend an already sealed manifest.
 
 ## Physical schema and ordering
 
@@ -196,8 +210,9 @@ catalog has `sessions(session_id,path,state,created_ns,bytes)` and
   publication committed; neither is inferred from file existence.
 
 Raw ordinals represent session-global receive order. `delivery_index` starts at
-one and increases for each normalized callback offer. It preserves actual
-cross-stream decoding/completion order, which can differ from receive order.
+one and increases for each accepted normalized callback, not refused offers.
+It preserves actual cross-stream decoding/completion order, which can differ
+from receive order.
 Exchange time is never used as a global sort key. Missing ordinal integers can
 belong to unselected streams and do not imply loss. Explicit `Gap` envelopes carry
 known stream-scoped missing ranges; `capture_lost=True` makes capture completeness
@@ -295,10 +310,22 @@ the original bytes and all provenance fields. A bounded 128-type cache retains
 immutable field names, not event instances, encoded values, or computed sizes.
 Each occurrence of a shared field is still counted, preserving the queue's exact
 accounting and rejection boundary. Both queued and currently in-flight items count
-against the queue limits. Overflow raises `RecordingError`, records `queue_overflow`
-out of band, and prevents further required offers. No loss-intolerant stream is
+against the queue limits. Overflow refuses the entire new offer, raises
+`RecordingError`, records `queue_overflow` out of band, and prevents further
+required offers. It does not evict an older accepted item to admit the new one.
+A refused normalized batch does not consume a delivery position; a refused new
+registration does not consume a stream slot. No loss-intolerant stream is
 coalesced. `health` exposes state, queue counts/bytes, count/byte high-water marks,
 written sealed-file bytes and incomplete reasons.
+
+Admission is not a persistence acknowledgement. On ordinary finalization the
+worker drains accepted work before sealing. Queue overflow alone does not cancel
+that drain, so a structurally valid retained prefix can publish as incomplete.
+A hard writer failure or deadline abandonment can instead leave accepted work
+unwritten; cleanup releases queued/in-flight items and pending buffers. Zero
+queue counters after cleanup therefore do not prove every accepted item was
+stored. Health diagnoses failure and bounds resident work; it is not a per-item
+durability or dropped-work ledger.
 
 The read-only `health.terminal_failure` distinguishes a dead required sink
 (`queue_overflow`, `writer_failed:*`, `finalize_timeout`, or `finalization_failed:*`)
@@ -308,7 +335,11 @@ reconnect sources against the failed sink. A source capture-loss gap alone keeps
 but cannot make the manifest complete again. If the bounded 64-reason diagnostic
 list is already full, its last entry is replaced by the first terminal reason so
 a dead sink cannot be concealed by earlier source diagnostics.
-Manifest/catalog/final sealing failures are also terminal: no readable finalized capture exists. This classification is retained even when earlier source diagnostics already occupy all64 reason slots.
+Manifest/catalog/final sealing failures are also terminal and do not establish a
+readable finalized capture. This classification is retained even when earlier
+source diagnostics already occupy all 64 reason slots. Terminal health alone
+does not determine publication or structural validity: inspect the publication
+fence and reader verification separately.
 
 One daemon worker owns compression, SQLite, file writes and the shared deterministic
 projection. It applies delivered normalized transactions rather than reading the
@@ -693,13 +724,35 @@ After a blocked operation returns, the abandoned worker removes any completion
 manifest before releasing ownership. The daemon cannot be force-killed safely
 inside a filesystem/compression call.
 
+Owners must distinguish this bounded finalization result from settlement of all
+owned work. Source/registry teardown must join admitted decode/reducer work
+before handing its state to another run. `RecorderBinding.stop()` joins the
+selected source runs with capture callbacks still attached, then detaches and
+awaits recorder finalization; cancelling its waiter does not abandon that stop
+transaction. A direct recorder owner must likewise stop and settle producers
+before finalizing if their remaining offers are to be captured.
+
+Terminal-managed `CaptureService` stop, session close and server close also
+retain ownership through writer exit, including after a finalization timeout,
+and through any subsequent verification/registration work. Their writer join
+can outlast the recorder deadline; waiter cancellation does not make that
+ownership disappear. In contrast, the headless command's bounded finalization
+result is not a promise that a timeout-abandoned daemon has exited. Any owner
+that needs settled files before preserving or reusing the root must await actual
+writer exit, or treat process termination as an interruption under the
+[preservation runbook](#archive-compatibility-and-operator-rollback).
+
 Owner loss before `C`, whether timeout followed by exit or a crash, leaves an
 unpublished capture. Current readers reject it and current startup recovery
 quarantines it even if `manifest.complete` is true and the root catalog already
 says complete. `allow_incomplete=True` and `verify=False` do not bypass this
 publication fence. Worker exceptions become `writer_failed:<category>`, fail
-subsequent offers, and prevent a complete manifest. Finalization/storage failures
-are explicit; unreadable partials are not replayable histories.
+subsequent offers, and prevent a complete manifest; they do not promise to retain
+all previously accepted work. An incomplete result or terminal health report is
+not itself proof of a readable archive. A published incomplete capture still
+must pass structural verification; a pending capture remains unpublished, and
+recovery quarantines it after ownership is released. Finalization/storage
+failures are explicit; unreadable partials are not replayable histories.
 
 The `C` status is deliberately **not explicitly synced** after the shared-map
 write. Power loss can conservatively leave `P` or invalid status even after a
