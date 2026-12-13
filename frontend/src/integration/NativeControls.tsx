@@ -157,7 +157,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
       if (target instanceof Element && (target.closest('input,select,textarea,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="dialog"],[role="menu"]')
         || target.closest(liveDirectory ? '[role="application"],canvas,.price-chart,.chart-panel' : 'button'))) return;
       if (event.key === '/') {
-        watchlistInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        watchlistInvoker.current = liveDirectory && document.activeElement instanceof HTMLElement ? document.activeElement : null;
         event.preventDefault(); update({ leftOpen: true });
         if (watchlist.current) watchlist.current.open = true;
         search.current?.focus({ preventScroll: true });
@@ -172,8 +172,11 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
   useEffect(() => {
     if (request?.control !== 'instrument' || handledRequest.current === request) return;
     handledRequest.current = request;
-    if (!watchlistInvoker.current && document.activeElement instanceof HTMLElement && !watchlist.current?.contains(document.activeElement)) {
-      watchlistInvoker.current = document.activeElement;
+    // A Find handoff briefly focuses the task stage, not the market invoker.
+    // Only an explicit desk trigger owns return focus; otherwise use Watchlist.
+    const invoker = document.activeElement;
+    if (invoker instanceof HTMLElement && invoker.matches('#desk-markets-trigger, #quote-monitor-trigger')) {
+      watchlistInvoker.current = invoker;
     }
     update({ leftOpen: true });
     if (watchlist.current) watchlist.current.open = true;
