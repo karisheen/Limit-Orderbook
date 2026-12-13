@@ -271,6 +271,7 @@ class AuthoredMarkets:
             "ping_timeout",
             "proxy",
             "compression",
+            "create_connection",
         }
         if kwargs.keys() - allowed:
             raise ValueError("unsupported authored connection option")
