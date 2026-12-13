@@ -1,6 +1,6 @@
 # Phase III — Formal correctness inventory
 
-[Architecture roadmap](ARCHITECTURE_ROADMAP.md) · [Inventory](#invariant-inventory) · [Methods](#method-selection) · [Milestones](#prioritized-mergeable-milestones)
+[Architecture roadmap](ARCHITECTURE_ROADMAP.md) · [Coverage matrix](#phase-iii-coverage-matrix) · [Inventory](#invariant-inventory) · [Methods](#method-selection) · [Observer reuse](REPLAY.md#conditions-for-future-observer-state-reuse)
 
 This living inventory is not a correctness certificate. Recorded runs below are bounded evidence, not a universal passing claim.
 A proof establishes a theorem under assumptions; finite graph exhaustion establishes only that model's properties.
@@ -349,8 +349,53 @@ mkdir "$scratch/tests"; cp tests/test_recording_recovery_race.py "$scratch/tests
 refusal, cancellation and I/O failure do not leak owners, publish partial transactions or silently drop accepted evidence.
 **Evidence:** [recording partitions](../tests/test_recording_partitions.py), [ingestion tests](../tests/test_workstation_ingestion.py),
 [replay shutdown](../tests/test_replay_shutdown.py) and [runtime tests](../tests/test_workstation_api_runtime.py).
-**Gap → acceptance:** inject bounded row/failure/cancellation cases at admission, dispatch, seal and close; compare work ledgers,
-ownership and limits. Detect missing in-flight reservations/unjoined workers, without latency/capacity claims or writer optimization.
+**Different owners have different bounds.** Recorder and analytical delivery reservations cover queued **plus**
+in-flight work. The feed supervisor allows its bounded queued payloads **and one** processing frame. Queue charges
+are policy units, not process memory. Rejection cannot confer authority; a cancelled waiter does not cancel the
+work it owns. Hard failure may leave a lost suffix, which must be explicit, never silently reported as success.
+
+- [Recorder admission](../tests/test_recording_admission_model.py): two streams, two to four events per callback,
+  28 fast / 52 deep schedules. Check FIFO dispatch, offered/accepted/completed sets, charge, high-water, terminal
+  fence and verified delivery prefixes. Measured real charges establish adjacent limits, not an independent size
+  implementation; a separate fixed-weight seam checks the accounting. One in-flight offer plus one more at
+  capacity one catches omission of either count or bytes. Removing either offer or increasing capacity passes.
+- [Sink interruption](../tests/test_recording_sink_model.py): paired control and I/O fault at dispatch, raw write,
+  normalized write, partition seal, raw close and index cleanup; 12 / 36 schedules plus a fresh owner each time.
+  Cancel and rejoin finalization, reconcile worker attempts with durable SQLite rows and reader evidence, distinguish
+  truthful incompleteness from explicit failure/quarantine, and check actual worker exit and lock release.
+- [Reader bounds](../tests/test_recording_resource_limits.py): 80 / 272 raw-cache histories; three payload sizes
+  through 2,048 bytes, count/byte pressure, verification and six-cache cleanup. Undercount, FIFO and leaked-charge
+  mutations diverge at `1`, `121`, `1v`. Also distinguish stored length, LF-inclusive rows, checkpoint groups,
+  Parquet and auxiliary limits, including a corrupt final gzip member after valid content.
+- [Ingress](../tests/test_workstation_ingress_model.py): 24 / 48 schedules, one to three or six queued frames.
+  Test count and byte overflow, raw refusal, drain, cancellation, lost ordinals, owner join and a fresh epoch.
+  Charging the processing frame incorrectly rejects a legal two-frame history.
+- [Analytical lifecycle](../tests/test_workstation_lifecycle_model.py): 8 / 32 synthetic live-session schedules,
+  batches of 1–5 deliveries, detached lock wait, queued followers, worker failure, repeated cancellation, stop
+  or close, explicit recovery. Shielding without joining is detected by early waiter completion at the second
+  cancellation. Event barriers order these cuts; elapsed time and throughput are not assertions.
+
+**Confirmed on `2421f09`:** [admission cuts](../tests/test_recording_admission_cuts.py) found two independent
+failures and two passing controls. With a one-byte queue a refused descriptor appeared in the manifest and
+its retry falsely succeeded. Separately, finalization could see an admitted `capture_lost` delivery before its
+incomplete reason, publish `complete`, and fail verification. Publish new descriptors only after admission
+and record loss in the same admission cut as delivery. Preserve idempotence of an already accepted descriptor,
+nonterminal loss, and subsequent evidence. No queue expansion or writer scheduling change.
+
+The six modules passed **114 fast / 250 deep** in **12.35 / 26.49 s** wall including interpreter startup on
+the same Mac. The schedules do not exhaust asyncio interleavings, all source protocols, allocator failures,
+device behavior, disk-full combinations or arbitrary process crashes.
+
+```sh
+resources=(tests/test_recording_{admission_model,admission_cuts,sink_model,resource_limits}.py tests/test_workstation_{ingress,lifecycle}_model.py)
+.venv/bin/python -m pytest -q "${resources[@]}" --durations=5
+PHASE3_DEEP=1 .venv/bin/python -m pytest -q "${resources[@]}" --durations=5
+# Historical two-failure negative control
+py="$PWD/.venv/bin/python"; scratch="$(mktemp -d)"
+git archive 2421f0953d5f0ed608ecd67a0bc5e65d1b5a7ab4 src tests/test_recording.py | tar -xf - -C "$scratch"
+cp tests/test_recording_admission_cuts.py "$scratch/tests/"
+(cd "$scratch" && unset PYTHONPATH && "$py" -m pytest -q tests/test_recording_admission_cuts.py --tb=short)
+```
 
 ## Method selection
 
@@ -378,14 +423,43 @@ ownership and limits. Detect missing in-flight reservations/unjoined workers, wi
   OOM/I/O/crash/compound faults. Use targeted mutants/faults, not coverage percentages. [Zeller/Hildebrandt (2002)](https://www.st.cs.uni-saarland.de/publications/files/zeller-tse-2002.pdf)
   motivates reduction: fixed-point single-token deletion preserving phase/field is deletion-1-minimal, not globally shortest.
 
-## Prioritized mergeable milestones
+## Phase III coverage matrix
 
-1. **Paper creation authority and observable IOC accounting:** complete the finite machine/conformance obligation above first.
-2. **Native transactions/arithmetic:** separate ledger extension from the p80 probe; resolve exact/context semantics before changing code.
-3. **Replay/source authority:** extend independent restore/continuation and metadata/source-loss models, keeping observers explicit.
-4. **Derivative accounting:** fund/margin/liquidation ledger with its own assumptions, separate from the spot milestone.
-5. **Publication/ownership:** establish feasible recovery/retention schedules, then bounded model and interruption conformance.
-6. **Resource faults:** account for accepted work and owner cleanup under bounded pressure; retain existing performance decisions.
+Each row links to the model, profiles, assumptions and reproduction commands. Run the fast gates through
+ordinary offline pytest. The deeper profiles are opt-in, not required to reproduce the minimized negatives.
+Do not add cases across profiles: the deeper workloads overlap the CI workloads.
 
-Each milestone must state its domain, evidence independence, remaining exclusions and a fault its acceptance rejects.
-None authorizes claiming universal correctness, retrospective archive authenticity or new throughput/durability guarantees.
+| Obligation | Independent expected evidence | Concrete discriminator | Boundary not established |
+| --- | --- | --- | --- |
+| [Paper creation](#first-milestone-replay-the-pr-40-creation-authority-counterexample) | Integer liquidity/cash machine, 1,479 states and 10,353 labelled edges | Empty creation plus `b` historically filled after reset; five mutation classes | General Paper equivalence or crash durability |
+| [Native transactions](#native-book-transactions-and-sequence-invalidation) | Full-sort integer/lexical ledger and restored suffix | Late `q`, `c`, `n`; partially committed map or stale returned book | All venue sequence/checksum protocols |
+| [Lot caps and spot](#exact-prices-quantities-fees-and-spot-balances) | Exact prefix/next-lot certificates and rational balances; separate posted p80 debit | `2e-76` lost under a 10000 cap, wrong fee, reservation truncation, changed arrival grid | Infinite-precision money across commands |
+| [Replay](#replay-checkpoints-and-future-exclusion) | Last physical origin, current auxiliary, numeric clock and ordered IOC ledger | Resealed D5 at D4; missing interior maximum; swapped same-cut commands | Legacy authorship or equivalence of arbitrary observer capsules |
+| [Source authority](#source-metadata-authority-delay-and-recovery) | Scoped loss/dependency, descriptor and delayed-maturity timeline | Retained heartbeat healing a gap, future terms, unconditional refusal | Provider behavior or exchange-time causality |
+| [Derivatives](#funding-margin-liquidation-and-consumed-reservations) | Signed settlement ledgers and fee-inclusive lot certificates | Negative free collateral, wrong price priority, double funding, repeated liquidation, erased debt | Exchange risk tiers, cross-margin or universal p80 conservation |
+| [Publication](#storage-publication-ownership-interruption-and-corruption) | Explicit state graph plus real ordered owner/file observations | Admit pending marker, resurrect deletion, remove a reused name | Power loss, noncooperative or distributed filesystems |
+| [Resources](#resource-behavior-and-failure-fencing) | Admitted-work, byte-limit and ownership ledgers | Refused stream in a manifest, premature completion or release of owned work | Throughput, latency, total RSS or arbitrary failure combinations |
+
+**Observer decision:** keep full ordered reconstruction. [The reuse contract](REPLAY.md#conditions-for-future-observer-state-reuse)
+requires per-owner authority, commands and exact cut state plus independent suffix evidence. Neither a projection
+hash nor a warm clock witness is a substitute. Phase III adds no observer cache or acceleration.
+
+### Qualification cost
+
+Observed GitHub Actions elapsed seconds (created → updated) and summed job seconds (start → end, not billing
+minutes), inclusive of unchanged checks, three Chromium jobs and reconciliation. Each pair is a distinct PR and
+merged-main run. These measurements are not incremental model costs; local serial model times are reported above.
+
+| Milestone | PR wall / job s | Main wall / job s |
+| --- | ---: | ---: |
+| [#42 Paper](https://github.com/karisheen/Limit-Orderbook/pull/42) | [519 / 1841](https://github.com/karisheen/Limit-Orderbook/actions/runs/49058857771) | [470 / 1652](https://github.com/karisheen/Limit-Orderbook/actions/runs/49059667383) |
+| [#43 Native](https://github.com/karisheen/Limit-Orderbook/pull/43) | [503 / 1724](https://github.com/karisheen/Limit-Orderbook/actions/runs/49062674377) | [507 / 1735](https://github.com/karisheen/Limit-Orderbook/actions/runs/49063453569) |
+| [#44 Replay](https://github.com/karisheen/Limit-Orderbook/pull/44) | [475 / 1603](https://github.com/karisheen/Limit-Orderbook/actions/runs/49065151602) | [504 / 1756](https://github.com/karisheen/Limit-Orderbook/actions/runs/49065860581) |
+| [#45 Derivatives](https://github.com/karisheen/Limit-Orderbook/pull/45) | [486 / 1595](https://github.com/karisheen/Limit-Orderbook/actions/runs/49067768056) | [473 / 1638](https://github.com/karisheen/Limit-Orderbook/actions/runs/49068479186) |
+| [#46 Publication](https://github.com/karisheen/Limit-Orderbook/pull/46) | [484 / 1528](https://github.com/karisheen/Limit-Orderbook/actions/runs/49071280713) | [495 / 1772](https://github.com/karisheen/Limit-Orderbook/actions/runs/49072020838) |
+
+The [resource milestone](https://github.com/karisheen/Limit-Orderbook/pulls?q=is%3Apr+head%3Averification%2Fresource-correctness)
+contains this matrix. Its hosted evidence necessarily follows this revision. To calculate the same costs on
+any completed run, inspect `gh run view RUN_ID --json createdAt,updatedAt,jobs,headSha,attempt,conclusion`.
+A completed timing is not a passing receipt. Require the protected aggregate, the exact original 207 browser
+identities, 204 passes, three existing live-only exclusions, zero retries and clean teardown on the merged tree.
