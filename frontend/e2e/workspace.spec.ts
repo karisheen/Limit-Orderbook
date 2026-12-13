@@ -1270,7 +1270,10 @@ test('narrow inactive chart and book queries stop while replay continues', async
 test('narrow active panes keep loading, empty, stale and disconnected evidence visible', async ({ page, context }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   await openDemo(page);
-  await expect(primary(page).getByTestId('market-charts')).toHaveAttribute('data-painted-view-id', /.+/);
+  const chart = primary(page).getByTestId('market-charts');
+  await expect(chart).toHaveAttribute('data-painted-view-id', /.+/);
+  const retainedView = await chart.getAttribute('data-painted-view-id');
+  expect(retainedView).toBeTruthy();
   const tabs = page.getByRole('tablist', { name: 'Market panes', exact: true });
   const network = await context.newCDPSession(page);
   await network.send('Network.enable');
@@ -1287,8 +1290,10 @@ test('narrow active panes keep loading, empty, stale and disconnected evidence v
     await expect(page.locator('.dom-status [role="alert"]')).toContainText('Stale');
     await expect(page.locator('.status')).toContainText(/\bConnected$/i);
     await tabs.getByRole('tab', { name: 'Liquidity', exact: true }).click();
-    const retainedView = await primary(page).getByTestId('market-charts').getAttribute('data-painted-view-id');
-    expect(retainedView).toBeTruthy();
+    // The blocked refresh adds a stale banner, resizing the backing store.
+    // A cleared canvas must earn two visible frames again, with the exact
+    // identity seen before departure, not just any nonempty presentation.
+    await expect(chart).toHaveAttribute('data-painted-view-id', retainedView!);
     await primary(page).getByLabel('Time bucket', { exact: true }).selectOption('5000000000');
     await expect(primary(page).getByRole('alert')).toContainText('stale');
     await expect(primary(page).getByRole('alert')).toBeVisible();
