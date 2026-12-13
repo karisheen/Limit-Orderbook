@@ -1,0 +1,589 @@
+"""One short-lived, fail-closed authority for human display network I/O."""
+
+import asyncio
+from contextlib import asynccontextmanager, contextmanager
+import json
+import logging
+import math
+import re
+import time
+from typing import NoReturn
+from urllib.parse import urlsplit
+
+import httpx
+from websockets.asyncio.client import connect
+
+from .adapters.base import TransportRequest, validate_public_endpoint
+from .ownership import join_owned
+from .transport import PublicTransportError, _DISPLAY_POLICY, _display_ssl_context
+
+
+_WS = {
+    "wss://ws.kraken.com/v2": "kraken",
+    "wss://advanced-trade-ws.coinbase.com": "coinbase",
+    "wss://stream.binance.us:9443/stream": "binance-us",
+    "wss://api.hyperliquid.xyz/ws": "hyperliquid",
+}
+_HTTP = {
+    ("api.kraken.com", "/0/public/AssetPairs"): "kraken",
+    ("api.kraken.com", "/0/public/OHLC"): "kraken",
+    ("api.coinbase.com", "/api/v3/brokerage/market/products"): "coinbase",
+    ("api.binance.us", "/api/v3/exchangeInfo"): "binance-us",
+    ("api.binance.us", "/api/v3/klines"): "binance-us",
+    ("api.hyperliquid.xyz", "/info"): "hyperliquid",
+}
+_LOGGER = logging.Logger("workstation.display.transport", level=logging.CRITICAL + 1)
+_LOGGER.addHandler(logging.NullHandler())
+_LOGGER.propagate = False
+
+
+class _DirectConnect(connect):
+    def process_redirect(self, exc):
+        # websockets otherwise follows redirects inside a single charged dial.
+        return exc
+
+
+def _size(payload: str | bytes) -> int:
+    if isinstance(payload, bytes) or payload.isascii():
+        return len(payload)
+    return len(payload.encode("utf-8"))
+
+
+def _refused(message) -> bool:
+    return isinstance(message, dict) and (
+        message.get("type") == "error"
+        or message.get("channel") == "error"
+        or message.get("success") is False
+        or message.get("error") not in (None, [], "")
+        or "code" in message
+        and "msg" in message
+    )
+
+
+def _payload_rejection(
+    payload: str | bytes | bytearray, venue: str, *, stream: bool
+) -> str | None:
+    # Inspect the envelope only; never substitute this lossy JSON parse for the
+    # native decoder's exact numeric/schema validation of the original payload.
+    message = json.loads(payload)
+    if not isinstance(message, dict if stream else (dict, list)):
+        return "invalid_payload"
+    if _refused(message) or (
+        stream
+        and venue == "binance-us"
+        and isinstance(message, dict)
+        and "result" in message
+        and message["result"] is not None
+    ):
+        return "blocked"
+    return None
+
+
+async def _inspect_payload(
+    payload: str | bytes | bytearray, venue: str, *, stream: bool
+) -> str | None:
+    # A complete parse distinguishes top-level refusals from nested data and
+    # rejects malformed envelopes. Keep large/deep-frame work, including freeing
+    # the temporary parse tree, off the event loop. Only the reason comes back.
+    if len(payload) <= 16384:
+        return _payload_rejection(payload, venue, stream=stream)
+    worker = asyncio.create_task(
+        asyncio.to_thread(_payload_rejection, payload, venue, stream=stream)
+    )
+    return await join_owned(worker)
+
+
+class DisplayTransport:
+    def __init__(
+        self,
+        venues: tuple[str, ...],
+        *,
+        duration_seconds: int = 900,
+        connector=None,
+        max_connections: int = 10,
+        max_attempts: int = 120,
+        max_http_requests: int = 240,
+        max_payload_bytes: int = 256 * 1024 * 1024,
+        max_message_bytes: int = 8 * 1024 * 1024,
+        paced: bool = True,
+        clock=time.monotonic,
+        sleep=asyncio.sleep,
+        close_timeout: float = 5,
+    ):
+        if (
+            not venues
+            or len(set(venues)) != len(venues)
+            or set(venues) - set(_WS.values())
+        ):
+            raise ValueError("unsupported display venues")
+        if type(duration_seconds) is not int or not 1 <= duration_seconds <= 3600:
+            raise ValueError("invalid display duration")
+        for value, ceiling in (
+            (max_connections, 10),
+            (max_attempts, 120),
+            (max_http_requests, 240),
+            (max_payload_bytes, 256 * 1024 * 1024),
+            (max_message_bytes, 8 * 1024 * 1024),
+        ):
+            if type(value) is not int or not 1 <= value <= ceiling:
+                raise ValueError("invalid display bound")
+        if connector is None and (
+            not paced or clock is not time.monotonic or sleep is not asyncio.sleep
+        ):
+            raise ValueError("timing overrides require an injected connector")
+        if not 0 < close_timeout <= 5:
+            raise ValueError("invalid display close timeout")
+        self.venues = venues
+        self.duration_seconds = duration_seconds
+        self._connector = connector
+        self._paced = paced
+        self._clock, self._sleep = clock, sleep
+        self._close_timeout = close_timeout
+        self._max_connections, self._max_attempts = max_connections, max_attempts
+        self._max_http_requests = max_http_requests
+        self._max_payload_bytes, self._max_message_bytes = (
+            max_payload_bytes,
+            max_message_bytes,
+        )
+        self._state = "open"
+        self._deadline: float | None = None
+        self._timer: asyncio.Task | None = None
+        self._cleanup: asyncio.Task | None = None
+        self._sockets: set[_Socket] = set()
+        self._dials: set[asyncio.Task] = set()
+        self._opening = 0
+        self._attempts = self._http_requests = self._subscriptions = (
+            self._payload_bytes
+        ) = 0
+        self._blocked: dict[str, str] = {}
+        self._next: dict[tuple[str, str], float] = {}
+
+    def _terminate(self, state: str) -> None:
+        if self._state == "open":
+            self._state = state
+            if self._sockets or self._dials:
+                self._cleanup = asyncio.create_task(self._close_sockets())
+
+    def check(self, venue: str | None = None) -> None:
+        if self._deadline is not None and self._clock() >= self._deadline:
+            self._terminate("expired")
+        if self._state != "open":
+            raise PublicTransportError(self._state) from None
+        if venue is not None and (venue not in self.venues or venue in self._blocked):
+            raise PublicTransportError("blocked") from None
+
+    def _start(self) -> None:
+        self.check()
+        if self._deadline is None:
+            self._deadline = self._clock() + self.duration_seconds
+            self._timer = asyncio.create_task(self._expire())
+
+    async def _expire(self) -> None:
+        while self._state == "open":
+            remaining = self.remaining_time()
+            if remaining <= 0:
+                self._terminate("expired")
+                return
+            await self._sleep(remaining)
+
+    def remaining_time(self) -> float:
+        return (
+            self.duration_seconds
+            if self._deadline is None
+            else max(0, self._deadline - self._clock())
+        )
+
+    def status(self) -> dict:
+        if self._deadline is not None and self._clock() >= self._deadline:
+            self._terminate("expired")
+        return {
+            "state": self._state,
+            "remaining_seconds": math.ceil(self.remaining_time())
+            if self._state == "open"
+            else 0,
+            "connections": len(self._sockets),
+            "opening": self._opening,
+            "attempts": self._attempts,
+            "subscriptions": self._subscriptions,
+            "http_requests": self._http_requests,
+            "payload_bytes": self._payload_bytes,
+            "blocked": dict(self._blocked),
+        }
+
+    def _block(self, venue: str, reason: str = "blocked") -> NoReturn:
+        self._blocked[venue] = reason
+        for socket in self._sockets:
+            if socket.venue == venue:
+                socket.start_close()
+        raise PublicTransportError(reason) from None
+
+    def _charge(self, count: int) -> None:
+        self.check()
+        if count > self._max_payload_bytes - self._payload_bytes:
+            self._terminate("exhausted")
+            raise PublicTransportError("exhausted")
+        self._payload_bytes += count
+
+    async def _pace(self, venue: str, lane: str) -> None:
+        self._start()
+        interval = 0.0
+        if self._paced:
+            interval = {
+                "http": 2 if venue == "hyperliquid" else 1,
+                "connect": 5 if venue == "kraken" else 2,
+                "send": 0.25,
+            }[lane]
+        key = (venue, lane)
+        while True:
+            self.check(venue)
+            now = self._clock()
+            delay = self._next.get(key, 0) - now
+            if delay <= 0:
+                self._next[key] = now + interval
+                return
+            await self._sleep(min(delay, self.remaining_time()))
+            # Recheck both pacing and any Retry-After extension before taking
+            # a slot; another waiter may have reserved the next start.
+
+    async def pause(self, delay: float) -> None:
+        self.check()
+        await self._sleep(min(delay, self.remaining_time()))
+        self.check()
+
+    def validate_http_client(self, client: httpx.AsyncClient) -> None:
+        # MockTransport has no network backend; arbitrary injected clients could
+        # silently re-enable proxies, redirects, credentials or insecure TLS.
+        if not isinstance(client._transport, httpx.MockTransport) or client._mounts:
+            raise PublicTransportError("blocked") from None
+
+    @contextmanager
+    def http_scope(self):
+        token = _DISPLAY_POLICY.set(self)
+        try:
+            yield
+        finally:
+            _DISPLAY_POLICY.reset(token)
+
+    def validate_http(self, request: TransportRequest) -> str:
+        self.check()
+        try:
+            validate_public_endpoint(request.endpoint_id)
+            parsed = urlsplit(request.endpoint_id)
+            venue = _HTTP.get((parsed.netloc, parsed.path))
+            if (
+                venue is None
+                and parsed.netloc == "api.coinbase.com"
+                and re.fullmatch(
+                    r"/api/v3/brokerage/market/products/[A-Za-z0-9-]+/candles",
+                    parsed.path,
+                )
+            ):
+                venue = "coinbase"
+            if venue is None:
+                raise ValueError
+            if venue == "hyperliquid":
+                if (
+                    request.method != "POST"
+                    or parsed.query
+                    or not request.body
+                    or len(request.body) > 16384
+                ):
+                    raise ValueError
+                body = json.loads(request.body)
+                kind = body.get("type")
+                if kind not in (
+                    "meta",
+                    "spotMeta",
+                    "metaAndAssetCtxs",
+                    "candleSnapshot",
+                ):
+                    raise ValueError
+                if kind == "candleSnapshot":
+                    if (
+                        set(body) != {"type", "req"}
+                        or not isinstance(body["req"], dict)
+                        or set(body["req"])
+                        != {"coin", "interval", "startTime", "endTime"}
+                    ):
+                        raise ValueError
+                elif set(body) - {"type", "dex"} or body.get("dex", ""):
+                    raise ValueError
+            elif request.method != "GET" or request.body is not None:
+                raise ValueError
+        except (ValueError, TypeError, AttributeError, UnicodeError, RecursionError):
+            raise PublicTransportError("blocked") from None
+        self.check(venue)
+        return venue
+
+    async def before_http(self, request: TransportRequest) -> None:
+        venue = self.validate_http(request)
+        await self._pace(venue, "http")
+        if self._http_requests >= self._max_http_requests:
+            self._terminate("exhausted")
+            raise PublicTransportError("exhausted")
+        self._http_requests += 1
+        self._charge(len(request.body or b""))
+
+    def http_status(self, request: TransportRequest, status: int) -> None:
+        venue = self.validate_http(request)
+        if status in (401, 403, 404, 410, 429, 451) or 300 <= status < 400:
+            self._block(venue, "rate_limited" if status == 429 else "blocked")
+        if not 200 <= status < 300 and not 500 <= status < 600:
+            self._block(venue)
+
+    def http_retry_after(self, request: TransportRequest, delay: float) -> None:
+        venue = self.validate_http(request)
+        key = (venue, "http")
+        # Share cooldowns across catalog/candle calls for the policy's lifetime.
+        # The pacing loop rechecks this deadline after every wait, even when
+        # pacing is disabled by an injected transport.
+        self._next[key] = max(self._next.get(key, 0), self._clock() + delay)
+
+    def reject_http(self, request: TransportRequest) -> None:
+        self._block(self.validate_http(request))
+
+    async def http_complete(
+        self, request: TransportRequest, payload: bytearray
+    ) -> None:
+        venue = self.validate_http(request)
+        try:
+            rejection = await _inspect_payload(payload, venue, stream=False)
+        except (ValueError, UnicodeError, RecursionError):
+            self._block(venue, "invalid_payload")
+        self.check(venue)
+        if rejection is not None:
+            self._block(venue, rejection)
+
+    def http_chunk(self, request: TransportRequest, count: int, accepted: int) -> None:
+        self.validate_http(request)
+        if count + accepted > self._max_message_bytes:
+            self._terminate("exhausted")
+            raise PublicTransportError("response_too_large")
+        self._charge(count)
+
+    def _check_connect_budget(self) -> None:
+        if self._attempts >= self._max_attempts:
+            self._terminate("exhausted")
+            raise PublicTransportError("exhausted")
+        if self._opening + len(self._sockets) >= self._max_connections:
+            # Capacity is temporary: reject only this admission, without
+            # spending an attempt or revoking unrelated healthy owners.
+            raise PublicTransportError("exhausted")
+
+    @asynccontextmanager
+    async def connect(self, endpoint: str, **kwargs):
+        venue = _WS.get(endpoint)
+        if venue is None:
+            raise PublicTransportError("blocked") from None
+        self.check(venue)
+        allowed = {
+            "max_size",
+            "max_queue",
+            "open_timeout",
+            "close_timeout",
+            "ping_interval",
+            "ping_timeout",
+        }
+        if kwargs.keys() - allowed:
+            raise PublicTransportError("blocked") from None
+        limit = kwargs.get("max_size", self._max_message_bytes)
+        if type(limit) is not int or limit <= 0:
+            raise PublicTransportError("blocked") from None
+        limit = min(limit, self._max_message_bytes)
+        self._check_connect_budget()
+        await self._pace(venue, "connect")
+        self._check_connect_budget()
+        self._attempts += 1
+        self._opening += 1
+        socket = dial = entered_context = None
+        try:
+            try:
+                options = dict(kwargs)
+                options.update(
+                    max_size=limit,
+                    max_queue=1,
+                    close_timeout=self._close_timeout,
+                    open_timeout=min(10, self.remaining_time()),
+                    ping_interval=None,
+                )
+                factory = self._connector
+                if factory is None:
+                    factory = _DirectConnect
+                    options.update(
+                        proxy=None,
+                        ssl=_display_ssl_context(),
+                        logger=_LOGGER,
+                        compression=None,
+                    )
+                context = factory(endpoint, **options)
+                dial = asyncio.create_task(context.__aenter__())
+                self._dials.add(dial)
+                async with asyncio.timeout(self.remaining_time()):
+                    raw = await dial
+                entered_context = context
+                self.check(venue)
+                socket = _Socket(self, venue, endpoint, raw, limit)
+                self._sockets.add(socket)
+            except asyncio.CancelledError:
+                self.check(venue)
+                raise
+            except Exception as exc:
+                self._socket_failure(venue, exc)
+            finally:
+                self._opening -= 1
+                if dial is not None:
+                    self._dials.discard(dial)
+            try:
+                yield socket
+            except PublicTransportError as exc:
+                if exc.reason in ("blocked", "rate_limited"):
+                    self._block(venue, exc.reason)
+                raise
+        finally:
+            if socket is not None:
+                await socket.close()
+                self._sockets.discard(socket)
+            if entered_context is not None:
+                try:
+                    async with asyncio.timeout(self._close_timeout):
+                        await entered_context.__aexit__(None, None, None)
+                except Exception:
+                    pass
+
+    def _socket_failure(self, venue: str, exc: Exception) -> NoReturn:
+        self.check(venue)
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+        code = getattr(getattr(exc, "rcvd", None), "code", None)
+        sent_code = getattr(getattr(exc, "sent", None), "code", None)
+        if code == 1009 or sent_code == 1009:
+            self._terminate("exhausted")
+            self.check()
+        if (
+            status is not None
+            or code in (1002, 1003, 1008, 1013)
+            or (isinstance(code, int) and 4000 <= code <= 4999)
+        ):
+            self._block(
+                venue, "rate_limited" if status == 429 or code == 1013 else "blocked"
+            )
+        if isinstance(exc, PublicTransportError) and exc.reason in (
+            "blocked",
+            "rate_limited",
+            "invalid_payload",
+        ):
+            self._block(venue, exc.reason)
+        if isinstance(exc, PublicTransportError) and exc.reason in (
+            "blocked",
+            "rate_limited",
+            "expired",
+            "exhausted",
+            "closed",
+            "response_too_large",
+            "invalid_payload",
+            "network_error",
+        ):
+            raise PublicTransportError(exc.reason) from None
+        raise PublicTransportError("network_error") from None
+
+    async def _close_sockets(self) -> None:
+        dials = tuple(self._dials)
+        for dial in dials:
+            dial.cancel()
+        await asyncio.gather(*dials, return_exceptions=True)
+        await asyncio.gather(*(socket.close() for socket in tuple(self._sockets)))
+
+    async def close(self) -> None:
+        if self._state == "open":
+            self._state = "closed"
+        if self._timer is not None:
+            self._timer.cancel()
+            await asyncio.gather(self._timer, return_exceptions=True)
+        await self._close_sockets()
+        if self._cleanup is not None:
+            await self._cleanup
+
+
+class _Socket:
+    def __init__(
+        self, owner: DisplayTransport, venue: str, endpoint: str, raw, limit: int
+    ):
+        self.owner, self.venue, self.endpoint = owner, venue, endpoint
+        self.raw, self.limit = raw, limit
+        self._iterator = raw.__aiter__()
+        self._closing: asyncio.Task | None = None
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        self.owner.check(self.venue)
+        try:
+            async with asyncio.timeout(self.owner.remaining_time()):
+                payload = await anext(self._iterator)
+            self.owner.check(self.venue)
+            if not isinstance(payload, (str, bytes)) or len(payload) > self.limit:
+                self.owner._terminate("exhausted")
+                raise PublicTransportError("response_too_large")
+            size = _size(payload)
+            if size > self.limit:
+                self.owner._terminate("exhausted")
+                raise PublicTransportError("response_too_large")
+            self.owner._charge(size)
+            try:
+                rejection = await _inspect_payload(payload, self.venue, stream=True)
+            except (ValueError, UnicodeError, RecursionError):
+                raise PublicTransportError("invalid_payload") from None
+            self.owner.check(self.venue)
+            if rejection is not None:
+                self.owner._block(self.venue, rejection)
+            return payload
+        except StopAsyncIteration:
+            self.owner.check(self.venue)
+            raise
+        except Exception as exc:
+            self.owner._socket_failure(self.venue, exc)
+
+    async def send(self, payload: str) -> None:
+        self.owner.check(self.venue)
+        if not isinstance(payload, str) or len(payload) > self.limit:
+            raise PublicTransportError("blocked") from None
+        try:
+            body = payload.encode("utf-8")
+            if len(body) > self.limit:
+                raise ValueError
+            TransportRequest("WS", self.endpoint, body)
+            message = json.loads(body)
+            operation = message.get("method", message.get("type", "")).lower()
+            if operation not in ("subscribe", "unsubscribe", "ping", "pong"):
+                raise ValueError
+        except (ValueError, AttributeError, TypeError, UnicodeError, RecursionError):
+            raise PublicTransportError("blocked") from None
+        await self.owner._pace(self.venue, "send")
+        self.owner._charge(len(body))
+        if operation == "subscribe":
+            self.owner._subscriptions += 1
+        try:
+            async with asyncio.timeout(self.owner.remaining_time()):
+                await self.raw.send(payload)
+        except Exception as exc:
+            self.owner._socket_failure(self.venue, exc)
+
+    def start_close(self) -> asyncio.Task:
+        if self._closing is None:
+            self._closing = asyncio.create_task(self._close())
+        return self._closing
+
+    async def _close(self) -> None:
+        try:
+            async with asyncio.timeout(self.owner._close_timeout):
+                await self.raw.close()
+        except Exception:
+            transport = getattr(self.raw, "transport", None)
+            if transport is not None:
+                transport.abort()
+        finally:
+            self.owner._sockets.discard(self)
+
+    async def close(self) -> None:
+        await join_owned(self.start_close())
