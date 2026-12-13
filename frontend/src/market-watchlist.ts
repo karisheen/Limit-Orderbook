@@ -106,16 +106,17 @@ export function channelObservation(channel: Readiness['book'] | undefined, kind:
 
 /** Presentation health is not channel evidence; a completed view can be retained without a readiness clock. */
 export function channelPresentation(channel: Readiness['book'] | undefined, kind: 'book' | 'trades', {
-  connected = true, unavailable = false, healthReasons = [],
-}: { connected?: boolean; unavailable?: boolean; healthReasons?: readonly string[] } = {}) {
+  connected = true, unavailable = false, budgetUnavailable = false, healthReasons = [],
+}: { connected?: boolean; unavailable?: boolean; budgetUnavailable?: boolean; healthReasons?: readonly string[] } = {}) {
   const name = kind === 'book' ? 'Book' : 'Trades';
   const completed = healthReasons.includes('last_completed_presentation');
   const busy = completed || healthReasons.includes('owner_busy');
   const observed = channel?.last_observed_mono_ns != null;
-  const state = !connected ? 'disconnected' : busy ? 'busy' : unavailable ? 'unavailable'
+  const state = !connected ? 'disconnected' : budgetUnavailable ? 'unavailable' : busy ? 'busy' : unavailable ? 'unavailable'
     : !channel ? 'not-checked' : channel.state === 'current' && !channel.eligible ? 'degraded' : channel.state;
   const age = observed ? ` · ${observationAge(channel!.age_ns)}` : '';
   const summary = state === 'disconnected' ? 'transport disconnected'
+    : budgetUnavailable ? 'unavailable · display budget'
     : state === 'busy' ? `presentation busy · ${completed ? 'retained view' : 'waiting for view'}`
     : state === 'not-checked' ? 'not checked'
     : state === 'waiting' && !observed ? kind === 'trades' ? 'waiting for first trade' : 'waiting for book'
@@ -125,10 +126,10 @@ export function channelPresentation(channel: Readiness['book'] | undefined, kind
     ? `${name} presentation busy · ${completed ? 'last completed view retained' : 'waiting for a completed view'} · not freshly qualified`
     : state === 'disconnected' && completed
       ? `${name} transport disconnected · last completed view retained · not freshly qualified`
-      : unavailable && connected
-        ? `${name} unavailable · current presentation not qualified${observed ? ` · last ${kind === 'trades' ? 'actual print' : 'book observation'} ${observationAge(channel!.age_ns)}` : ''}`
+      : (unavailable || budgetUnavailable) && connected
+        ? `${name} unavailable${budgetUnavailable ? ' · display budget' : ''} · current presentation not qualified${observed ? ` · last ${kind === 'trades' ? 'actual print' : 'book observation'} ${observationAge(channel!.age_ns)}` : ''}`
         : channelObservation(channel, kind, connected);
-  return { state, summary, detail, retained: state !== 'current' };
+  return { state, summary, detail, retained: state !== 'current', eligible: state === 'current' && channel?.eligible === true };
 }
 
 type ObservationFrame = Pick<Frame, 'session_id' | 'generation' | 'source' | 'market_readiness' | 'book'>;

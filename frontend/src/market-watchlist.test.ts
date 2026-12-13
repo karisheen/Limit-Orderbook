@@ -112,6 +112,43 @@ test('busy presentation keeps completed evidence distinct from first-print waiti
   assert.doesNotMatch(retained.summary, /unavailable/i);
 });
 
+test('display budget authority overrides retained and busy readiness without relabeling ordinary or disconnected views', () => {
+  const current: NonNullable<Frame['market_readiness']>[number]['book'] = {
+    state: 'current', eligible: true, age_ns: '1000000000', last_observed_mono_ns: '100', clock_id: 'native', reasons: [],
+  };
+  const waiting = { ...current, state: 'waiting' as const, eligible: false, age_ns: null, last_observed_mono_ns: null };
+  for (const kind of ['book', 'trades'] as const) {
+    const name = kind === 'book' ? 'Book' : 'Trades';
+    for (const channel of [current, waiting, undefined]) {
+      for (const healthReasons of [[], ['owner_busy'], ['owner_busy', 'last_completed_presentation']]) {
+        const presentation = channelPresentation(channel, kind, { budgetUnavailable: true, healthReasons });
+        assert.equal(`${name} ${presentation.summary}`, `${name} unavailable · display budget`);
+        assert.equal(presentation.state, 'unavailable');
+        assert.equal(presentation.eligible, false);
+        assert.equal(presentation.retained, true);
+        assert.equal(presentation.detail, `${name} unavailable · display budget · current presentation not qualified${channel === current ? ` · last ${kind === 'trades' ? 'actual print' : 'book observation'} 1 s ago` : ''}`);
+        assert.equal(channelPresentation(channel, kind, { healthReasons }).state,
+          healthReasons.length ? 'busy' : channel?.state ?? 'not-checked');
+      }
+    }
+    const busy = channelPresentation(current, kind, { healthReasons: ['owner_busy', 'last_completed_presentation'] });
+    assert.equal(busy.eligible, false);
+    const ordinary = channelPresentation(current, kind);
+    assert.equal(ordinary.eligible, true);
+    assert.equal(ordinary.detail, channelObservation(current, kind));
+    assert.doesNotMatch(ordinary.summary, /display budget/);
+    for (const healthReasons of [[], ['owner_busy', 'last_completed_presentation']]) {
+      const disconnected = channelPresentation(current, kind, { connected: false, budgetUnavailable: true, healthReasons });
+      assert.equal(disconnected.state, 'disconnected');
+      assert.equal(disconnected.eligible, false);
+      assert.equal(disconnected.summary, 'transport disconnected');
+      assert.match(disconnected.detail, /transport disconnected/);
+      assert.doesNotMatch(disconnected.detail, /display budget/);
+    }
+  }
+  assert.equal(current.eligible, true);
+});
+
 test('presentation aging reports the last actual print without claiming displayed history or aging an independent book or replay', () => {
   const trades: NonNullable<Frame['market_readiness']>[number]['trades'] = {
     state: 'current', eligible: true, age_ns: '4900000000', last_observed_mono_ns: '100', clock_id: 'native', reasons: [],
