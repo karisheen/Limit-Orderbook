@@ -52,6 +52,13 @@ test('a silent open socket loses current status and recovers with a new session'
   const plot = chart.locator('.m4-chart-plot');
   await plot.scrollIntoViewIfNeeded();
   await expect(plot).toBeInViewport();
+  const acceptedPaints: { session_id: string; generation: string; view_id: string }[] = [];
+  page.on('response', response => {
+    if (response.ok() && response.request().method() === 'POST' && response.url().endsWith('/api/v1/visualization/ack')) {
+      const { session_id, generation, view_id } = response.request().postDataJSON();
+      acceptedPaints.push({ session_id, generation, view_id });
+    }
+  });
   const replacementCreated = page.waitForResponse(response => response.url().endsWith('/api/v1/sessions') && response.request().method() === 'POST');
   const replacementView = page.waitForResponse(async response => {
     if (!response.url().endsWith('/api/v1/visualization') || response.request().method() !== 'POST') return false;
@@ -72,24 +79,39 @@ test('a silent open socket loses current status and recovers with a new session'
   await expect(incident.getByRole('button', { name: 'Reconnect', exact: true })).toBeEnabled();
   await incidentDisclosure.locator(':scope > summary').click();
   suppress = false;
-  // Resume only transport delivery; the existing retry loop must create the
-  // replacement session without a manual reconnect.
+  // Observe the first replacement paint as it happens. Waiting for unrelated
+  // controls first can outlive this view's one-second refresh interval.
+  const firstPaint = await page.waitForFunction(initialSession => {
+    const node = document.querySelector<HTMLElement>('[data-testid="chart-pane-heatmap"] [data-testid="market-charts"]');
+    const fresh = node?.querySelector<HTMLElement>('[data-testid="chart-freshness"]')?.dataset;
+    if (!node?.dataset.paintedViewId || !fresh?.viewId || !fresh.sessionId || fresh.sessionId === initialSession) return null;
+    return {
+      session: fresh.sessionId, generation: fresh.generation, instrument: node.dataset.presentedInstrument,
+      drawn: node.dataset.drawnViewId, painted: node.dataset.paintedViewId, freshness: fresh.viewId,
+    };
+  }, initial.session_id, { timeout: 15_000 });
   const replacement = await (await replacementCreated).json() as Frame;
   expect(replacement.session_id).not.toBe(initial.session_id);
   expect(replacement.source.id).toBe(initial.source.id);
   expect(replacement.selection.instrument_id).toBe(initial.selection.instrument_id);
-  await expect(page.locator('.status')).toContainText('Connected');
-  expect(socketCount).toBeGreaterThan(1);
-  await expect(estimate).toBeEnabled();
   const visualization = await replacementView;
   expect(visualization.ok()).toBe(true);
   const recovered = await visualization.json() as VisualGrid;
   expect(recovered.generation).toBe(replacement.generation);
   expect(recovered.instrument_id).toBe(replacement.selection.instrument_id);
   expect(recovered.view_id).not.toBe(initialViewId);
+  expect(await firstPaint.jsonValue()).toEqual({
+    session: replacement.session_id, generation: replacement.generation, instrument: recovered.instrument_id,
+    drawn: recovered.view_id, painted: recovered.view_id, freshness: recovered.view_id,
+  });
+  await firstPaint.dispose();
+  await expect.poll(() => acceptedPaints).toContainEqual({
+    session_id: replacement.session_id, generation: replacement.generation, view_id: recovered.view_id,
+  });
+  await expect(page.locator('.status')).toContainText('Connected');
+  expect(socketCount).toBeGreaterThan(1);
+  await expect(estimate).toBeEnabled();
   await expect(plot).toBeInViewport();
-  await expect(chart).toHaveAttribute('data-painted-view-id', recovered.view_id);
-  await expect(page.getByTestId('chart-pane-heatmap').getByTestId('chart-freshness')).toHaveAttribute('data-view-id', recovered.view_id);
   await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
   await expect(diagnostics.locator('.telemetry')).toBeVisible();
   await expect(diagnostics.locator('.telemetry')).toContainText(replacement.session_id.slice(0, 8));
