@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict, deque
 from collections.abc import Hashable
+from contextlib import contextmanager
 from dataclasses import dataclass, fields, is_dataclass
 import fcntl
 from functools import lru_cache
@@ -60,6 +61,10 @@ _TERMINAL_FAILURE_PREFIXES = (
 
 class RecordingError(RuntimeError):
     """A required capture item could not be retained, or capture is untrusted."""
+
+
+class _CaptureBusy(RecordingError):
+    """Ownership contention is not evidence of capture corruption."""
 
 
 def _metadata_text(value: str, name: str) -> None:
@@ -583,45 +588,143 @@ def _capture_committed(marker: Path, handle: BinaryIO) -> bool:
     )
 
 
+def _capture_unchanged(path: Path, marker: Path, handle: BinaryIO) -> bool:
+    """Check locked ownership without treating concurrent removal as corruption."""
+    try:
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            raise RecordingError("unsafe capture root")
+        current = _capture_marker(path)
+        return current == marker and os.path.samestat(
+            os.fstat(handle.fileno()), current.lstat()
+        )
+    except FileNotFoundError:
+        return False
+
+
+@contextmanager
+def _deletion_lease(path: Path) -> Iterator[bool]:
+    """Serialize removal on the directory inode even after its marker is gone."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        yield False
+        return
+    try:
+        acquired = True
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            acquired = False
+        if acquired:
+            try:
+                metadata = path.lstat()
+            except FileNotFoundError:
+                acquired = False
+            else:
+                if not stat.S_ISDIR(metadata.st_mode):
+                    raise RecordingError("unsafe retention directory")
+                acquired = os.path.samestat(os.fstat(descriptor), metadata)
+        yield acquired
+    finally:
+        os.close(descriptor)
+
+
 def _reconcile_retention(root: Path, db: sqlite3.Connection) -> set[str]:
     """Finish durable deletion intents and discard missing finalized rows."""
     locked: set[str] = set()
     rows = db.execute(
-        "SELECT session_id,path,state FROM sessions "
+        "SELECT session_id,path,state,created_ns FROM sessions "
         "WHERE state IN ('complete','incomplete','deleting')"
     ).fetchall()
-    for session, relative, state in rows:
+    for identity in rows:
+        session, relative, state, created_ns = identity
         if relative != session:
             raise RecordingError("unsafe retention catalog")
         path = _safe(root, relative)
         if not path.exists():
-            db.execute("DELETE FROM sessions WHERE session_id=?", (session,))
+            db.execute(
+                "DELETE FROM sessions WHERE session_id=? AND path=? "
+                "AND state=? AND created_ns=?",
+                identity,
+            )
             db.commit()
             continue
         if state != "deleting":
             continue
-        if not path.is_dir():
-            raise RecordingError("retention target is not a managed directory")
-        handle: BinaryIO | None = None
         try:
-            active = _capture_marker(path)
-            if active is not None:
-                handle = _open_capture_marker(active)
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    locked.add(relative)
+            metadata = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(metadata.st_mode):
+            raise RecordingError("retention target is not a managed directory")
+        with _deletion_lease(path) as owned:
+            if not owned:
+                locked.add(relative)
+                continue
+            try:
+                if not os.path.samestat(metadata, path.lstat()):
                     continue
-                _capture_marker(path, handle)
-            # A durable deletion intent may outlive its already-deleted marker.
-            shutil.rmtree(path)
-            _sync_dir(root)
-            db.execute("DELETE FROM sessions WHERE session_id=?", (session,))
-            db.commit()
-        finally:
-            if handle is not None:
-                handle.close()
+            except FileNotFoundError:
+                continue
+            handle: BinaryIO | None = None
+            try:
+                active = _capture_marker(path)
+                if active is not None:
+                    try:
+                        handle = _open_capture_marker(active)
+                    except FileNotFoundError:
+                        continue
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        locked.add(relative)
+                        continue
+                    if not _capture_unchanged(path, active, handle):
+                        continue
+                # The snapshot can outlive deletion and reuse of this session name.
+                # Recheck even when a durable intent outlives its deleted marker.
+                if (
+                    db.execute(
+                        "SELECT 1 FROM sessions WHERE session_id=? AND path=? "
+                        "AND state=? AND created_ns=?",
+                        identity,
+                    ).fetchone()
+                    is None
+                ):
+                    continue
+                shutil.rmtree(path)
+                _sync_dir(root)
+                db.execute(
+                    "DELETE FROM sessions WHERE session_id=? AND path=? "
+                    "AND state=? AND created_ns=?",
+                    identity,
+                )
+                db.commit()
+            finally:
+                if handle is not None:
+                    handle.close()
     return locked
+
+
+def _lock_recovery(
+    path: Path, marker: Path, handle: BinaryIO, db: sqlite3.Connection
+) -> bool:
+    """Fence recovery mutations with the original ownership and current intent."""
+    # A constructor owns the directory before its new marker can be flocked.
+    # Join that lease for acquisition, then the marker fences later mutations.
+    with _deletion_lease(path) as owned:
+        if not owned:
+            return False
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        if not _capture_unchanged(path, marker, handle):
+            return False
+        row = db.execute(
+            "SELECT state FROM sessions WHERE session_id=?", (path.name,)
+        ).fetchone()
+        return row is None or row[0] != "deleting"
 
 
 def recover_recordings(root: str | Path) -> tuple[Path, ...]:
@@ -643,34 +746,39 @@ def recover_recordings(root: str | Path) -> tuple[Path, ...]:
             active = _capture_marker(child)
             if active is None:
                 continue
-            with _open_capture_marker(active) as handle:
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
+            try:
+                handle = _open_capture_marker(active)
+            except FileNotFoundError:
+                continue
+            with handle:
+                if not _lock_recovery(child, active, handle, db):
                     continue
-                active = _capture_marker(child, handle)
                 manifest = child / "manifest.json"
                 # A sealed manifest alone is not a publication decision. Only
                 # the committed byte on the locked v3 inode permits recovery.
-                if (
-                    active is not None
-                    and _capture_committed(active, handle)
-                    and manifest.exists()
-                ):
+                if _capture_committed(active, handle) and manifest.exists():
                     fcntl.flock(handle, fcntl.LOCK_UN)
+                    verified = False
                     try:
                         with RecordingReader(child, allow_incomplete=True) as reader:
                             finalized = reader.manifest
                             if finalized.session_id != child.name:
                                 raise RecordingError("managed session path mismatch")
                             session_bytes = _managed_bytes(child)
+                    except _CaptureBusy:
+                        continue
                     except (RecordingError, OSError, sqlite3.Error):
-                        try:
-                            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except BlockingIOError:
-                            continue
-                        _capture_marker(child, handle)
+                        pass
                     else:
+                        verified = True
+                    # The reader protected verification, not this later mutation.
+                    # Both repair and quarantine must rejoin the original owner
+                    # and observe deletion intents committed during either gap.
+                    if not _lock_recovery(child, active, handle, db):
+                        continue
+                    if verified:
+                        if not _capture_committed(active, handle):
+                            continue
                         db.execute(
                             "INSERT INTO sessions VALUES (?,?,?,?,?) "
                             "ON CONFLICT(session_id) DO UPDATE SET "
@@ -684,14 +792,33 @@ def recover_recordings(root: str | Path) -> tuple[Path, ...]:
                                 session_bytes,
                             ),
                         )
+                        db.commit()
                         continue
+                # Snapshot this generation under its exclusive marker lock. The
+                # rename releases its pathname before the catalog transition;
+                # another recovery may remove the old row and allow ID reuse.
+                identity = db.execute(
+                    "SELECT session_id,path,state,created_ns FROM sessions "
+                    "WHERE session_id=?",
+                    (child.name,),
+                ).fetchone()
                 destination = root / f"quarantine-{child.name}-{time.time_ns()}"
                 os.replace(child, destination)
                 _sync_dir(root)
-                db.execute(
-                    "UPDATE sessions SET state='quarantined', path=? WHERE session_id=?",
-                    (destination.name, child.name),
-                )
+                if identity is not None:
+                    # created_ns is wall-clock metadata, not a unique token.
+                    # Fence the absent pathname against admission as well, so
+                    # even a replacement with matching timestamps is untouched.
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        child.lstat()
+                    except FileNotFoundError:
+                        db.execute(
+                            "UPDATE sessions SET state='quarantined', path=? "
+                            "WHERE session_id=? AND path=? AND state=? AND created_ns=?",
+                            (destination.name, *identity),
+                        )
+                    db.commit()
                 recovered.append(destination)
     return tuple(recovered)
 
@@ -788,33 +915,88 @@ class Recorder:
         self._check_disk()
         self._reserve_disk(initialization_bytes)
         self.path = _safe(self.root, session_id)
-        self.path.mkdir()
-        self._active = (self.path / ".active-v3").open("x+b")
+        active: BinaryIO | None = None
         publication: mmap.mmap | None = None
+        claimed = False
+        identity = (session_id, session_id, str(self.created_wall_ns))
         try:
-            fcntl.flock(self._active, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self._active.write(b"P")
-            self._active.flush()
-            os.fsync(self._active.fileno())
-            publication = mmap.mmap(
-                self._active.fileno(),
-                1,
-                flags=mmap.MAP_SHARED,
-                prot=mmap.PROT_READ | mmap.PROT_WRITE,
-            )
-            self._publication = publication
-            for subdir in ("raw", "normalized", "checkpoints"):
-                (self.path / subdir).mkdir()
-            self._initialize_index()
-            for spec in streams:
-                self._register(spec)
-            _atomic(self.path / "session.json", initial_payload)
-            _sync_dir(self.root)
             with _catalog(self.root) as db:
-                db.execute(
-                    "INSERT INTO sessions VALUES (?,?,?,?,0)",
-                    (session_id, session_id, "active", str(self.created_wall_ns)),
-                )
+                # Only admission holds a catalog write transaction. In particular,
+                # an old deletion must durably relinquish this ID before mkdir.
+                db.execute("BEGIN IMMEDIATE")
+                if (
+                    db.execute(
+                        "SELECT 1 FROM sessions WHERE session_id=?", (session_id,)
+                    ).fetchone()
+                    is not None
+                ):
+                    raise RecordingError("session id is already cataloged")
+                self.path.mkdir()
+                metadata = self.path.lstat()
+                try:
+                    with _deletion_lease(self.path) as owned:
+                        if not owned or not os.path.samestat(
+                            metadata, self.path.lstat()
+                        ):
+                            raise RecordingError("capture directory ownership changed")
+                        active = (self.path / ".active-v3").open("x+b")
+                        self._active = active
+                        fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        db.execute(
+                            "INSERT INTO sessions VALUES (?,?,?,?,0)",
+                            (
+                                session_id,
+                                session_id,
+                                "initializing",
+                                str(self.created_wall_ns),
+                            ),
+                        )
+                        db.commit()
+                        claimed = True
+                        # No catalog transaction spans initialization. The directory
+                        # lease protects the new generation until its active row is
+                        # published, including the marker's creation/acquisition gap.
+                        active.write(b"P")
+                        active.flush()
+                        os.fsync(active.fileno())
+                        publication = mmap.mmap(
+                            active.fileno(),
+                            1,
+                            flags=mmap.MAP_SHARED,
+                            prot=mmap.PROT_READ | mmap.PROT_WRITE,
+                        )
+                        self._publication = publication
+                        for subdir in ("raw", "normalized", "checkpoints"):
+                            (self.path / subdir).mkdir()
+                        self._initialize_index()
+                        for spec in streams:
+                            self._register(spec)
+                        _atomic(self.path / "session.json", initial_payload)
+                        _sync_dir(self.root)
+                        if (
+                            db.execute(
+                                "UPDATE sessions SET state='active' WHERE session_id=? "
+                                "AND path=? AND created_ns=? AND state='initializing'",
+                                identity,
+                            ).rowcount
+                            != 1
+                        ):
+                            raise RecordingError("capture catalog ownership changed")
+                        db.commit()
+                        claimed = False
+                except BaseException:
+                    # Before marker creation, admission still owns the catalog
+                    # transaction. Remove only this generation's empty directory;
+                    # rmdir preserves any marker, evidence, or other owner's files.
+                    if active is None and not claimed:
+                        try:
+                            if os.path.samestat(metadata, self.path.lstat()):
+                                self.path.rmdir()
+                        except OSError:
+                            # Replacement, nonempty paths, and cleanup failures
+                            # must not hide the original admission failure.
+                            pass
+                    raise
             # Imports and dependency failures surface before any feed lease starts.
             import pyarrow as pa
             import pyarrow.parquet  # noqa: F401
@@ -838,10 +1020,20 @@ class Recorder:
             self._thread.start()
         except BaseException:
             try:
-                if publication is not None:
-                    publication.close()
+                if claimed:
+                    with _catalog(self.root) as db:
+                        db.execute(
+                            "DELETE FROM sessions WHERE session_id=? AND path=? "
+                            "AND created_ns=? AND state='initializing'",
+                            identity,
+                        )
             finally:
-                self._active.close()
+                try:
+                    if publication is not None:
+                        publication.close()
+                finally:
+                    if active is not None:
+                        active.close()
             raise
 
     @property
@@ -1027,41 +1219,59 @@ class Recorder:
         with _catalog(self.root) as db:
             _reconcile_retention(self.root, db)
             rows = db.execute(
-                "SELECT session_id,path FROM sessions WHERE state IN "
+                "SELECT session_id,path,state,created_ns FROM sessions WHERE state IN "
                 "('complete','incomplete') ORDER BY length(created_ns),created_ns"
             ).fetchall()
             total = _managed_bytes(self.root)
             remaining = len(rows)
-            for session, relative in rows:
+            for session, relative, state, created_ns in rows:
                 if (
                     remaining < self.limits.retention_max_sessions
                     and total + required_bytes < self.limits.managed_budget_bytes
                 ):
                     break
                 path = _safe(self.root, relative)
-                active = _capture_marker(path)
-                if active is None:
-                    continue
-                with _open_capture_marker(active) as handle:
+                with _deletion_lease(path) as owned:
+                    if not owned:
+                        continue
+                    active = _capture_marker(path)
+                    if active is None:
+                        continue
                     try:
-                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
+                        handle = _open_capture_marker(active)
+                    except FileNotFoundError:
                         continue
-                    active = _capture_marker(path, handle)
-                    if active is None or not _capture_committed(active, handle):
-                        continue
-                    # Catalog path must identify exactly this managed session.
-                    if path.name != session or not (path / "manifest.json").is_file():
-                        raise RecordingError("unsafe retention catalog")
-                    db.execute(
-                        "UPDATE sessions SET state='deleting' WHERE session_id=?",
-                        (session,),
-                    )
-                    db.commit()
-                    shutil.rmtree(path)
-                    _sync_dir(self.root)
-                    db.execute("DELETE FROM sessions WHERE session_id=?", (session,))
-                    db.commit()
+                    with handle:
+                        try:
+                            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            continue
+                        if not _capture_unchanged(path, active, handle):
+                            continue
+                        if not _capture_committed(active, handle):
+                            continue
+                        # Catalog path must identify exactly this managed session.
+                        if (
+                            path.name != session
+                            or not (path / "manifest.json").is_file()
+                        ):
+                            raise RecordingError("unsafe retention catalog")
+                        claimed = db.execute(
+                            "UPDATE sessions SET state='deleting' WHERE session_id=? "
+                            "AND path=? AND state=? AND created_ns=?",
+                            (session, relative, state, created_ns),
+                        ).rowcount
+                        db.commit()
+                        if not claimed:
+                            continue
+                        shutil.rmtree(path)
+                        _sync_dir(self.root)
+                        db.execute(
+                            "DELETE FROM sessions WHERE session_id=? AND path=? "
+                            "AND state='deleting' AND created_ns=?",
+                            (session, relative, created_ns),
+                        )
+                        db.commit()
                 total = _managed_bytes(self.root)
                 remaining -= 1
 
@@ -1711,7 +1921,7 @@ class RecordingReader:
             try:
                 fcntl.flock(self._active, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise RecordingError("capture is still active") from exc
+                raise _CaptureBusy("capture is still active") from exc
             active = _capture_marker(self.path, self._active)
             with _safe(self.path, "manifest.json").open("rb") as handle:
                 if active is None or not _capture_committed(active, self._active):

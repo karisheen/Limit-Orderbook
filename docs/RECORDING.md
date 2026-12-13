@@ -626,6 +626,25 @@ sessions: exact `C` for `.active-v3`, or the historical `.active` convention.
 A pending marker is not a finalized candidate, even if the catalog says complete.
 Durable `deleting` intents are different: reconciliation completes them while
 honoring any surviving ownership lock, even after the marker was removed.
+Both initial removal and reconciliation take a nonblocking exclusive lock on
+the session directory inode, in addition to checking any surviving marker.
+The directory lock spans recursive removal and catalog commit: a second owner
+cannot enter removal just because the first has unlinked the marker. Catalog
+claims and pruning match the observed session, path, state and creation time.
+An old deletion snapshot is not authority over a replacement capture.
+
+New-session creation rejects an ID still present in the catalog, including an
+unfinished deletion. A short SQLite transaction covers directory creation and
+marker ownership acquisition, then commits a transient `initializing` entry.
+The session directory remains exclusively owned until startup publishes its
+`active` entry; the catalog transaction does not span the remaining initialization.
+Ordinary startup failure removes only its own temporary catalog entry and an
+empty directory whose ownership is still unchanged. Partial capture files remain
+for diagnosis and recovery. Abrupt interruption can leave an initialization entry
+or a markerless directory; neither establishes publication. Pending captures with
+an ownership marker are quarantined after owner loss, not promoted to history.
+These startup protections add no power-loss durability guarantee.
+
 Retention never removes an active writer, open reader, quarantine directory or
 arbitrary unregistered path. During an active capture, exhausting budget fails
 capture rather than deleting its data.
@@ -736,13 +755,22 @@ Ordinal comparisons use text length plus lexical order, not a lossy numeric cast
 examines unlocked managed directories. It verifies manifests only for committed
 `.active-v3` or historical `.active` sessions; pending owner loss is quarantined,
 not salvaged from a sealed manifest. Untrustworthy sessions are atomically renamed
-to `quarantine-<session>-<wall-ns>`, and their root catalog status becomes
-`quarantined`; original bytes remain for diagnosis. Active locks are skipped.
+to `quarantine-<session>-<wall-ns>`, and their matching catalog entry becomes
+`quarantined`. If that entry changed or the session name was reused, recovery
+leaves the replacement untouched and retains the old quarantine directory for
+diagnosis. Active locks are skipped.
 Missing/ambiguous or unsafe markers are not publication proof; no success is
 inferred from `.partial` files and no evidence is silently repaired.
 
 For admitted, verified sessions, recovery upserts complete/incomplete status,
-path, creation time and actual session byte count into the root catalog. Historical
+path, creation time and actual session byte count into the root catalog.
+Verification holds a reader lock, not permission to write after closing it.
+Before repair or quarantine, recovery requires exclusive ownership of the same
+marker inode and checks the current deletion intent. It commits before releasing
+ownership. Contention skips that session; it is not evidence of corruption.
+These protections require cooperative owners on a filesystem supporting the
+advisory file and directory locks; no root-wide lock spans initialization or
+verification; only short catalog transactions serialize catalog changes. Historical
 `.active` sessions can therefore recover a crash between manifest rename and
 catalog update; fresh `.active-v3` sessions require `C` regardless of catalog state.
 Recovery runs at recorder startup **before retention and new-session creation**,
