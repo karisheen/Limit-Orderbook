@@ -5,7 +5,8 @@
 This living inventory is not a correctness certificate. Recorded runs below are bounded evidence, not a universal passing claim.
 A proof establishes a theorem under assumptions; finite graph exhaustion establishes only that model's properties.
 Keep assumptions, implementation correspondence and execution results separate; replay parity and shared hashes are weaker evidence.
-Production, workflows and dependencies are unchanged; new fast tests extend existing CI coverage.
+The first milestone changed no production code. Subsequent corrections are identified below.
+Fast tests extend existing CI coverage without changing workflows or dependencies.
 All inputs are synthetic. A conforming Paper fill says nothing about real execution or predictive skill.
 
 ## First milestone: replay the PR #40 creation-authority counterexample
@@ -100,7 +101,7 @@ reconstruction; neither memory-store reload nor graph closure supplies crash saf
 
 ## Invariant inventory
 
-Each acceptance below defines a subsequent independently mergeable milestone, not work silently included in the first.
+Each acceptance defines an independently mergeable milestone. Evidence is specific to its domain.
 
 ### Native book transactions and sequence invalidation
 
@@ -108,8 +109,21 @@ Each acceptance below defines a subsequent independently mergeable milestone, no
 **Contract:** absolute replacement, incremental addition, deletion and truncation obey atomic multi-event transaction order.
 Bad sequence/checksum/quantity evidence revokes eligibility without partially committing levels.
 **Evidence:** [core tests](../tests/test_workstation_core.py) include independent full-sort histories, lexical updates and rollback.
-**Gap → acceptance:** extend bounded mixed transactions, gaps, duplicates and recovery; compare levels/revision/cursor/quality
-after every transaction/restore. Reject a mutant committing an earlier valid update when a later update invalidates the transaction.
+**Bounded model:** the [integer/token oracle](../tools/native_book_model.py) full-sorts a single synthetic stream
+with integer prices, lot 0.001 and advisory or enforced depth two. The [adapter](../tests/test_workstation_native_model.py)
+checks every transaction's published and retained spellings, revisions, sequence and delivery cursors, as-of, quality,
+eligibility and recovery, including fresh-owner restore, continuation, a distinguishing suffix and original-owner isolation.
+Contiguous IDs and a synthetic lexical checksum are explicit protocol assumptions, not venue guarantees.
+The alphabet covers snapshot, mixed absolute/incremental and repeated-price updates, lexical refresh, deletion,
+duplicate, gap, late off-lot quantity, checksum and sequence failure, and heartbeat. After the initial snapshot,
+`q` alone detects a split commit: bid 99 leaks quantity 7 instead of retaining `1.000`. Its empty deletion passes.
+Separate mutants leak only the mutable bid map or return a stale healthy book despite correct internal invalidation.
+No sparse large-book, cross-epoch, durability or concurrency claim.
+
+Fast covers all words of length 0–2 over 11 actions, eight directed and eight seeded length-12 words per depth:
+298 histories, 1,068 original transactions including roots, 298 restores, 666 continuations and 1,490 suffix actions.
+Deep adds all triples and 32 seeded length-24 words per depth: 3,024 histories and 13,316 original transactions,
+3,024 restores, 6,822 continuations and 15,120 suffix actions in total. Counts include repeated prefixes.
 
 ### Exact prices, quantities, fees and spot balances
 
@@ -118,11 +132,47 @@ after every transaction/restore. Reject a mutant committing an earlier valid upd
 under the declared `decimal-v1-p80-half-even` derived-arithmetic policy.
 **Evidence:** [cost tests](../tests/test_workstation_costs.py) independently walk Fraction spot lots with quote fees;
 [Paper tests](../tests/test_workstation_paper.py) cover fee refusal/consumption, not all Decimal boundaries.
-**Gap → acceptance:** separate exact feasibility from rounded outputs; compare rational lot caps and fee-inclusive balances
-at adjacent boundaries. Detect an extra unaffordable lot or omitted fee.
-**Investigative probe, not confirmed bug:** does p80 summation lose the first `2e-76` lot-cost contribution before a `10000`
-gross cap? Establish admissible inputs; compare exact rational versus declared-context accumulation and next-lot feasibility.
-Decide whether a discrepancy violates the contract before proposing a fix.
+**Confirmed on `df295b8`:** with tick and lot `1e-38`, bid `1e-38 × 1`, asks `2e-38 × 1e-38` then `100 × 100`,
+the first cost is `2e-76`. It is a product of valid native inputs, not an admissible native price by itself.
+The next whole level costs 10000. Half-even p80 reports 10000 for the sum, correctly as a *derived result*,
+but the old feasibility check let the last lot through at a hard 10000 cap. The exact second take is `100 − 1e-38`.
+The sell dual, a one-level rounded product, native maximum and prefunded pair (10100 cash, 1% fee) expose the same error.
+[Fraction certificates](../tests/test_workstation_lot_caps.py) require price priority, whole lots, exact affordability
+and infeasibility of the next displayed lot, separately testing p80 outputs and adjacent representable caps.
+
+[Paper cash controls](../tests/test_workstation_funded_caps.py) distinguish a passing 10000 control from overbuying
+at 20000, with and without a 1% quote fee. On either side, buying or selling `1e-38` then requesting 3 against
+sizes 2 and 1 also used to raise: the legitimate remaining `2 − 1e-38` exceeds 38 digits. Keep derived availability
+separate from original validated native levels. Finite cap selection now uses exact products, sums and integer lot
+division; p80 valuation, recurring inverse-base semantics and native input bounds remain separate. The cash check
+starts from each order's reported balance, not an infinite-precision account across commands.
+Both exact feasibility and the posted debit must fit. During review an exact six-level fit overshot cash by
+`1e-59` under sequential p80 addition. A second adversarial case filled a pending limit after a tick-grid change.
+The funded controls retain both cases: neither a negative balance nor a fill off the arrival grid is valid.
+
+The [spot ledger](../tests/test_workstation_spot_ledger.py) enumerates rational prefixes of two three-level books,
+whole/quarter-unit lots, buys, sells and unchanged refreshes. It compares fills, reservations, refusal categories,
+cash and inventory after every action, including unknown, future and unsupported fees. `b` or `s` detects an
+omitted quote fee; `b` with 10.09999 cash detects an extra 10.10 lot. These are test-only faults, not historical
+incidents. No passive orders, FX, venue fee tiers or real fills.
+
+Fast runs 88 five-action spot histories and eight seeded extreme books; deep runs 160 and 64 respectively,
+besides the directed controls. On the two-core Intel Mac the four test modules passed **226 fast / 634 deep**
+in **4.79 / 25.21 s** wall including interpreter startup, serial. The isolated historical selection below
+failed **8** cases with **14** passing controls: four two-level, two single-level and two prefunding failures.
+The initial wider historical probe also exposed a test harness error treating checkpoint bytes as a record;
+only decoded evidence counts. From the locked environment (Bash, assertions enabled):
+
+```sh
+native=(tests/test_workstation_{native_model,spot_ledger,lot_caps,funded_caps}.py)
+.venv/bin/python -m pytest -q "${native[@]}" --durations=5
+PHASE3_DEEP=1 .venv/bin/python -m pytest -q "${native[@]}" --durations=5
+# Historical negative, never run against an existing database:
+py="$PWD/.venv/bin/python"; scratch="$(mktemp -d)"
+git archive df295b8670d01c390cb2370d4f3181e049ce08ee src tests/test_workstation_{costs,paper}.py | tar -xf - -C "$scratch"
+cp tests/test_workstation_{lot_caps,funded_caps}.py "$scratch/tests/"
+(cd "$scratch" && unset PYTHONPATH && "$py" -m pytest -q tests/test_workstation_lot_caps.py -k 'two_e_minus_76 or single_level_product or prefunded')
+```
 
 ### Funding, margin, liquidation and consumed reservations
 
