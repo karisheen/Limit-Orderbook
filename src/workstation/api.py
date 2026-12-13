@@ -4,13 +4,17 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError, WebSocketRequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from starlette.exceptions import HTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .display_boundary import DisplayBoundary, display_document, safe_detail
 
 from .instruments import Instrument
 from .precision import decimal
@@ -31,6 +35,12 @@ class CreateSession(StrictInput):
 class SessionAction(StrictInput):
     session_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-f0-9]+$")
     generation: str = Field(max_length=20, pattern=r"^[0-9]+$")
+
+
+class DisplayWatch(SessionAction):
+    instrument_ids: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(
+        max_length=48
+    )
 
 
 class MarketDataRequest(SessionAction):
@@ -503,30 +513,23 @@ def create_app(
     intelligence_root: Path | None = None,
 ) -> FastAPI:
     runtime = runtime or TerminalRuntime()
-    from .intelligence_api import create_router
-
-    configured_root = (
-        intelligence_root
-        if intelligence_root is not None
-        else os.environ.get("LOB_INTELLIGENCE_ROOT")
-    )
-    intelligence_router, intelligence_reader = create_router(
-        Path(configured_root).absolute() if configured_root else None
-    )
+    display = getattr(runtime, "display", None)
+    dist = frontend_dist or Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    intelligence_reader = None
 
     @asynccontextmanager
     async def lifespan(app):
-        await runtime.start()
+        async def cleanup():
+            try:
+                if intelligence_reader is not None:
+                    await intelligence_reader.close()
+            finally:
+                await runtime.close()
+
         try:
+            await runtime.start()
             yield
         finally:
-
-            async def cleanup():
-                try:
-                    await intelligence_reader.close()
-                finally:
-                    await runtime.close()
-
             await join_owned(asyncio.create_task(cleanup()))
 
     app = FastAPI(
@@ -535,22 +538,83 @@ def create_app(
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
+        openapi_url=None if display is not None else "/openapi.json",
     )
     app.state.runtime = runtime
     app.add_middleware(LocalBoundary, origins=allowed_origins)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
-    from .live_directory import install_live_directory
+    if display is not None:
+        # Added last so it also encloses origin, host and parsing failures.
+        app.add_middleware(DisplayBoundary, origins=allowed_origins, frontend_dist=dist)
 
-    install_live_directory(app, runtime)
-    app.include_router(intelligence_router)
+        @app.get("/api/v1/discovery")
+        async def display_discovery():
+            states = {
+                "unknown",
+                "available",
+                "unavailable",
+                "blocked",
+                "ready",
+                "failed",
+            }
+            return {
+                "enabled": False,
+                "reason": "provider_discovery_disabled",
+                "venues": [
+                    {
+                        "venue": venue,
+                        "metadata_state": status.state
+                        if status.state in states
+                        else "unavailable",
+                        "metadata_detail": "display_metadata_available"
+                        if status.state in ("available", "ready")
+                        else "display_metadata_unavailable",
+                    }
+                    for venue, status in display.registry.catalog.statuses.items()
+                ],
+            }
+
+        @app.exception_handler(RequestValidationError)
+        async def display_validation(request: Request, exc: RequestValidationError):
+            return JSONResponse({"detail": "invalid display request"}, status_code=422)
+
+        @app.exception_handler(WebSocketRequestValidationError)
+        async def display_socket_validation(
+            websocket: WebSocket, exc: WebSocketRequestValidationError
+        ):
+            await websocket.close(code=1008)
+
+        @app.exception_handler(HTTPException)
+        async def display_http_error(request: Request, exc: HTTPException):
+            return JSONResponse(
+                {"detail": safe_detail(exc.status_code)}, status_code=exc.status_code
+            )
+    else:
+        from .intelligence_api import create_router
+        from .live_directory import install_live_directory
+
+        configured_root = (
+            intelligence_root
+            if intelligence_root is not None
+            else os.environ.get("LOB_INTELLIGENCE_ROOT")
+        )
+        intelligence_router, intelligence_reader = create_router(
+            Path(configured_root).absolute() if configured_root else None
+        )
+        install_live_directory(app, runtime)
+        app.include_router(intelligence_router)
 
     @app.exception_handler(RuntimeFailure)
     async def runtime_failure(request: Request, exc: RuntimeFailure):
-        return JSONResponse({"detail": exc.detail}, status_code=exc.status)
+        detail = (
+            safe_detail(exc.status, exc.detail) if display is not None else exc.detail
+        )
+        return JSONResponse({"detail": detail}, status_code=exc.status)
 
     @app.exception_handler(ValueError)
     async def invalid_value(request: Request, exc: ValueError):
-        return JSONResponse({"detail": str(exc)[:1024]}, status_code=422)
+        detail = "invalid display request" if display is not None else str(exc)[:1024]
+        return JSONResponse({"detail": detail}, status_code=422)
 
     from .instruments import UnknownInstrument
 
@@ -645,9 +709,12 @@ def create_app(
 
     @app.post("/api/v1/sessions", status_code=201)
     async def create_session(request: CreateSession):
-        session = await runtime.create(
-            request.mode, request.source_id, request.instrument_id
+        mode = (
+            "live"
+            if display is not None and "mode" not in request.model_fields_set
+            else request.mode
         )
+        session = await runtime.create(mode, request.source_id, request.instrument_id)
         return await session.frame()
 
     @app.get("/api/v1/sessions/{session_id}")
@@ -693,6 +760,17 @@ def create_app(
                 request.scope,
             )
 
+    if display is not None:
+
+        @app.post("/api/v1/display/watch")
+        async def display_watch(request: DisplayWatch):
+            session = runtime.get(request.session_id)
+            async with presentation_change(session):
+                session.check(request.generation)
+                return await runtime.watch(
+                    session, request.generation, request.instrument_ids
+                )
+
     @app.post("/api/v1/replay")
     async def replay(request: ReplayAction):
         session = runtime.get(request.session_id)
@@ -712,7 +790,10 @@ def create_app(
 
     @app.get("/api/v1/recordings")
     async def recordings():
-        return runtime.captures.listing()
+        captures = runtime.captures
+        if captures is None:
+            raise HTTPException(status_code=503, detail="recording service unavailable")
+        return captures.listing()
 
     @app.post("/api/v1/recordings/start")
     async def start_recording(request: RecordingStart):
@@ -970,8 +1051,6 @@ def create_app(
 
             await join_owned(asyncio.create_task(cleanup()))
 
-    dist = frontend_dist or Path(__file__).resolve().parents[2] / "frontend" / "dist"
-
     @app.get("/", include_in_schema=False)
     async def terminal():
         index = dist / "index.html"
@@ -982,11 +1061,19 @@ def create_app(
                 },
                 status_code=503,
             )
+        if display is not None:
+            return await asyncio.to_thread(display_document, index)
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
-    # Serve the complete production bundle, including local fonts, venue icons
-    # and distribution licenses. API routes and the no-cache entry stay first.
-    if dist.is_dir():
+    if display is not None:
+        app.add_api_route(
+            "/index.html", terminal, methods=["GET", "HEAD"], include_in_schema=False
+        )
+        app.add_api_route("/", terminal, methods=["HEAD"], include_in_schema=False)
+
+    # Display assets are served directly by the boundary, not the route table.
+    # Ordinary serving keeps its complete production bundle unchanged.
+    if display is None and dist.is_dir():
         app.mount(
             "/",
             StaticFiles(directory=dist, follow_symlink=False),

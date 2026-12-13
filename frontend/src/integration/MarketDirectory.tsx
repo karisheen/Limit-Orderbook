@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import type { Frame } from '../api';
-import { venueLabel } from '../format';
+import { label, venueLabel } from '../format';
+import { displayOnly } from '../display-mode';
 import { selectableInstrument } from '../instrument-metadata';
 import { bookObservationDetails, channelObservation, displayedChannel, loadMarketPins, MarketObservationMemory, observationAge, observeMarketPins, retainedChannelObservation, updateMarketPin } from '../market-watchlist';
 import type { RetainedMarketObservation } from '../market-watchlist';
@@ -33,14 +34,14 @@ function useObservationNow(live: boolean): number {
   return performance.now();
 }
 
-function ReadinessLanes({ readiness, connected, live, receivedAt, now, compact = false }: {
-  readiness: Readiness | undefined; connected: boolean; live: boolean; receivedAt: number | null; now: number; compact?: boolean;
+function ReadinessLanes({ readiness, connected, live, receivedAt, now, compact = false, unavailable = false }: {
+  readiness: Readiness | undefined; connected: boolean; live: boolean; receivedAt: number | null; now: number; compact?: boolean; unavailable?: boolean;
 }) {
   return <div className="market-readiness-lanes">
     {(['book', 'trades'] as const).map(kind => {
       const channel = displayedChannel(readiness?.[kind], live, receivedAt, now);
-      const eligible = connected && channel?.eligible === true && channel.state === 'current';
-      return <span key={kind} data-readiness-channel={kind} data-state={!channel ? 'not-checked' : connected ? channel.state : 'disconnected'} data-eligible={eligible} data-observation-age-ns={channel?.age_ns ?? undefined} className={eligible ? 'positive' : 'warning'}>{channelObservation(channel, kind, connected)}</span>;
+      const eligible = connected && !unavailable && channel?.eligible === true && channel.state === 'current';
+      return <span key={kind} data-readiness-channel={kind} data-state={unavailable ? 'unavailable' : !channel ? 'not-checked' : connected ? channel.state : 'disconnected'} data-eligible={eligible} data-observation-age-ns={channel?.age_ns ?? undefined} className={eligible ? 'positive' : 'warning'}>{unavailable ? `${kind === 'book' ? 'Book' : 'Trades'} unavailable · display budget` : channelObservation(channel, kind, connected)}</span>;
     })}
     {!compact && readiness && [...new Set([...readiness.book.reasons, ...readiness.trades.reasons].map(traderReason))].map(reason => <small key={reason}>{reason}</small>)}
   </div>;
@@ -62,10 +63,19 @@ export function MarketReadinessBand() {
   const now = useObservationNow(frame?.source.mode === 'live');
   if (!frame || frame.source.mode !== 'live') return null;
   const ids = [...new Set([frame.selection.instrument_id, ...(frame.selection.comparison_ids ?? [])].filter((id): id is string => !!id))];
+  const budget = displayOnly ? frame.budget : undefined;
+  const remaining = budget ? Math.max(0, budget.remaining_seconds - (terminal.frameReceivedAt === null ? 0 : Math.max(0, now - terminal.frameReceivedAt) / 1000)) : null;
+  const budgetAvailable = !displayOnly || !!budget && budget.state === 'open' && remaining !== null && remaining > 0;
   return <section className="market-readiness-band" aria-label="Independent market readiness">
+    {displayOnly && <div className="display-session-budget" aria-label="Display monitoring and expiry">
+      <span>{frame.monitor ? `Monitoring ${frame.monitor.rows.length} / ${frame.monitor.limit}` : 'Monitoring unavailable'}</span>
+      <span title="Transport budget, not venue health. Remaining time is measured from the last received native frame.">
+        {!budget ? 'Display budget unavailable' : !connected ? `Last budget: ${budget.state} · expiry unavailable while disconnected` : `Budget ${budget.state === 'open' && remaining === 0 ? 'expired' : label(budget.state)}${budget.state === 'open' && remaining !== null && remaining > 0 ? ` · expires in ${Math.ceil(remaining)}s` : ''}`}
+      </span>
+    </div>}
     {ids.map(id => <div className="market-readiness-lane" key={id} data-readiness-instrument-id={id}>
       <strong>{id === frame.selection.instrument_id ? 'Primary' : 'Comparison'} · {id}</strong>
-      <ReadinessLanes readiness={frame.market_readiness?.find(row => row.instrument_id === id)} connected={connected} live receivedAt={terminal.frameReceivedAt} now={now} />
+      <ReadinessLanes readiness={frame.market_readiness?.find(row => row.instrument_id === id)} connected={connected} unavailable={!budgetAvailable || !!budget?.blocked[id.slice(0, id.indexOf(':'))]} live receivedAt={terminal.frameReceivedAt} now={now} />
     </div>)}
   </section>;
 }
@@ -173,7 +183,7 @@ export function MarketDirectory({ searchRef, onSelect, active }: { searchRef: Re
   };
   const live = terminal.selectionMode === 'live';
   useEffect(() => {
-    if (active && view === 'all' && live) setDiscoveryVisited(true);
+    if (!displayOnly && active && view === 'all' && live) setDiscoveryVisited(true);
   }, [active, view, live]);
   return <>
     <div className="panel-toolbar" aria-label="Market directory views">
@@ -238,6 +248,6 @@ export function MarketDirectory({ searchRef, onSelect, active }: { searchRef: Re
       </div>
       {pageCount > 1 && <nav className="panel-toolbar" aria-label="Instrument pages"><button aria-label="Previous instrument page" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>Prev</button><span>{page + 1} / {pageCount} · {pageSize}/page</span><button aria-label="Next instrument page" disabled={page + 1 >= pageCount} onClick={() => setPageIndex(page + 1)}>Next</button></nav>}
     </Panel></div>
-    {discoveryVisited && <div className="market-directory-discovery" hidden={!active || view !== 'all' || !live}><VenueDiscovery visible={active && view === 'all' && live} /></div>}
+    {!displayOnly && discoveryVisited && <div className="market-directory-discovery" hidden={!active || view !== 'all' || !live}><VenueDiscovery visible={active && view === 'all' && live} /></div>}
   </>;
 }

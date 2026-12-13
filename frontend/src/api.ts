@@ -17,6 +17,9 @@ export interface Source {
   id: string; mode: Mode; label: string; status: string; synthetic: boolean;
   recording: boolean; duration_ns: string | null; streams: number; reasons: string[];
   directory_state?: 'loading' | 'ready' | 'unavailable';
+  display_only?: boolean;
+  display_primary?: string;
+  on_demand?: boolean;
 }
 export interface Eligibility { eligible: boolean; reasons: string[] }
 export interface Reference {
@@ -120,11 +123,32 @@ export interface MarketReadiness {
   instrument_id: string; role: 'primary' | 'comparison';
   book: ChannelReadiness; trades: ChannelReadiness;
 }
+export interface QuoteLane {
+  channel: string; exchange_ns: string | null; received_wall_ns: string; age_ns: string;
+  bid?: string; ask?: string; bid_size?: string; ask_size?: string; mid?: string; spread?: string;
+  last?: string; mark?: string; oracle?: string; index?: string; funding?: string; open_interest?: string;
+}
+export interface QuoteRow {
+  instrument_id: string; metadata_version: string;
+  state: 'connecting' | 'waiting' | 'current' | 'stale' | 'recovering' | 'blocked' | 'unavailable';
+  reason: string | null; epoch: number; touch: QuoteLane | null; context: QuoteLane | null;
+}
+export interface QuoteMonitor {
+  rows: QuoteRow[]; limit: number; stale_ns: string;
+  connections: number; subscriptions: number; attempts: number; messages: number; payload_bytes: number;
+}
+export interface DisplayBudget {
+  state: 'open' | 'expired' | 'exhausted' | 'closed'; remaining_seconds: number;
+  connections: number; subscriptions: number; attempts: number; http_requests: number;
+  payload_bytes: number; blocked: Record<string, string>;
+}
 export interface Frame {
   version: '1'; type: 'frame'; frame_id: string; session_id: string; generation: string;
   status: 'loading' | 'paused' | 'playing' | 'seeking' | 'ended' | 'live' | 'unavailable' | 'error';
   selection: { instrument_id: string | null; metadata_status: MetadataStatus | null; metadata_version: string | null; comparison_ids?: string[]; context_ids?: string[] }; source: Source; book: Book | null; analytics: Analytics | null;
   market_readiness?: MarketReadiness[];
+  monitor?: QuoteMonitor;
+  budget?: DisplayBudget;
   replay: { cursor: { delivery_index: string; ordinal: string; event_index: string }; speed: string; status: string; total_deliveries: string } | null;
   health: { ready: boolean; reasons: string[] };
   telemetry: {

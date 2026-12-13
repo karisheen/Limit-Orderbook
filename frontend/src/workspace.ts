@@ -6,6 +6,7 @@ import { auctionDeskGrid, gridPreset, migrateShellGrid, validateGrid } from './g
 import type { GridLayout } from './grid/layout';
 import { WORKFLOW_TABS } from './navigation/commands';
 import type { ChartView, MarketInspector } from './navigation/commands';
+import { displayOnly } from './display-mode';
 
 export type ChartMode = 'heatmap' | 'candles' | 'footprint' | 'profile' | 'cvd' | 'ofi';
 export type ChartSettings = Pick<WorkspacePreferences, 'mode' | 'contrast' | 'showTrades' | 'showQuotes' | 'footprintOverview' | 'timeZone' | 'priceStep' | 'bucket' | 'rangeSeconds' | 'range' | 'follow' | 'followSpanNs' | 'paused' | 'priceOffset'>;
@@ -214,7 +215,13 @@ export function validatePreferences(value: unknown, nested = false): WorkspacePr
   }
   return next;
 }
+let displayPreferences: WorkspacePreferences | null = null;
+
 export function loadPreferences(): WorkspacePreferences {
+  if (displayOnly) {
+    displayPreferences ??= { ...validatePreferences(null), grid: auctionDeskGrid(), candleInterval: '1m' };
+    return displayPreferences;
+  }
   try {
     const raw = localStorage.getItem(preferenceKey);
     let parsed: unknown = null;
@@ -258,6 +265,7 @@ export function validateWorkspaceSlots(value: unknown): (WorkspacePreferences | 
   });
 }
 function loadWorkspaceSlots() {
+  if (displayOnly) return validateWorkspaceSlots(null);
   try {
     const raw = localStorage.getItem(workspaceSlotsKey);
     return validateWorkspaceSlots(raw && raw.length <= 32768 ? JSON.parse(raw) : null);
@@ -322,9 +330,13 @@ export interface WorkspaceState {
 export function useWorkspacePreferences(): WorkspaceState {
   const [preferences, setPreferences] = useState(loadPreferences);
   const latestPreferences = useRef(preferences);
-  useLayoutEffect(() => { latestPreferences.current = preferences; }, [preferences]);
+  useLayoutEffect(() => {
+    latestPreferences.current = preferences;
+    if (displayOnly) displayPreferences = preferences;
+  }, [preferences]);
   const [storageError, setStorageError] = useState<string | null>(null);
   useEffect(() => {
+    if (displayOnly) return;
     const save = () => {
       try { localStorage.setItem(preferenceKey, JSON.stringify(validatePreferences(latestPreferences.current))); setStorageError(null); }
       catch { setStorageError('Workspace preferences cannot be saved in this browser. This session remains usable.'); }

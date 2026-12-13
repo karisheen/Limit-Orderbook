@@ -24,6 +24,7 @@ import { FunctionDirectory } from "../../navigation/FunctionDirectory";
 import { DESTINATIONS } from "../../navigation/commands";
 import type { ChartView, PresentationView, ControlRequest, Destination, ShellCommand, ViewRequest } from "../../navigation/commands";
 import { terminalSourceLabel } from "../../terminal-incident";
+import { displayOnly } from "../../display-mode";
 import { PlacedSurface } from "../../integration/PlacedSurface";
 import { PrecisionProvider, PrecisionControls } from "../../integration/AnalyticalPrecision";
 import { EventDocket } from "../../integration/EventDocket";
@@ -70,7 +71,7 @@ function SessionTerminal() {
   }>({ destination: "market", command: null, focus: false });
   const { destination } = selection;
   const analytical = destination === "market" || destination === "microstructure";
-  const destinationLabel = DESTINATIONS.find(item => item.id === destination)!.label;
+  const destinationLabel = displayOnly && destination === "capture" ? "Replay" : DESTINATIONS.find(item => item.id === destination)!.label;
   const [layoutHost, setLayoutHost] = useState<HTMLElement | null>(null);
   const [inspectorHost, setInspectorHost] = useState<HTMLElement | null>(null);
   const [pageHost, setPageHost] = useState<HTMLElement | null>(null);
@@ -94,7 +95,7 @@ function SessionTerminal() {
   const docketSurface = useRef<HTMLDivElement>(null);
   const focusDocket = useRef(false);
   const [seekIntent, setSeekIntent] = useState<ReplaySeekIntent | null>(null);
-  const docketActive = docketOpen && (analytical || destination === "capture");
+  const docketActive = !displayOnly && docketOpen && (analytical || destination === "capture");
   const selectPresentation = useCallback((view: PresentationView) => {
     const nativeView = view === "resting" || view === "executed" || view === "native-footprint" ? "orderflow" : view;
     setPresentationOverride(view === nativeView ? null : view);
@@ -117,6 +118,7 @@ function SessionTerminal() {
     : "Native book and tape show the selected primary only, never the aggregate display cohort. Display evidence retains the selected cohort's book and tape controls.";
 
   const navigate = useCallback((next: Destination) => {
+    if (displayOnly && (next === "simulation" || next === "research")) return;
     setHandoff(null);
     setRequest(null);
     setViewRequest(null);
@@ -124,6 +126,7 @@ function SessionTerminal() {
   }, []);
 
   const continueHandoff = useCallback((context: FinancialHandoffContext) => {
+    if (displayOnly) return;
     navigate(context.destination);
     setHandoff(context);
   }, [navigate]);
@@ -143,13 +146,14 @@ function SessionTerminal() {
     target?.scrollIntoView({ block: "nearest" });
   }, []);
   const toggleDocket = useCallback(() => {
+    if (displayOnly) return;
     if (docketOpen) { closeDocket(); return; }
     docketInvoker.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     focusDocket.current = true;
     setDocketOpen(true);
   }, [docketOpen, closeDocket]);
   const inspectLens = useCallback((view: "resting" | "executed") => {
-    if (!chartAvailable) return;
+    if (displayOnly || !chartAvailable) return;
     setHandoff(null);
     setRequest(null);
     setViewRequest({ view });
@@ -157,6 +161,7 @@ function SessionTerminal() {
     setSelection({ destination: "microstructure", command: { kind: "view", view }, focus: true });
   }, [chartAvailable]);
   const stageSeek = useCallback((delivery: string) => {
+    if (displayOnly) return;
     const frame = terminal.frame;
     const instrumentId = frame?.selection.instrument_id;
     if (!frame?.replay || !instrumentId || !connected || !usable || terminal.busy || frame.status === "seeking") return;
@@ -175,6 +180,11 @@ function SessionTerminal() {
   }, [terminal.frame, connected, usable]);
 
   const onCommand = useCallback((command: ShellCommand) => {
+    if (displayOnly && (
+      command.kind === "destination" && (command.destination === "simulation" || command.destination === "research")
+      || command.kind === "panel" && command.tab !== "context" && command.tab !== "analytics"
+      || command.kind === "control" && (command.control === "docket" || command.control === "recordings")
+    )) return;
     setHandoff(null);
     setRequest(null);
     setViewRequest(command.kind === "view" ? { view: command.view }
@@ -191,7 +201,8 @@ function SessionTerminal() {
       focusDocket.current = true;
       setDocketOpen(true);
     }
-    const next = command.kind === "destination" || command.kind === "panel" ? command.destination : needsCapture ? "capture" :
+    const next = displayOnly && command.kind === "panel" && command.tab === "analytics" ? "microstructure" :
+      command.kind === "destination" || command.kind === "panel" ? command.destination : needsCapture ? "capture" :
       needsChartStage && !analytical ? "market" : destination;
     setSelection({ destination: next, command, focus: true });
   }, [analytical, destination, updatePreferences]);
@@ -231,11 +242,11 @@ function SessionTerminal() {
   useEffect(() => setValueAreaPct(valueAreaPct), [valueAreaPct, setValueAreaPct]);
 
   return (
-    <div className="terminal terminal-shell" data-destination={destination}>
+    <div className="terminal terminal-shell" data-destination={destination} data-display-only={displayOnly}>
       <GlobalTooltip />
       <header className="command-header native-surface">
         <div className="command-brand">
-          <span className="command-wordmark">Limit Orderbook</span>
+          <span className="command-wordmark">Limit Orderbook{displayOnly && <span className="display-only-badge">Display only</span>}</span>
           <span className="command-context"><strong>{destinationLabel}</strong><span>{terminalSourceLabel(terminal.frame?.source)}</span></span>
         </div>
         <FunctionDirectory onCommand={onCommand} chartAvailable={chartAvailable}
@@ -260,7 +271,7 @@ function SessionTerminal() {
             <TopBar>
               <button id="desk-markets-trigger" className="desk-markets-trigger" type="button"
                 onClick={() => setRequest({ control: "instrument" })}>Browse markets</button>
-              {(analytical || destination === "capture") && <FinancialHandoffEntry
+              {!displayOnly && (analytical || destination === "capture") && <FinancialHandoffEntry
                 origin={destination === "market" ? "Market" : destination === "microstructure" ? "Microstructure" : "Capture & Replay"}
                 scope={handoffScope} sourceLabel={terminal.frame?.source.label ?? "unavailable"} reason={handoffAuthority.reason}
                 onContinue={continueHandoff} />}
@@ -289,21 +300,21 @@ function SessionTerminal() {
                   viewRequest={viewRequest} onViewRequestHandled={acknowledgeViewRequest} />
               </PlacedSurface>
             </div>
-              <aside className="analytical-docket" hidden={!docketActive} style={{ width: docketWidth }} aria-label="Event investigation workspace">
+              {!displayOnly && <aside className="analytical-docket" hidden={!docketActive} style={{ width: docketWidth }} aria-label="Event investigation workspace">
                 <ResizeHandle axis="horizontal" reverse name="Event docket width" value={docketWidth} min={320} max={560} onChange={setDocketWidth} />
                 <div className="analytical-docket-host" ref={setAnalyticalDocketHost} />
-              </aside>
+              </aside>}
             </div>
-            <PlacedSurface target={analytical ? analyticalDocketHost : captureDocketHost}>
+            {!displayOnly && <PlacedSurface target={analytical ? analyticalDocketHost : captureDocketHost}>
               <div ref={docketSurface} className="event-docket-surface" hidden={!docketActive} tabIndex={-1} role="group" aria-label="Event docket controls"
                 onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); closeDocket(); } }}>
                 <EventDocket active={docketActive} onClose={closeDocket} canOpenLens={chartAvailable} onLens={inspectLens} onStageSeek={stageSeek} />
               </div>
-            </PlacedSurface>
+            </PlacedSurface>}
             <div className="task-page-host native-surface" ref={setPageHost} hidden={destination !== "capture" && destination !== "system"} />
             <NativeTools destination={destination} actionHost={inspectorHost} navigate={navigate}
               request={selection.command?.kind === "panel" ? selection.command : null}
-              handoff={visibleHandoff?.destination === destination
+              handoff={!displayOnly && visibleHandoff?.destination === destination
                 ? <FinancialHandoffArrival context={visibleHandoff} onDismiss={() => setHandoff(null)} /> : null} />
           </main>
         </div>

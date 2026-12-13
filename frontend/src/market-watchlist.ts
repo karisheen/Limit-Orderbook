@@ -1,7 +1,11 @@
 import type { Frame } from './api';
+import { displayOnly } from './display-mode';
 
 export const marketPinsKey = 'limit-orderbook.market-pins.v1';
 export const defaultMarketPin = 'kraken:spot-v2:spot:BTC/USD';
+
+let displayPins: readonly string[] = [defaultMarketPin];
+const displayPinObservers = new Set<(ids: string[]) => void>();
 
 /** Native identities outlive chart layouts and source changes; absence is not a listing. */
 export function parseMarketPins(raw: string | null): string[] {
@@ -16,11 +20,17 @@ export function parseMarketPins(raw: string | null): string[] {
 }
 
 export function loadMarketPins(): string[] {
+  if (displayOnly) return [...displayPins];
   try { return parseMarketPins(localStorage.getItem(marketPinsKey)); }
   catch { return [defaultMarketPin]; }
 }
 
 export function saveMarketPins(ids: readonly string[]): void {
+  if (displayOnly) {
+    displayPins = [...ids];
+    for (const onChange of displayPinObservers) onChange(loadMarketPins());
+    return;
+  }
   localStorage.setItem(marketPinsKey, JSON.stringify({ version: 1, ids }));
 }
 
@@ -28,7 +38,7 @@ export function saveMarketPins(ids: readonly string[]): void {
 export function updateMarketPin(id: string, enabled: boolean, fallback: readonly string[]): { ids: string[]; persisted: boolean } {
   let ids: readonly string[] = fallback;
   let persisted = true;
-  try { ids = parseMarketPins(localStorage.getItem(marketPinsKey)); }
+  try { ids = displayOnly ? displayPins : parseMarketPins(localStorage.getItem(marketPinsKey)); }
   catch { persisted = false; }
   const next = enabled ? [...new Set([...ids, id])] : ids.filter(pin => pin !== id);
   if (persisted) {
@@ -39,6 +49,10 @@ export function updateMarketPin(id: string, enabled: boolean, fallback: readonly
 }
 
 export function observeMarketPins(onChange: (ids: string[]) => void): () => void {
+  if (displayOnly) {
+    displayPinObservers.add(onChange);
+    return () => { displayPinObservers.delete(onChange); };
+  }
   const target = window;
   const changed = (event: StorageEvent) => {
     if (event.key !== marketPinsKey && event.key !== null) return;
