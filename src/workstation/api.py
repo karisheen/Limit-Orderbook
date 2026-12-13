@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .display_boundary import DisplayBoundary, display_document, safe_detail
+from .display_frame import pack_frame
 
 from .instruments import Instrument
 from .precision import decimal
@@ -978,10 +979,17 @@ def create_app(
             }
 
     @app.websocket("/api/v1/stream")
-    async def stream(websocket: WebSocket, session_id: str = Query(max_length=64)):
+    async def stream(
+        websocket: WebSocket,
+        session_id: str = Query(max_length=64),
+        presentation: Literal["references-v1"] | None = Query(default=None),
+    ):
         try:
             session = runtime.get(session_id)
         except RuntimeFailure:
+            await websocket.close(code=1008)
+            return
+        if presentation is not None and (display is None or session.mode != "live"):
             await websocket.close(code=1008)
             return
         if session.socket_attached:
@@ -999,6 +1007,8 @@ def create_app(
             while True:
                 session.presentation_changed.clear()
                 frame = await session.frame()
+                if presentation is not None:
+                    frame = pack_frame(frame)
                 # One in-flight snapshot. Slow sockets cannot enqueue analytical
                 # events or unbounded frames; a nonresponsive client is evicted.
                 await asyncio.wait_for(websocket.send_json(frame), timeout=5)

@@ -137,7 +137,7 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
   };
   // A directory handoff and the destination mount commit together. Do not
   // start a query for the previous lens before consuming that request.
-  const queryEnabled = !terminal.busy && !viewRequest;
+  const queryEnabled = !terminal.displayAccess && !terminal.busy && !viewRequest;
   const views = useMarketView({ frame, connected: usable, preferences: p, recenter: 0, visualization: terminal.visualization, ladder: terminal.ladder, chartEnabled: false, domEnabled: paneVisible('dom') && queryEnabled, clockScopeRevision });
   useLayoutEffect(() => {
     if (!active || !chartVisible) return;

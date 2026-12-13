@@ -11,7 +11,9 @@ from typing import NoReturn
 from urllib.parse import urlsplit
 
 import httpx
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.frames import DATA_OPCODES, Frame
+from websockets.protocol import Event
 
 from .adapters.base import TransportRequest, validate_public_endpoint
 from .ownership import join_owned
@@ -41,6 +43,29 @@ class _DirectConnect(connect):
     def process_redirect(self, exc):
         # websockets otherwise follows redirects inside a single charged dial.
         return exc
+
+
+class _DisplayClientConnection(ClientConnection):
+    _intake_closed = False
+
+    def process_event(self, event: Event) -> None:
+        if (
+            self._intake_closed
+            and isinstance(event, Frame)
+            and event.opcode in DATA_OPCODES
+        ):
+            return
+        super().process_event(event)
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        if not self._intake_closed:
+            self._intake_closed = True
+            # Retirement ends application intake, not the protocol handshake.
+            # max_queue=1 may have paused reads with no remaining consumer.
+            # Preserve buffered frames, but admit no more while reading CLOSE.
+            self.recv_messages.close()
+            self.transport.resume_reading()
+        await super().close(code, reason)
 
 
 def _size(payload: str | bytes) -> int:
@@ -405,6 +430,7 @@ class DisplayTransport:
                     close_timeout=self._close_timeout,
                     open_timeout=min(10, self.remaining_time()),
                     ping_interval=None,
+                    create_connection=_DisplayClientConnection,
                 )
                 factory = self._connector
                 if factory is None:
@@ -516,12 +542,17 @@ class _Socket:
     def __aiter__(self):
         return self
 
-    async def __anext__(self):
+    def _check_open(self) -> None:
         self.owner.check(self.venue)
+        if self._closing is not None:
+            raise PublicTransportError("closed") from None
+
+    async def __anext__(self):
+        self._check_open()
         try:
             async with asyncio.timeout(self.owner.remaining_time()):
                 payload = await anext(self._iterator)
-            self.owner.check(self.venue)
+            self._check_open()
             if not isinstance(payload, (str, bytes)) or len(payload) > self.limit:
                 self.owner._terminate("exhausted")
                 raise PublicTransportError("response_too_large")
@@ -534,18 +565,18 @@ class _Socket:
                 rejection = await _inspect_payload(payload, self.venue, stream=True)
             except (ValueError, UnicodeError, RecursionError):
                 raise PublicTransportError("invalid_payload") from None
-            self.owner.check(self.venue)
+            self._check_open()
             if rejection is not None:
                 self.owner._block(self.venue, rejection)
             return payload
         except StopAsyncIteration:
-            self.owner.check(self.venue)
+            self._check_open()
             raise
         except Exception as exc:
             self.owner._socket_failure(self.venue, exc)
 
     async def send(self, payload: str) -> None:
-        self.owner.check(self.venue)
+        self._check_open()
         if not isinstance(payload, str) or len(payload) > self.limit:
             raise PublicTransportError("blocked") from None
         try:
@@ -560,6 +591,7 @@ class _Socket:
         except (ValueError, AttributeError, TypeError, UnicodeError, RecursionError):
             raise PublicTransportError("blocked") from None
         await self.owner._pace(self.venue, "send")
+        self._check_open()
         self.owner._charge(len(body))
         if operation == "subscribe":
             self.owner._subscriptions += 1

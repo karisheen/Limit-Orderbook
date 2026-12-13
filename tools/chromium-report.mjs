@@ -7,7 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SCHEMA = 'chromium-report/1';
-const MIN_COLLECTED = 219;
+const MIN_COLLECTED = 220;
 const PROJECTS = [{ name: '', retries: 0 }];
 const LIVE_ONLY = new Set([
   'recording.spec.ts › live recording ownership survives a generation-fenced response and replays its original instrument',

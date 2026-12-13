@@ -26,6 +26,11 @@ from .transport import PublicTransportError
 DISPLAY_VENUES = ("kraken", "coinbase", "binance-us", "hyperliquid")
 _MAX_VENUE_INSTRUMENTS = 4096
 _MAX_INSTRUMENT_ID = 256
+_DISPLAY_END_REASONS = {
+    "expired": "display_expired",
+    "exhausted": "display_exhausted",
+    "closed": "display_closed",
+}
 _FAMILIES = {
     "kraken": ("spot-v2", ("spot",)),
     "coinbase": ("advanced-trade", ("spot",)),
@@ -112,6 +117,22 @@ async def _deny_http(_request: TransportRequest) -> bytes:
     raise PublicTransportError("unsupported")
 
 
+class _DisplaySupervisor(FeedSupervisor):
+    def __init__(self, *args: Any, authority: DisplayTransport, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._authority = authority
+
+    async def _terminal(self, reason: str) -> bool:
+        # A revoked display permit cannot be recovered by native retry timers.
+        # Temporary capacity failures leave the authority open and keep their
+        # ordinary lifecycle; a venue denial never terminates another venue.
+        try:
+            self._authority.check(self.instrument.venue)
+        except PublicTransportError:
+            reason = "blocked"
+        return await super()._terminal(reason)
+
+
 class DisplayProfile:
     """Named venues must already be authorized by the calling human operator.
 
@@ -189,10 +210,11 @@ class DisplayProfile:
             raise ValueError("display instrument metadata mismatch")
         if adapter is not self.registry.catalog.adapter(instrument.venue):
             raise ValueError("display adapter mismatch")
-        return FeedSupervisor(
+        return _DisplaySupervisor(
             adapter,
             instrument,
             key,
+            authority=self.transport,
             ws_connect=self.transport.connect,
             http_fetch=_deny_http,
             **kwargs,
@@ -347,6 +369,17 @@ class DisplayProfile:
             resolved.append(self._eligible[identity])
         return tuple(resolved)
 
+    def denial_reason(
+        self, venue: str | None = None, *, budget: dict | None = None
+    ) -> str | None:
+        budget = self.transport.status() if budget is None else budget
+        state = budget["state"]
+        if state != "open":
+            return _DISPLAY_END_REASONS.get(state, "display_unavailable")
+        if venue is not None and venue in budget["blocked"]:
+            return "display_blocked"
+        return None
+
     async def venue_candles(
         self,
         service: CandleService,
@@ -356,16 +389,24 @@ class DisplayProfile:
         *,
         before_ns: str | None,
     ) -> dict:
+        self.transport.check(instrument.venue)
         if self.resolve((str(instrument.instrument_id),))[0] != instrument:
             raise ValueError("display instrument metadata mismatch")
         if before_ns is not None:
             raise ValueError("display does not admit older venue history")
         if self._fixture is not None:
-            return await self._fixture.candles(
+            result = await self._fixture.candles(
                 instrument, interval, limit, before_ns=before_ns
             )
-        with self.transport.http_scope():
-            return await service.query(instrument, interval, limit, before_ns=before_ns)
+        else:
+            with self.transport.http_scope():
+                result = await service.query(
+                    instrument, interval, limit, before_ns=before_ns
+                )
+        # Cache hits and authored history have no HTTP admission of their own.
+        # Neither may publish current presentation after the permit ends.
+        self.transport.check(instrument.venue)
+        return result
 
     async def _close(self) -> None:
         async with self._lifecycle:

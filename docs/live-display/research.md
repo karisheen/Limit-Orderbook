@@ -108,6 +108,11 @@ These are mutable documentation/marketing sources read on the review date, excep
 
 ## Chosen milestone: bounded quote infrastructure without default network access
 
+This section records the **A** design decision at [#54](https://github.com/karisheen/Limit-Orderbook/pull/54).
+For the integrated terminal, see the [operator guide](README.md) and
+[authored measurements](qualification.md). In display mode, **Monitor** is
+an explicit quote lease; it is not an ordinary passive pin.
+
 1. **Keep ownership separate.** `QuoteProtocol` authors exact public ticker/BBO/context requests; `QuoteMonitor` requires an injected connection factory. No default socket, endpoint discovery, credentials or provider call. Existing `SubscriptionRegistry`, `FeedSupervisor`, analytical transactions and capture/replay remain untouched. This is a presentation-only service contract, not yet a watchlist UI integration or live admission.
 2. **Exact, explicit scope.** Accept verified active streamable instruments only in Kraken spot-v2, Coinbase Advanced Trade spot, Binance.US spot-v3 and Hyperliquid info default-perpetual/spot families. Reject ambiguous native mappings, unsupported/blocked metadata and Coinbase unified aliases; never substitute quote/product/token identity. No all-market wildcard, L2, trades or history. Published protocol support is not authorization to connect.
 3. **Bound the union, not just each row.** At most four owners, 48 distinct watches each and 64 aggregate identities; reject an invalid replacement before changing prior scope. One physical reader per venue union; identical sets, row reordering and overlapping leases do not churn it. Changed groups retire/join old work; final release stops workers and clears volatile state. No per-symbol queue, retained payload or history.

@@ -11,7 +11,7 @@ import type { Timeframe } from "@/lib/types/market";
 export function useMarketData() {
   const { terminal, instrument, usable, preferences } = useNativeTerminal();
   const session = useMarketSession();
-  const { frame, workflow, busy, selectionPending } = terminal;
+  const { frame, workflow, busy, selectionPending, displayAccess } = terminal;
   const sessionId = frame?.session_id;
   const generation = frame?.generation;
   const sourceId = frame?.source.id;
@@ -20,7 +20,7 @@ export function useMarketData() {
   const comparisonIds = useMemo(() => JSON.parse(comparisonKey) as string[], [comparisonKey]);
   const metadataScope = nativeMetadataScope(frame);
   const instrumentEvidence = useMemo(() => nativeInstrumentEvidence(instrument), [instrument]);
-  const canDrain = usable && !selectionPending && !busy && instrumentEvidence !== null && !!sessionId && !!generation && !!sourceId;
+  const canDrain = !displayAccess && usable && !selectionPending && !busy && instrumentEvidence !== null && !!sessionId && !!generation && !!sourceId;
   const restingDelivery = frame?.replay && (frame.status === "paused" || frame.status === "ended")
     ? frame.replay.cursor.delivery_index : null;
   const venue = useSessionStore(s => s.venue);
@@ -37,11 +37,12 @@ export function useMarketData() {
     if (state.timeframe !== timeframe) state.setTimeframe(timeframe);
   }, [session, timeframe]);
 
-  // Busy/unusable pauses polling; pending selection must retire departed evidence.
+  // Busy/unusable pauses polling; selection or display authority loss retires
+  // retained evidence. Ordinary feed readiness does not revoke that authority.
   useLayoutEffect(() => {
-    session.bridge.reset(!selectionPending && instrument && sessionId && generation && sourceId
+    session.bridge.reset(!displayAccess && !selectionPending && instrument && sessionId && generation && sourceId
       ? { sessionId, generation, sourceId, primary: instrument, sourceMode, comparisonIds } : null);
-  }, [session, sessionId, generation, sourceId, sourceMode, instrument, comparisonIds, selectionPending]);
+  }, [session, sessionId, generation, sourceId, sourceMode, instrument, comparisonIds, selectionPending, displayAccess]);
 
   useLayoutEffect(() => () => session.bridge.reset(null), [session]);
 

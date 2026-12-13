@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Page, type Request } from '@playwright/test';
 import type { Catalog, Frame } from '../src/api';
 import type { CandleHistory } from '../src/candle-model';
 import { test } from './display-fixture';
@@ -210,6 +210,127 @@ test('Data source switches to an actual stepping demo and back without retired o
   }
   expect(retiredRequests).toEqual([]);
   await emptyBrowserStorage(page);
+});
+
+test.describe('authored display budget expiration', () => {
+  test.use({ displayDurationSeconds: 10 });
+
+  test('expiration withdraws live evidence and polling while offline Step remains useful', async ({ display }) => {
+    const { page, api } = display;
+    const initial = await currentFrame(api);
+    const catalog = await json<Catalog>(api, '/api/v1/sources');
+    const demo = catalog.sources.find(source => source.mode === 'demo' && source.status === 'ready');
+    expect(demo).toBeDefined();
+    const candleRequest = {
+      session_id: initial.session_id, generation: initial.generation,
+      instrument_ids: [primary], interval: '1m', source: 'venue_ohlcv', limit: 300,
+    };
+    await nativeReady(api, initial.session_id);
+    const historyResponse = await api.post('/api/v1/candles', { data: candleRequest, maxRedirects: 0 });
+    try {
+      expect(historyResponse.status()).toBe(200);
+      const history = await historyResponse.json() as CandleHistory;
+      expect(history).toMatchObject({
+        session_id: initial.session_id, generation: initial.generation, instrument_id: primary,
+        scope: 'primary', interval: '1m', source: 'venue_ohlcv', status: 'ready',
+      });
+      expect(history.candles.length).toBeGreaterThan(0);
+      expect(Number(history.candles.at(-1)!.close)).toBeGreaterThan(0);
+      expect(history.candles.at(-1)!.closed).toBe(false);
+    } finally { await historyResponse.dispose(); }
+
+    const chart = page.getByTestId('price-chart');
+    const headline = page.getByRole('group', { name: 'Native last actual trade', exact: true });
+    const quote = page.locator(`[data-quote-id="${primary}"]`);
+    await expect(chart).toBeVisible();
+    await expect(chart).toHaveAttribute('data-presented-session', initial.session_id);
+    await expect(chart).toHaveAttribute('data-presented-source', 'venue_ohlcv');
+    await expect(chart.locator('.price-chart__value--close dd')).toHaveText(/\d/);
+    await expect(chart.getByText('Active bar', { exact: true })).toBeVisible();
+    await expect(chart.locator('.price-chart__status')).toContainText('Polling');
+    await expect(page.getByTestId('grouped-ladder')).toBeVisible();
+    await expect(page.locator('[data-pane="tape"] .tape-time').first()).toBeVisible();
+    await expect(headline.locator('.hero-freshness')).toHaveAttribute('data-state', 'current');
+    await expect(headline.locator('.hero-price-value')).toHaveText(/\d/);
+    await expect(page.locator('.hero-touch [data-side="bid"] strong')).toHaveText(/\d/);
+    await expect(page.locator('.hero-touch [data-side="ask"] strong')).toHaveText(/\d/);
+    await expect(quote).toHaveAttribute('data-quote-state', 'current');
+    await expect(quote.locator('[data-quote-mid]')).toHaveText(/\d/);
+    const admitted = await json<Frame>(api, `/api/v1/sessions/${initial.session_id}`);
+    expect(admitted.budget?.state).toBe('open');
+    expect(admitted.budget!.connections).toBeGreaterThan(0);
+
+    // Let the real transport deadline close authority; no clock substitution or
+    // reconnect can manufacture the expired state.
+    const ended = page.getByRole('status', { name: 'Display access ended', exact: true });
+    await expect(ended).toBeVisible();
+    await expect(ended.getByRole('heading', { name: 'Display access ended', exact: true })).toBeVisible();
+    await expect(page.getByLabel('Display monitoring and expiry', { exact: true })).toContainText(/Budget expired/i);
+    const readiness = page.getByRole('region', { name: 'Independent market readiness', exact: true });
+    await expect(readiness).toContainText('Live budget ended');
+    await expect(readiness).toContainText('Book unavailable · display budget');
+    await expect(readiness).toContainText('Trades unavailable · display budget');
+    await expect.poll(async () => (await json<Frame>(api, `/api/v1/sessions/${initial.session_id}`)).budget,
+      { message: 'Expired authored authority releases every physical connection' })
+      .toMatchObject({ state: 'expired', remaining_seconds: 0, connections: 0 });
+    await expect(headline.locator('.hero-freshness')).toHaveAttribute('data-state', 'unavailable');
+    await expect(headline.locator('.hero-price-value')).toHaveText('— USD');
+    await expect(page.locator('.hero-touch [data-side] strong')).toHaveText(['—', '—', '—']);
+    await expect(quote).toHaveAttribute('data-quote-state', 'unavailable');
+    const expired = await json<Frame>(api, `/api/v1/sessions/${initial.session_id}`);
+
+    const refused = await api.post('/api/v1/candles', { data: candleRequest, maxRedirects: 0 });
+    try {
+      expect(refused.status()).toBe(403);
+      expect(refused.headers()['cache-control']).toContain('no-store');
+    } finally { await refused.dispose(); }
+
+    const polling: string[] = [];
+    const observePolling = (request: Request) => {
+      if (new URL(request.url()).pathname === '/api/v1/candles') polling.push(request.url());
+    };
+    page.on('request', observePolling);
+    try {
+      // Observe beyond the real five-second candle poll cadence. These are
+      // immediate assertions on every sample: a transient revival cannot be
+      // retried into a passing result.
+      const until = Date.now() + 5500;
+      do {
+        expect(await ended.isVisible()).toBe(true);
+        expect(await page.locator('.analytic-workspace, [data-testid="price-chart"], [data-testid="grouped-ladder"], [data-pane="tape"]').count()).toBe(0);
+        expect(await page.locator('.hero-freshness[data-state="current"], [data-quote-state="current"]').count()).toBe(0);
+        expect((await page.locator('[data-quote-mid]').allTextContents()).every(value => value === '—')).toBe(true);
+        expect(await page.getByText(/Polling|Forming bar|Active bar|Book Imbalance|Cumulative Delta|Volume Z-Score/).filter({ visible: true }).count()).toBe(0);
+        expect(polling).toEqual([]);
+        await page.waitForTimeout(250);
+      } while (Date.now() < until);
+      expect(polling).toEqual([]);
+    } finally { page.off('request', observePolling); }
+    const closed = await json<Frame>(api, `/api/v1/sessions/${initial.session_id}`);
+    expect(closed.budget).toMatchObject({ state: 'expired', remaining_seconds: 0, connections: 0 });
+    expect(closed.budget?.attempts).toBe(expired.budget?.attempts);
+    expect(closed.budget?.http_requests).toBe(expired.budget?.http_requests);
+
+    await ended.getByRole('button', { name: 'Data source', exact: true }).click();
+    await expect(page.getByRole('combobox', { name: 'Data source', exact: true })).toBeVisible();
+    const offline = await switchSource(page, demo!.id);
+    expect(offline.session_id).not.toBe(initial.session_id);
+    expect(offline.source.mode).toBe('demo');
+    await onlyOwner(api, offline);
+    await expect(ended).toHaveCount(0);
+    await expect(page.locator('.source-banner > strong[title]')).toHaveText(/synthetic demo/i);
+    const stepped = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/replay'
+      && response.request().method() === 'POST' && response.request().postDataJSON().action === 'step');
+    await page.getByTestId('replay-step').click();
+    const stepResponse = await stepped;
+    expect(stepResponse.ok()).toBe(true);
+    const afterStep = await stepResponse.json() as Frame;
+    expect(afterStep.session_id).toBe(offline.session_id);
+    expect(afterStep.source.id).toBe(demo!.id);
+    expect(BigInt(afterStep.replay!.cursor.delivery_index)).toBeGreaterThan(BigInt(offline.replay!.cursor.delivery_index));
+    await expect(chart).toBeVisible();
+    await onlyOwner(api, afterStep);
+  });
 });
 
 test('the real display API refuses recording, history, export and orders for an admitted owner', async ({ display }) => {

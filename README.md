@@ -6,7 +6,18 @@ Python-backed session; exchange feeds may be shared. React renders the charts an
 controls, while the native backend owns financial calculations and evidence.
 No exchange order is sent.
 
-**Start here: [Read the auction — owner guide](docs/trader-first-terminal/README.md)** ·
+**Display-only desk: [safe authored localhost launch and owner guide](docs/live-display/README.md)**.
+Exact market selection, independent quote monitoring and native price/book/tape;
+the offline preview is **synthetic**, not provider evidence. The UI exposes
+read-only analytics and context, with no **Paper** workflow. The API also permits
+stateless costs/proposal-risk calculations, not financial execution. Recording,
+raw export, paper orders, journal and research execution remain unavailable,
+including in demo or registered replay. [Terms/admission](docs/live-display/admission.md)
+admit no provider; [research](docs/live-display/research.md) and the
+[authored qualification record](docs/live-display/qualification.md) do not grant
+permission.
+
+**Ordinary terminal: [Read the auction — owner guide](docs/trader-first-terminal/README.md)** ·
 **[Offline interactive step-through](docs/trader-first-terminal/walkthrough.html)**.
 Four questions connect exact market selection, price/studies, native book/tape and
 explicit comparison. The guide includes controlled PR10 and generated PR9.1 replay
@@ -34,6 +45,11 @@ walkthrough is not a guarantee of provider availability, sustained capacity,
 latency or trading readiness.
 
 ## Terminal features
+
+The following describes the ordinary terminal; the separate
+[display-only profile](docs/live-display/README.md) keeps Market, Microstructure,
+Replay and System with analytics/context, without recording, Paper or financial
+execution. Its API permits stateless costs/proposal-risk calculations.
 
 Use the **Task navigation** rail for **Market**, **Microstructure**,
 **Capture & Replay**, **Simulation**, **Research** and **System**. The visible
@@ -123,6 +139,28 @@ underlyings. See [provider coverage](docs/FEED_VALIDATION.md),
 [native quote/FX costs](docs/COSTS.md).
 
 ## Run the terminal
+
+For the bounded, volatile display desk, follow the
+[exact provisioned-tooling launch](docs/live-display/README.md#exact-offline-launch).
+It uses this checkout's `.venv` and existing `frontend/node_modules`; `NODE_BIN`
+defaults to `"$ROOT/../limit-orderbook-b2-pr1/.tools/node/bin"` and can be overridden
+with an absolute provisioned path. No local `.tools` is assumed. The offline build
+requires no dependency fetch/install and disables npm update/audit/funding notices.
+If `frontend/dist` is already built for this checkout, run from the repository root:
+
+```sh
+env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
+  "$PWD/.venv/bin/python" -B -m src.workstation.cli display --authored --port 8026
+```
+
+Open **http://127.0.0.1:8026/**. The display's **Data source** disclosure switches
+sources explicitly. It starts on authored Kraken BTC/USD with 12 independent starter quote watches;
+catalog labels do not establish real listing availability. The guide covers exact
+search/selection, monitor versus analytical ownership, decimal precision, keyboard
+controls, clocks, caps/expiry, demo and read-only `--replay` registration.
+Public mode requires human-supplied `--authorized-venue`, exact `--primary` and
+`--confirm-personal-display` **only if independently permitted**; those flags grant
+no provider approval. Do not use an ordinary network launch as a substitute.
 
 Use the [ordinary offline demo launch](docs/live-market-reliability-pr10/README.md#ordinary-offline-demo)
 with existing locked Python 3.13.5, uv 0.8.4 and Node 22.22.0/npm 10.9.4 tools,

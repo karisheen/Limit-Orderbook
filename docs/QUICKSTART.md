@@ -7,6 +7,73 @@ is in [STABILITY_REVIEW](STABILITY_REVIEW.md).
 For the shorter PR10 path, use the [offline operator entry](live-market-reliability-pr10/README.md):
 exact market/pins, independent readiness and 2D price-aligned inspection.
 
+For the separate **display-only desk**, use the
+[exact authored localhost launch](live-display/README.md#exact-offline-launch).
+The guide uses this publication checkout's `.venv` and existing
+`frontend/node_modules`, with an overridable `NODE_BIN` default of
+`"$ROOT/../limit-orderbook-b2-pr1/.tools/node/bin"`; it does not assume local
+`.tools` or install/fetch dependencies. Its build disables npm network access and
+update/audit/funding notices. If `frontend/dist` is already built for this
+checkout, run this from the repository root and open **http://127.0.0.1:8026/**:
+
+```sh
+env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
+  "$PWD/.venv/bin/python" -B -m src.workstation.cli display --authored --port 8026
+```
+
+**SYNTHETIC / AUTHORED** describes generated market inputs, not live observations;
+**Display only** describes capabilities and stays in force for every source.
+
+### Display-only controls and boundaries
+
+- Startup is exact **Kraken BTC/USD spot**, with **12 starter quote watches**.
+  **Open market monitor / Watchlist / Browse markets** opens **Markets**;
+  **Monitored** and **Discover all** separate watched rows from the admitted catalog.
+  Search exact ID, asset/symbol or venue and filter venue, quote and product.
+  **Open** selects an exact primary; **Monitor / Stop monitoring** changes quote
+  ownership only. Analytical **Add comparison** and **Add context** remain separate
+  explicit actions. Browsing is not a provider scan or subscription.
+- `/` opens market search outside text entry; Tab and Enter/Space operate controls,
+  arrows navigate rows/ribbon, Home/End navigate the ribbon, and Escape closes the
+  dialog with focus restored. Six themes remain available; display preferences are
+  tab-local, separate from ordinary saved layouts.
+- Native exact decimal values, quote/settlement units and clocks remain distinct.
+  Mid/spread come from valid bid/ask, ticker Last is not an inspected trade,
+  and Mark/Oracle/Index are not substitutes. USD, USDT and USDC are not converted.
+  Touch/context expire independently after five seconds; stale/blocked values are
+  unavailable, not zero. A moving price candle does not establish book/tape health.
+  Exchange time, receive time and browser update duration are not a verified
+  exchange-to-screen latency measurement.
+- Default acquisition expires after **900 seconds** (`--duration-seconds` accepts
+  1–3600). Up to four owners share the service; each has at most 48 watches, with
+  64 distinct watches across owners. Transport caps and exhaustion behavior are in
+  the [owner guide](live-display/README.md#bounds-expiry-and-unavailable-markets).
+  Reconnect or demo switching does not renew the budget.
+- **Data source** switches to paused offline demo, an eligible registered
+  recording or the display live source. In authored mode, returning to “live”
+  remains synthetic. Register existing permitted immutable recordings with
+  repeatable `display --authored --replay "$REPLAY_DIR"` arguments; use the full
+  cleared-environment launch in the guide. Replay is read-only and never captures
+  this display. Unavailable sources are not silently replaced.
+- The UI exposes read-only analytics and context, with no **Paper** workflow.
+  The API also permits stateless costs/proposal-risk calculations, not financial
+  execution. Recording, raw event export/docket, paper orders, journal and research
+  execution are unavailable—even in demo/replay. Do not use provider observations
+  as model inputs, screenshots, logs or exports.
+
+**No provider is admitted by these instructions.** Public mode requires a human's
+independent current rights/eligibility/consents for the actual streaming,
+metadata and transient-analytics scope, then explicit `--authorized-venue`,
+`--primary` and `--confirm-personal-display`. Attestation grants no approval;
+ordinary `serve --network` is not a substitute.
+See [terms and admission](live-display/admission.md),
+[design research](live-display/research.md) and
+[authored qualification record](live-display/qualification.md); qualification
+does not grant provider permission.
+
+The numbered sections below retain the **ordinary terminal** operator paths.
+Their recording, paper, journal, research and persistence instructions do not
+apply to the display-only profile.
 
 ## 1. Start, update and keep your data
 

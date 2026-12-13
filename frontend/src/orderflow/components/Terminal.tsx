@@ -50,6 +50,8 @@ function SessionTerminal() {
 
   const theme = useUIStore((s) => s.theme);
   const { preferences, updatePreferences, terminal, instrument, connected, usable } = useNativeTerminal();
+  const { displayAccess } = terminal;
+  const displayAccessLabel = displayAccess === "ended" ? "Display access ended" : "Display access unavailable";
   const displayStatus = useSessionStore(state => state.displayStatus);
   const admission = useSessionStore(state => state.nativeAdmission);
   const handoffAuthority = eventScope(terminal.frame, admission, usable && !terminal.busy
@@ -99,7 +101,7 @@ function SessionTerminal() {
   const docketSurface = useRef<HTMLDivElement>(null);
   const focusDocket = useRef(false);
   const [seekIntent, setSeekIntent] = useState<ReplaySeekIntent | null>(null);
-  const docketActive = !displayOnly && docketOpen && (analytical || destination === "capture");
+  const docketActive = !displayAccess && !displayOnly && docketOpen && (analytical || destination === "capture");
   const selectPresentation = useCallback((view: PresentationView) => {
     const nativeView = view === "resting" || view === "executed" || view === "native-footprint" ? "orderflow" : view;
     setPresentationOverride(view === nativeView ? null : view);
@@ -320,7 +322,15 @@ function SessionTerminal() {
           </div>
           {displayOnly && terminal.selectionMode === "live" && <QuoteRibbon onOpen={() => setRequest({ control: "instrument" })} />}
           <main ref={main} className="task-stage" aria-label={destinationLabel} tabIndex={-1}>
-            <div className="analytical-docket-layout" hidden={!analytical}>
+            {displayAccess && <section className="native-surface" role="status" aria-label={displayAccessLabel}>
+              <h2>{displayAccessLabel}</h2>
+              <p>{displayAccess === "ended"
+                ? "Live analytical displays have been cleared. Choose an offline source in Data source; reconnecting cannot renew display access."
+                : "Live analytical displays are unavailable for this selection. Browse markets to explicitly choose another approved venue, or choose an offline source in Data source."}</p>
+              <button type="button" onClick={() => setRequest({ control: "source" })}>Data source</button>
+              {displayAccess !== "ended" && <button type="button" onClick={() => setRequest({ control: "instrument" })}>Browse markets</button>}
+            </section>}
+            {!displayAccess && <div className="analytical-docket-layout" hidden={!analytical}>
             <div className="analytic-workspace" hidden={!analytical}>
               <GridWorkspace toolbarHost={layoutHost} request={request} effectiveView={effectiveView} onLayoutApplied={layoutApplied} renderPanel={id => {
                 switch (id) {
@@ -346,18 +356,18 @@ function SessionTerminal() {
                 <ResizeHandle axis="horizontal" reverse name="Event docket width" value={docketWidth} min={320} max={560} onChange={setDocketWidth} />
                 <div className="analytical-docket-host" ref={setAnalyticalDocketHost} />
               </aside>}
-            </div>
-            {!displayOnly && <PlacedSurface target={analytical ? analyticalDocketHost : captureDocketHost}>
+            </div>}
+            {!displayAccess && !displayOnly && <PlacedSurface target={analytical ? analyticalDocketHost : captureDocketHost}>
               <div ref={docketSurface} className="event-docket-surface" hidden={!docketActive} tabIndex={-1} role="group" aria-label="Event docket controls"
                 onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); closeDocket(); } }}>
                 <EventDocket active={docketActive} onClose={closeDocket} canOpenLens={chartAvailable} onLens={inspectLens} onStageSeek={stageSeek} />
               </div>
             </PlacedSurface>}
             <div className="task-page-host native-surface" ref={setPageHost} hidden={destination !== "capture" && destination !== "system"} />
-            <NativeTools destination={destination} actionHost={inspectorHost} navigate={navigate}
+            {!displayAccess && <NativeTools destination={destination} actionHost={inspectorHost} navigate={navigate}
               request={selection.command?.kind === "panel" ? selection.command : null}
               handoff={!displayOnly && visibleHandoff?.destination === destination
-                ? <FinancialHandoffArrival context={visibleHandoff} onDismiss={() => setHandoff(null)} /> : null} />
+                ? <FinancialHandoffArrival context={visibleHandoff} onDismiss={() => setHandoff(null)} /> : null} />}
           </main>
         </div>
       </div>

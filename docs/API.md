@@ -1,7 +1,11 @@
 # Local terminal API (version 1)
 
-For the authorized offline launch and current live-admission limits, use the
-[PR10 operator entry](live-market-reliability-pr10/README.md).
+For the ordinary offline launch and current live-admission limits, use the
+[PR10 operator entry](live-market-reliability-pr10/README.md). The separately
+launched [display-only profile](live-display/README.md) adds the restricted
+contract below; it does not enable ordinary `serve --network` or grant provider
+rights. See its [research](live-display/research.md) and
+[admission decision](live-display/admission.md).
 
 ## Start
 
@@ -80,7 +84,7 @@ The supported Streamlit entrypoint is a thin loopback client of these same APIs;
 
 ## Exact JSON boundary
 
-All routes below are prefixed `/api/v1`, except health. Native immutable domain models become plain JSON field objects (no persisted-wire tags), tuples become arrays, Decimal and **all domain integer/timestamp/ordinal fields become strings**. Presentation counters, the `/market-data` cursor's bounded `event` offset, and measured `*_ms` durations remain JSON numbers. Null means absent/unavailable, never a financial zero. Instrument `base`, `quote`, and optional `settlement` remain full `AssetIdentity` objects, preserving `asset_id` and `ticker`; no ticker-only identity simplification.
+All routes below are prefixed `/api/v1`, except health. Native immutable domain models become plain JSON field objects (no persisted-wire tags), tuples become arrays, Decimal and **all domain integer/timestamp/ordinal fields become strings**. Presentation counters, quote-monitor `epoch`, display-budget counts/duration, the `/market-data` cursor's bounded `event` offset, and measured `*_ms` durations remain JSON numbers. The opt-in display WebSocket representation below also uses bounded integer reference-table indices; these are transport references, not domain values. Null means absent/unavailable, never a financial zero. Instrument `base`, `quote`, and optional `settlement` remain full `AssetIdentity` objects, preserving `asset_id` and `ticker`; no ticker-only identity simplification.
 
 Native recording identities are unchanged. Paper's additive durable records have explicit legacy-shape migrations; unknown or otherwise missing fields remain invalid (see [CONTRACTS](CONTRACTS.md#durable-state-archive-resume-and-manual-provenance)). Derived financial output uses the bounded `DERIVED_DECIMAL_POLICY`; market input validation remains stricter. Browser plotting/measurement numbers must never be submitted as economic inputs.
 
@@ -103,6 +107,7 @@ Requests reject unknown fields, numeric JSON economics, nonfinite decimals, exce
 | DELETE | `/sessions/{id}` | Idempotent `{closed:true}`; joins workers and releases only this client's live leases. |
 | POST | `/subscriptions` | `{session_id,generation,instrument_id}` → Frame; exact-key selection and generation increment. |
 | POST | `/comparisons` | `{session_id,generation,instrument_id,enabled:boolean,scope:'market'|'context'}` → Frame. Explicit independent market book/trades or supported exact-native context admission/removal; preserves primary, generation and primary history. |
+| POST | `/display/watch` | Display profile only: `{session_id,generation,instrument_ids:string[]}` → Frame. Replaces this live session's complete quote watch list, independently of analytical subscriptions; see below. |
 | POST | `/replay` | `{session_id,generation,action,count?,speed?,delivery_index?}` → Frame. Actions `play`, `pause`, `step`, `speed`, `seek`, `reset`. Step 1–1000; speed exact string 0.01–100. Seek targets delivery index string. |
 | GET | `/history` | Query `session_id,generation,start_delivery?,end_delivery?,limit?` → `{generation,cursor,events,truncated}`. Selected primary only, in native batch/event order. End is clamped to the admitted cursor. Limit 1–1000 events, at most 10,000 inspected deliveries and 4 MiB estimated result. Live retention: 4096 batches / 8 MiB; missing prefixes mark truncation. Rows have no delivery number or continuation token. See [exact delivery association and limits](terminal-b2-pr4/history.md). |
 | POST | `/market-data` | `{session_id,generation,after_delivery?,after_event?,limit?}` → exact cohort books and cursor-paged native trades/continuity boundaries; see below. |
@@ -115,7 +120,7 @@ Requests reject unknown fields, numeric JSON economics, nonfinite decimals, exce
 | POST | `/ladder` | Current eligible native book grouped with explicit price quantum; exact side/cumulative base quantities and original-price quote notionals, ungrouped midpoint/spread summary, native step options and depth scope. Presentation freezing does not alter collection. See [VISUALIZATION](VISUALIZATION.md#ladder-and-proposal-risk). |
 | POST | `/proposal-risk` | Hypothetical entry/stop, side and quantity or risk budget; explicit fee assumptions, native constraints and unavailable reasons. Neither an order nor guaranteed maximum loss. |
 | GET | `/intelligence/view` | Independent bounded local research read; requires request `generation`, `basis`, `resolution`, with optional publication/time cuts and paging. No native session mutation or data acquisition; see below. |
-| WS | `/stream?session_id=...` | One socket per session. Full Frames at up to 5 Hz; an idle paused/ended replay sends a full heartbeat about once a second. Replay, selection and Paper resume wake the publisher. Disconnect destroys the session; reconnection creates an independent session, never steals another tab's state. |
+| WS | `/stream?session_id=...` | One socket per session. Full Frames at up to 5 Hz; an idle paused/ended replay sends a full heartbeat about once a second. Plain v1 by default; optional `presentation=references-v1` is restricted to display-only live sessions as described below. Replay, selection and Paper resume wake the publisher. Disconnect destroys the session; reconnection creates an independent session, never steals another tab's state. |
 
 `GET /instruments` returns a strong `ETag` and `Cache-Control: private, no-cache`.
 `If-None-Match` revalidates that exact URL's previously received representation;
@@ -127,6 +132,169 @@ source-scoped queries do not evict each other on every poll. JSON encoding and
 hashing remain off the event loop. The UI retains validators only within its
 current lifecycle and exact request URL, reuses data only after a successful
 304, and keeps refresh failures visible. Its polling cadence is unchanged.
+
+### Display-only profile
+
+`display` is a launch profile, **not a fourth session mode**. Modes remain
+`live`, `demo` and `replay`. `Source.display_only:true` applies to every source
+offered by that service; its live source supplies `display_primary`, an exact
+native ID. Authored live transport still has `mode:"live"` **and**
+`synthetic:true`: it is not observed provider data. Omitted live primary uses
+the configured display primary, not a venue/quote substitute. Demo is prepared
+on explicit selection; registered immutable replay remains read-only.
+
+The service serves the same production app on numeric loopback, with one worker
+and at most four sessions. Its document declares display-only before hydration;
+that UI signal is not authorization. The server independently denies recording,
+raw history/export, Paper, journal, alerts, research/intelligence routes and
+`POST /discovery`, including when the selected source is demo or replay. Session/source
+selection, replay controls and admitted read-only analytical routes remain
+available. Unknown/disallowed routes return 403 before dispatch; errors expose
+bounded reasons rather than provider payloads. No credentials, writable operator
+database, managed capture or persistent browser market/preferences storage is
+part of this profile. Existing browser preferences are not overwritten.
+
+All display HTTP responses, including assets and errors, use
+`Cache-Control: private, no-store`, overriding the ordinary catalog caching
+policy above. Host/origin checks and bounded request bodies still apply.
+No-store and volatile application state are not a forensic guarantee against
+OS swap, browser internals or crash dumps.
+
+#### Opt-in display WebSocket serialization
+
+HTTP Frames always retain plain v1 objects, including session creation, reads
+and mutation replies. `/api/v1/stream?session_id=...` also remains plain v1 by
+default. Only an explicit `&presentation=references-v1` negotiates the
+reference-table representation. The server validates the optional value and
+refuses this presentation for non-display or non-live sessions with WebSocket
+code **1008**. The production browser requests it only when the initial HTTP
+Frame has `source.display_only:true` and `source.mode:"live"`; display demo/replay
+and ordinary clients keep their existing representation. No new endpoint,
+recording format or domain protocol is introduced.
+
+Each negotiated message is a complete, already-completed v1 presentation
+snapshot with one additional top-level `reference_table: object[]`. Only these
+object positions become zero-based JSON integer indices into that table:
+
+- `analytics.metrics[*].asof`, `.quality` and non-null `.trade_evidence`;
+- each element of `analytics.metrics[*].references` and `.trade_references`;
+- each element of `analytics.display_evidence[*].references`.
+
+The table is present even when empty, including when analytics is null or
+absent. Nulls, empty arrays, missing optional fields and exact lexical strings
+are preserved. Shared immutable DTO objects are interned by identity within
+this one snapshot, not by equal values; equal prices with different provenance
+are not merged. Packing does not mutate producer objects or earlier Frames.
+Indices have no meaning in another message, epoch, generation, session or
+owner; there is no cross-frame dictionary, delta dependency or retained lookup.
+
+Before exposing a Frame to existing consumers, the browser validates the
+negotiated envelope, frame type/version/session, table bounds, integer indices
+and referenced object shapes, then hydrates those exact fields with
+within-frame shared objects. Missing tables, invalid or out-of-range indices
+and mismatched reference shapes are refused, never repaired from prior Frames
+or silently treated as plain v1. The exposed Frame contains no transport table;
+compact metadata is not persisted. The existing incoming text limit of
+2,000,000 characters remains enforced.
+
+Receipt is stamped before JSON parsing and hydration, so both remain charged
+to browser receive-to-paint timing. Validation and hydration precede committed
+presentation; the existing ACK follows two visible animation-frame
+opportunities, not decoding alone. One in-flight output Frame, bounded pending
+ACKs and publication cadence are unchanged. This is lossless serialization of
+repeated presentation provenance, not coalescing of required analytical events.
+Tape, marks, quote monitor, telemetry, quality/reasons, native event order and
+financial precision are unchanged. It does not improve market coverage,
+continuity, freshness, provider availability or admission, and is independent
+of upstream subscription ownership.
+
+Live display Frames add **two sibling fields**, not `monitor.budget`:
+
+```text
+monitor:{
+  rows:[{instrument_id,metadata_version,state,reason,epoch,touch,context}],
+  limit,stale_ns,connections,subscriptions,attempts,messages,payload_bytes
+}
+budget:{
+  state,remaining_seconds,connections,opening,subscriptions,attempts,
+  http_requests,payload_bytes,blocked:{[venue]:reason}
+}
+```
+
+`monitor.rows` retains this owner's requested order. `limit` is 48;
+`stale_ns` is a decimal nanosecond string (currently `"5000000000"`).
+`epoch` and counters are numbers. Monitor counters describe the shared quote
+owner, not just this row or session; budget counters cover the shared display
+transport, including analytical, metadata and candle traffic, not just quotes.
+Budget `state` is `open`, `expired`, `exhausted` or `closed`;
+`remaining_seconds` is a rounded-up sampled duration, not an extension on read.
+`blocked` is a venue-to-reason map. A non-open/missing budget or blocked venue
+withholds its affected values even if a previous row said `current`.
+These fields are absent from demo/replay Frames, not fabricated empty live
+observations.
+
+Quote row states are `connecting`, `waiting`, `current`, `stale`, `recovering`,
+`blocked` and `unavailable`; `reason` is a string or null. `current` means a
+fresh touch observation, not complete depth, tape, provider approval or financial
+eligibility. ACKs and connection success are not observations.
+`touch` and `context` are independently nullable lanes, each carrying
+`channel`, nullable `exchange_ns`, `received_wall_ns` and `age_ns`.
+Times/ages and optional native `bid`, `ask`, `bid_size`, `ask_size`, `mid`,
+`spread`, `last`, `mark`, `oracle`, `index`, `funding`, `open_interest` values
+are exact strings. Optional values are absent when not supplied; no zero,
+index proxy, invented Last or executable price is inferred. Ticker Last is
+not an individually admitted tape print. Native quote, settlement and quantity
+units come from the exact matching instrument/metadata version.
+
+Age uses the monitor's receive-monotonic clock, not exchange or browser wall
+time. Each lane becomes null at `age_ns >= stale_ns`; context can expire
+independently of touch. The browser adds its own monotonic residence since Frame
+receipt and withholds obsolete, disconnected or expired observations. Exchange
+time may be absent; receive-wall time is provenance, not proof of network
+latency. Monitor epoch is a quote connection/scope fence, not the native
+book/tape connection identity or terminal generation.
+
+`POST /display/watch` requires a live display session and its current generation,
+with 0–48 unique, eligible exact IDs (at most 256 characters per resolved ID).
+An empty list releases this owner's quote leases. Validation is all-or-none;
+unknown, suspended, duplicate or unsupported products are refused, not replaced.
+The complete returned list confirms ownership, not freshness. Watch replacement
+preserves primary selection, generation, replay/analytical history and explicit
+comparison/context scopes. It does not lease L2/trades. Primary selection still
+uses `/subscriptions`; `/comparisons` independently admits at most one optional
+market comparison and one context instrument per display session.
+
+Native analytical subscriptions retain the existing canonical keys and pinned
+metadata; base symbols, quote aliases and spot/perpetual labels cannot merge
+owners. Quote owners share exact compatible venue scopes, with at most four
+owners and 64 distinct aggregate watches. Changed scopes invalidate departing
+observations before socket teardown. Browser reconnect creates a new session;
+source changes release the previous owner's leases. Neither restores missing
+history nor resets the service-wide budget. Interrupted watch mutations must
+be inspected through the current Frame, never automatically retried.
+
+The default display lifetime is 900 seconds, configurable from 1–3600, starting
+with transport admission. Shared transport bounds are 10 connections, 120 dial
+attempts, 240 HTTP requests and 256 MiB accounted payload; individual transport
+messages are bounded to 8 MiB and quote messages to 1 MiB. These are local
+ceilings, not provider quotas, RSS bounds or sustainable-rate claims. Expiry or
+exhaustion closes transport; venue denial is retained for that service lifetime.
+Once the shared budget ends, new live sessions, live subscription changes and
+analytical reads (including previously cached candles) return **403**. Status
+and teardown remain available; a live Frame no longer qualifies the book,
+tape, studies or monitored values. A separate demo or registered replay does
+not use a live grant.
+Transient quote recovery is bounded to four attempts per admitted group, with
+new epochs; policy/rate/unsupported refusals are not automatic retry invitations.
+Changing watches, reconnecting a tab or choosing another host must not bypass
+a denial. Latest admitted venue candles share this budget; older venue-history
+paging is refused. Demo/replay cannot request provider candles.
+
+The [admission decision](live-display/admission.md) still authorizes **zero
+provider market requests**. An operator-attested CLI path is not approval or
+permission supplied by the software. See the [operator guide](live-display/README.md)
+for offline launch, shutdown and separate rights prerequisites; authored software
+publication does not publish or qualify provider data.
 
 ### Market-intelligence research view
 
@@ -801,6 +969,8 @@ native state before deciding to repeat an interrupted action.
 ### Source and Frame
 
 `Source` contains `id`, `mode`, `label`, `status`, `synthetic`, `recording`, `duration_ns` (string or null), `streams` (presentation count), and `reasons`.
+The display profile adds `display_only`, live `display_primary` and the demo's
+`on_demand` marker; see [display-only profile](#display-only-profile).
 
 For managed captures, `recording: true` means **recorded source**, not a currently active recorder. Synthetic classification uses the demo producer's explicit fixture-version/hash configuration, never a substring in human-readable provenance (a public capture can say “no synthetic overlays”). Replay without demo markers is labeled recorded replay, not fabricated live data; its full manifest provenance remains authoritative.
 
@@ -812,6 +982,7 @@ Every Frame has:
 - `replay`: null for live; otherwise `{cursor:{delivery_index,ordinal,event_index},speed,status,total_deliveries}` with exact string counters.
 - `health:{ready,reasons}` using centralized book eligibility, not transport activity.
 - `telemetry` described below; `error` string or null.
+- Live display only: separate `monitor` and `budget` objects described above; neither replaces native `market_readiness`, `book` or `health`.
 - `market_readiness`: rows `{instrument_id,role:'primary'|'comparison',book,trades}`. Each channel is `{state,eligible,age_ns,last_observed_mono_ns,clock_id,reasons}`; states are `current`, `waiting`, `stale`, `rebuilding`, `degraded`, `unavailable`, `unsupported`, `blocked`, `incomplete`. Ages/monotonic times are decimal strings or null, clock ID string or null, reasons string arrays. Book and trades qualify independently: socket activity and metadata are not observations. Current backend populates these fields; TypeScript permits their absence only for legacy fixtures.
 
 Streaming-only data can support display/flow and durable recording/replay, but
@@ -888,7 +1059,15 @@ Telemetry separates:
 - `ingestion`: live registry `SubscriptionStatus` snapshots including parent's actual processing observation, source queue high-water and capture state. Historical replay processing timestamps are preserved native evidence, never subtracted from the present monotonic clock.
 - `published_mono_ns`: server presentation publication timestamp, not a replacement source timestamp.
 
-After actual paint, the browser sends `{type:'ack',frame_id,browser_receive_to_paint_ms}`. The server reports `publish_to_ack_upper_bound_ms`: server-publication-to-returned-ACK round trip, a **conservative upper bound**, not exact one-way publish-to-paint latency. Browser receive-to-paint is a separate browser-clock duration. No cross-origin monotonic clock subtraction is performed. ACKs for unknown/expired IDs do not invent timing. Counts/durations are instrumentation, not a benchmark certification.
+After committed presentation has had two visible animation-frame opportunities,
+the browser sends `{type:'ack',frame_id,browser_receive_to_paint_ms}`. This observes
+a paint opportunity, not GPU completion. The server reports
+`publish_to_ack_upper_bound_ms`: server-publication-to-returned-ACK round trip,
+a **conservative upper bound**, not exact one-way publish-to-paint latency.
+Browser receive-to-paint is a separate browser-clock duration. No cross-origin
+monotonic clock subtraction is performed. ACKs for unknown/expired IDs do not
+invent timing. Counts/durations are instrumentation, not a benchmark
+certification or exchange-to-screen latency.
 
 `ChartFreshness` separately describes the actually painted visualization view,
 not the newest HTTP response or a WebSocket Frame ACK. Its same-clock source

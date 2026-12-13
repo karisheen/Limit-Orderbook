@@ -7,6 +7,7 @@ import { fixtureHttp } from './fixture-http';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 type Display = { page: Page; origin: string; api: APIRequestContext };
+type DisplayOptions = { displayDurationSeconds: number | undefined };
 type Registry = { sessions: { id: string }[] };
 
 async function availablePort() {
@@ -47,11 +48,14 @@ async function sessions(api: APIRequestContext) {
 
 // The real packaged application and authored native transports only. This is
 // deliberately independent of PLAYWRIGHT_BASE_URL and never starts --network.
-export const test = base.extend<{ display: Display }>({
-  display: async ({ playwright, launchOptions, headless, channel, viewport }, use, testInfo) => {
+export const test = base.extend<{ display: Display } & DisplayOptions>({
+  displayDurationSeconds: [undefined, { option: true }],
+  display: async ({ playwright, launchOptions, headless, channel, viewport, displayDurationSeconds }, use, testInfo) => {
     const port = await availablePort(), origin = `http://127.0.0.1:${port}`;
     const python = resolve(root, process.env.UV_PROJECT_ENVIRONMENT ?? '.venv', 'bin/python');
-    const child = spawn(python, ['-B', '-m', 'src.workstation.cli', 'display', '--authored', '--port', String(port)], {
+    const args = ['-B', '-m', 'src.workstation.cli', 'display', '--authored', '--port', String(port)];
+    if (displayDurationSeconds !== undefined) args.push('--duration-seconds', String(displayDurationSeconds));
+    const child = spawn(python, args, {
       cwd: root, env: process.env, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '', failure: Error | null = null;
