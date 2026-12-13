@@ -7,6 +7,7 @@ import { startupSource } from './workspace';
 import type { WorkspacePreferences } from './workspace';
 import { initialLiveInstrument, instrumentSelectionRefusal } from './instrument-metadata';
 import { displayOnly } from './display-mode';
+import { decodeDisplayFrame } from './display-frame';
 
 export interface ConnectionOptions { mode: Mode; source_id?: string; instrument_id?: string }
 interface Presentation { frame: Frame; receivedAt: number; acknowledge: boolean }
@@ -338,7 +339,8 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
         if (!scope.active || reconnecting) { closeSession(first.session_id); return; }
         accept({ frame: first, receivedAt, acknowledge: false });
         setSelectionPending(false);
-        ws = new WebSocket(streamUrl(first.session_id));
+        const referencePresentation = first.source.display_only && first.source.mode === 'live';
+        ws = new WebSocket(`${streamUrl(first.session_id)}${referencePresentation ? '&presentation=references-v1' : ''}`);
         socket.current = ws;
         armWatchdog();
         ws.onopen = () => {
@@ -351,7 +353,8 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
           if (!scope.active || reconnecting) return;
           try {
             if (typeof event.data !== 'string' || event.data.length > 2_000_000) throw new Error('Invalid or oversized presentation frame');
-            const next = JSON.parse(event.data) as Frame;
+            const value: unknown = JSON.parse(event.data);
+            const next = referencePresentation ? decodeDisplayFrame(value) : value as Frame;
             if (next.version !== '1' || next.type !== 'frame' || next.session_id !== scope.sessionId ||
               next.source.id !== scope.sourceId || next.source.mode !== options.current.mode ||
               !/^\d+$/.test(next.generation) || !/^\d+$/.test(next.frame_id)) throw new Error('Unsupported presentation frame');
