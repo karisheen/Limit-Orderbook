@@ -20,14 +20,24 @@ from starlette.websockets import WebSocketDisconnect
 
 from src.workstation import cli
 from src.workstation.adapter_catalog import AdapterCatalog, metadata_status
+from src.workstation.adapters.base import TransportRequest
 from src.workstation.api import RecordingStart, RecordingStop, create_app
 from src.workstation.display_profile import DISPLAY_VENUES, DisplayProfile
 from src.workstation.instruments import InstrumentCatalog, MetadataSnapshot
 from src.workstation.runtime import RuntimeFailure, TerminalRuntime
+from src.workstation.transport import PublicTransportError
 from tools.display_fixture import AuthoredMarkets
 
 
 PRIMARY = "kraken:spot-v2:spot:BTC/USD"
+COINBASE_PRIMARY = "coinbase:advanced-trade:spot:BTC-USD"
+PUBLIC_DISPLAY_ARGS = (
+    "--authorized-venue",
+    "coinbase",
+    "--authorized-venue",
+    "kraken",
+    "--confirm-personal-display",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -550,8 +560,14 @@ def test_partial_start_failure_joins_profile_and_runtime(no_provider_discovery):
         ["--authored", "--state-dir", "forbidden-state"],
         ["--authored", "--capture", "forbidden-capture"],
         ["--authored", "--host", "0.0.0.0"],
-        ["--authored", "--duration-seconds", "0"],
-        ["--authored", "--duration-seconds", "3601"],
+    ]
+    + [
+        [*mode, "--duration-seconds", duration]
+        for mode in (
+            ("--authored",),
+            (*PUBLIC_DISPLAY_ARGS, "--primary", COINBASE_PRIMARY),
+        )
+        for duration in ("-1", "0", "28801", "1.5", "nan", "inf")
     ],
 )
 def test_cli_requires_one_complete_explicit_authority(
@@ -575,6 +591,99 @@ def test_cli_requires_one_complete_explicit_authority(
     assert launches == []
     assert capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []
+
+
+async def consume_profile_deadline(display, duration, monkeypatch):
+    """Reserve real HTTP starts without issuing requests or starting collectors."""
+    now = [100.0]
+    monkeypatch.setattr(display.transport, "_clock", lambda: now[0])
+    kraken = TransportRequest("GET", "https://api.kraken.com/0/public/AssetPairs")
+    coinbase = TransportRequest(
+        "GET", "https://api.coinbase.com/api/v3/brokerage/market/products"
+    )
+    try:
+        if not display.synthetic:
+            with pytest.raises(PublicTransportError, match="blocked"):
+                await display.transport.before_http(
+                    TransportRequest(
+                        "GET", "https://api.binance.us/api/v3/exchangeInfo"
+                    )
+                )
+            assert display.transport.status()["http_requests"] == 0
+        # Merely configuring or leaving the display idle spends no timer credit.
+        now[0] += 50_000
+        assert display.transport.remaining_time() == duration
+        await display.transport.before_http(kraken)
+        started = now[0]
+        now[0] = started + duration - 0.5
+        await display.transport.before_http(coinbase)
+        assert display.transport.status()["http_requests"] == 2
+        now[0] = started + duration
+        with pytest.raises(PublicTransportError, match="expired"):
+            await display.transport.before_http(kraken)
+        assert display.transport.status()["http_requests"] == 2
+        assert display.transport.status()["state"] == "expired"
+    finally:
+        await display.close()
+
+
+@pytest.mark.parametrize(
+    "arguments, venues, primary, synthetic",
+    [
+        (("--authored",), DISPLAY_VENUES, PRIMARY, True),
+        (
+            (*PUBLIC_DISPLAY_ARGS, "--primary", PRIMARY),
+            ("coinbase", "kraken"),
+            PRIMARY,
+            False,
+        ),
+        (
+            (*PUBLIC_DISPLAY_ARGS, "--primary", COINBASE_PRIMARY),
+            ("coinbase", "kraken"),
+            COINBASE_PRIMARY,
+            False,
+        ),
+    ],
+)
+@pytest.mark.parametrize("duration", (None, 1, 900, 3600, 3601, 28800))
+def test_cli_configures_exact_authority_and_consumable_duration(
+    arguments, venues, primary, synthetic, duration, monkeypatch, no_provider_discovery
+):
+    argv = ["display", *arguments]
+    if duration is not None:
+        argv.extend(("--duration-seconds", str(duration)))
+    display = cli._display_profile(cli.parser().parse_args(argv))
+    assert display.venues == venues
+    assert display.primary == primary
+    assert display.synthetic is synthetic
+    expected = (900 if synthetic else 3600) if duration is None else duration
+    asyncio.run(consume_profile_deadline(display, expected, monkeypatch))
+
+
+@pytest.mark.parametrize("synthetic", (False, True))
+def test_direct_profile_defaults_are_consumable(
+    synthetic, monkeypatch, no_provider_discovery
+):
+    display = DisplayProfile(
+        ("coinbase", "kraken"),
+        COINBASE_PRIMARY,
+        fixture=AuthoredMarkets() if synthetic else None,
+    )
+    asyncio.run(
+        consume_profile_deadline(display, 900 if synthetic else 3600, monkeypatch)
+    )
+
+
+@pytest.mark.parametrize(
+    "duration", (-1, 0, 28801, 1.5, True, "3600", float("nan"), float("inf"))
+)
+def test_profile_rejects_invalid_duration_before_acquisition(
+    duration, no_provider_discovery
+):
+    with pytest.raises(ValueError, match="invalid display duration"):
+        DisplayProfile(
+            ("coinbase", "kraken"), COINBASE_PRIMARY, duration_seconds=duration
+        )
 
 
 def test_authored_cli_reaches_real_display_service(tmp_path):
