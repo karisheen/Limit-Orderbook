@@ -191,8 +191,29 @@ at every boundary/rebuild. Detect double funding, fee-free margin and repeated p
 and later metadata, cached positions or callbacks cannot seed an earlier prefix. Invalid restores leave continuation untouched.
 **Evidence:** [projection model](../tests/test_replay_projection_model.py), [clock model](../tests/test_replay_clock_model.py),
 [navigation](../tests/test_replay_navigation.py) and [sharing faults](../tests/test_recording_sharing.py) supply distinct oracle layers.
-**Gap → acceptance:** extend cut/continuation to alias invalidation, eviction and observer commands with independent state/suffixes.
-Reject future-row substitution despite valid outer hashes; shared codecs cannot prove provenance for legacy unmarked checkpoints.
+**Bounded evidence:** three independent views of the same obligations; no observer acceleration is implemented.
+
+- [Alias ledger](../tests/test_recording_alias_model.py): two streams, nine authored normalized deliveries, 16 logical rows.
+  Predict each latest full origin and digest, lexical depth, revision, epoch, quality and the current auxiliary group.
+  Roomy, two-entry eviction and byte-refusal profiles each drive ten fresh-owner cuts with a separate retained owner
+  (30 cuts / 135 suffix deliveries total; deep 150 / 675). A D5 body and its genuine auxiliary state substituted at D4
+  survive resealing, reader verification and native restore, but strict seek must reject prefix membership. A genuine
+  earlier body succeeds. Fallback reconstructs the D4 ledger. This does not authenticate legacy in-prefix substitutions.
+- [Clock proof](../tests/test_replay_warm_model.py): single clock, repeated ordinals, regressions, ties and large integers.
+  Compare first / earliest maximum / last witness selection, cursor and suffix against authored times. Eight phases
+  vary verification, warming, eviction and trust revocation; 336 lifecycle cuts in both modes combined, 4,208 deep.
+  Hiding a changed D2 index dependency behind correct endpoint witnesses is unsafe. A mutable SQLite test connection
+  makes that substitution visible; this is not a claim about live modification of an immutable reader. Endpoint-only
+  clock reconstruction passes D2 but yields 1 instead of 9 elapsed at D3 for `(0,9,1)`.
+- [Observer ledger](../tests/test_replay_command_model.py): six deliveries, eight durable commands, seven orders,
+  free spot buys, 10 ns order latency, D0 creation and 16 nonmonotone seeks per mode (72 deep), each continued to D6.
+  Check exact lexical callbacks, applied command order, FIFO depletion and balances against integers, not another replay.
+  Swapping D1 commands or arriving before D3 book publication changes allocation. Future command cuts must fail
+  without mutating the Paper owner; a failed session rebuild instead fences publication until successful reconstruction.
+  Deep expands navigation, not the command alphabet. No live cohort replay or arbitrary checkpoint accounting proof.
+
+[Observer reuse preconditions](REPLAY.md#conditions-for-future-observer-state-reuse) are necessary, not sufficient.
+Canonical hashes, clock witnesses and a matching market delivery cannot stand in for the ordered history of each observer.
 
 ### Source, metadata authority, delay and recovery
 
@@ -201,8 +222,23 @@ Reject future-row substitution despite valid outer hashes; shared codecs cannot 
 Loss revokes dependent execution before due work; genuine new evidence, not a heartbeat, drives recovery and feed-delay maturity.
 **Evidence:** [recovery regressions](../tests/test_workstation_recovery_regressions.py), [public boundary](../tests/test_workstation_public_boundary.py)
 and [Paper histories](../tests/test_workstation_paper_histories.py) cover source failures, authority boundaries and delayed observations.
-**Gap → acceptance:** vary scoped loss, source replacement, unknown/future metadata and arrival/maturity ties; compare eligibility/refusal.
-Future fees and unaffected-stream heartbeats cannot repair authority; genuine recovery must work, rejecting an always-refuse mutant.
+**Bounded evidence:** the [source model](../tests/test_workstation_source_model.py) covers scoped gaps, source and
+segment replacement, peer versus dependent loss, pending arrivals, retained heartbeats and genuine recovery.
+Fast crosses 72 histories with delays 0/3 ns and offsets −1/0/+1; deep covers 240 histories with delays 0/1/3/7
+and offsets −2…+2. In both profiles 36 descriptor/fee cases straddle maturity with verified, missing and
+streaming-only terms. Reconstructing an earlier cut cannot import a later command's descriptor. Availability
+follows applied evidence, not a guessed metadata-date rule. An always-accept heartbeat and an always-refuse native
+replacement both diverge on source identity after loss. This is a synthetic Paper boundary, not a provider protocol.
+
+On the same Intel Mac the four modules below passed **129 fast / 332 deep** in **11.88 / 45.30 s** wall
+including startup, serial. The deeper profile varies cache-access orders, clock words, seek cuts and time offsets.
+No production change was required by these histories.
+
+```sh
+replay=(tests/test_recording_alias_model.py tests/test_replay_{command,warm}_model.py tests/test_workstation_source_model.py)
+.venv/bin/python -m pytest -q "${replay[@]}" --durations=5
+PHASE3_DEEP=1 .venv/bin/python -m pytest -q "${replay[@]}" --durations=5
+```
 
 ### Storage publication, ownership, interruption and corruption
 

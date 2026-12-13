@@ -373,6 +373,76 @@ A dependent source gap freezes first without funding the missing interval.
 These are Paper accounting rules; replay clock witnesses are never used to project
 observer history.
 
+### Conditions for future observer-state reuse
+
+This is a prerequisite contract, **not an implemented seek optimization**.
+The full-prefix observer rebuild above remains the current behavior. A future
+reuse path would need all the following authority at one exact delivery cut;
+satisfying individual checks would not, by itself, prove safe continuation.
+
+- **Source/index/content:** bind the candidate to the verified capture, selected
+  scope, exact indexed prefix and its raw/normalized content, including checkpoint
+  origins and current auxiliary dependencies. Preserve that evidence's ownership
+  and validity through publication. Changed files, indexes, provenance or reference
+  targets invalidate the proof; eviction requires reacquiring missing evidence,
+  not trusting a cache key. A session name, path, row position, object identity or
+  valid outer hash cannot authorize a substituted future row.
+- **Stream and configuration authority:** retain exact stream/key and lexical
+  instrument metadata, source mode, epoch/segment, completeness and adapter/
+  reducer/configuration compatibility at the cut. Replacement, loss, reset,
+  metadata changes or changed capacities/capabilities require revalidation or
+  reconstruction of affected state. Later transport descriptors, numeric equality
+  and an unrelated stream's heartbeat cannot authorize an earlier observation.
+- **Projection state:** preserve lexical reducer/protocol buffers, bookless and
+  untouched streams, diagnostics needed by consumers, ordered bounded dedup state
+  and the complete auxiliary group. Apply the checkpoint membership and alias
+  rules above; an intervening same-stream delivery invalidates alias reuse even
+  if prices are unchanged. Canonical book/state hashes do not establish lexical
+  equality, full group agreement or prefix authorship.
+- **Commands and Paper:** bind ordered commands and their applied cut/revision,
+  the immutable run and exact creation baseline (including absent versus supplied
+  books), activation delivery/clock and only versions authorized by the run and
+  applied commands. Retain orders, balances/exposure, consumed-liquidity
+  reservations, funding anchors/cursors, freeze reason and accounting frontier,
+  and feed/decision/order latency queues with their exact ordering and maturity.
+  Loss must revoke observations before dependent due work; recovery must require
+  genuine new evidence. Revised commands, creation inputs, scope or version
+  authority invalidate reuse. A later market cursor cannot advance a frozen
+  accounting prefix, replenish reservations or supply missing baseline evidence.
+- **Visual and other observer state:** bind the exact registered observer group,
+  IDs/versions, policies and configuration, not just projection books. Preserve
+  visual source identity, clock scope/epoch (including A → B → A), receive anchors,
+  sampling boundaries, retained histories, floors, coverage/truncation and pending
+  evidence; see [visual checkpoint rules](VISUALIZATION.md#receive-clock-display-projection).
+  Include each other observer's own windows, accumulators and pending work.
+  Identity, policy or retention changes invalidate incompatible state; equal
+  rendered output or matching audit-digest bytes cannot certify another observer.
+- **Ownership and publication:** restore into isolated candidate owners; immutable
+  evidence may be shared, mutable containers may not alias the active owner or
+  another session. Validate projection, clock and the entire observer group before
+  one publication boundary. Rejecting a candidate must leave active ownership and
+  suffix continuation untouched; no partial observer restore or archive write may
+  escape. This is a future reuse requirement, not a rollback guarantee for current
+  failed seeks, which retain the failure-fence behavior described above.
+- **D0, clock and suffix:** at delivery zero restore the empty market projection
+  and reset clock, while honoring explicit delivery-zero Paper activation/commands
+  and configured observer identity. Positive creation cuts stay inactive before
+  creation. Preserve source readings, high-water/frontier and discontinuity state,
+  not only elapsed time or the last ordinal; speed remains irrelevant. From each
+  accepted cut, subsequent deliveries and commands must produce the same concrete
+  owner state and eligibility/refusals as independent expectations from the authored
+  prefix and suffix, including ties, loss, recovery and eviction.
+
+Acceptance therefore needs independent, deterministic integer/lexical expectations
+at cuts **and after continuation**, with successful recovery controls and precise
+historical/behavioral negatives. Rebuild-versus-restore parity using shared code,
+round-tripping checkpoint bytes or equal hashes alone is insufficient. Such
+synthetic evidence covers its stated profiles, not every observer or live history.
+Legacy unmarked checkpoints retain their documented authorship limits; legacy
+Paper data cannot acquire missing creation authority through reuse. The warm-reader
+clock witness proves only the narrow clock reconstruction described above: it is
+neither an observer-history witness nor permission to skip any of these obligations.
+
 ## Durable recorder leases
 
 `await RecorderBinding.start(registry, recorder, keys, client_id=None)` from
