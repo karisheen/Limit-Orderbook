@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import type { GroupedLadder, GroupedLevel } from './api';
+import type { Frame, GroupedLadder, GroupedLevel } from './api';
 import { formatDisplayDecimal, timestamp } from './format';
 import { useAnalyticalPrecision } from './integration/AnalyticalPrecision';
 import { Details, Empty, Panel, Reasons } from './WorkflowUI';
-import { decimalPadding, decimalPlaces, depthChanges, depthFraction, depthKey, depthMaximum, depthQuantity } from './depth-ladder-model';
+import { decimalPadding, decimalPlaces, depthChanges, depthFraction, depthKey, depthMaximum, depthQuantity, liveDepthStatus } from './depth-ladder-model';
 import type { DepthChange } from './depth-ladder-model';
 import { traderReason } from './terminal-incident';
 import { displayOnly } from './display-mode';
+import { useQuoteTime } from './useQuoteTime';
 
 export interface DepthLadderProps {
   data: GroupedLadder | null;
@@ -30,6 +31,10 @@ export interface DepthLadderProps {
   cumulative: boolean;
   onCumulative: (cumulative: boolean) => void;
   sourceMode: 'demo' | 'replay' | 'live';
+  frame?: Frame | null;
+  frameReceivedAt?: number | null;
+  connected?: boolean;
+  busy?: boolean;
   extra?: ReactNode;
 }
 
@@ -37,9 +42,12 @@ function AlignedValue({ value, display, places }: { value: string; display: stri
   return <span className="dom-aligned"><span className="number" title={value}>{display}</span><span className="dom-decimal-padding" aria-hidden="true">{decimalPadding(display, places)}</span></span>;
 }
 
-export function DepthLadder({ data, loading, error, frozen, viewPaused, active = true, rows, onRows, onFreeze, crosshair, onPrice, pinned, onPin, priceStep, onPriceStep, unit, onUnit, cumulative, onCumulative, sourceMode, extra }: DepthLadderProps) {
+export function DepthLadder({ data, loading, error, frozen, viewPaused, active = true, rows, onRows, onFreeze, crosshair, onPrice, pinned, onPin, priceStep, onPriceStep, unit, onUnit, cumulative, onCumulative, sourceMode, frame = null, frameReceivedAt = null, connected = false, busy = false, extra }: DepthLadderProps) {
   const displayPrecision = useAnalyticalPrecision();
   const displayLive = displayOnly && sourceMode === 'live';
+  const held = frozen || viewPaused;
+  const now = useQuoteTime(displayLive && active && !held);
+  const liveStatus = displayLive && !held ? liveDepthStatus(data, frame, connected, frameReceivedAt, now, busy) : null;
   const presentReason = (reason: string) => displayLive && reason === 'display_quantum_not_native_tick'
     ? 'Rows use a display grouping step, not a verified fixed venue tick. Variable venue price rules do not imply a uniform tick size.'
     : traderReason(reason);
@@ -155,7 +163,6 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
   const expectedScroll = useRef<number | null>(null);
   const pendingCenter = useRef(true);
   const [scaleRevision, setScaleRevision] = useState(0);
-  const held = frozen || viewPaused;
   const identity = `${data?.generation ?? ''}|${data?.instrument_id ?? ''}|${sourceMode}|${data?.source_mode ?? ''}|${data?.step ?? ''}|${priceStep}|${unit}|${rows}`;
   const ordered = useMemo(() => {
     const bids = data?.rows.filter(row => row.side === 'bid') ?? [];
@@ -163,7 +170,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
     return { bids, asks, all: [...asks, ...bids] };
   }, [data]);
   const quantityUnit = (unit === 'base' ? data?.unit : data?.quote_unit) || `${unit} unit unknown`;
-  const diagnostic = !!error || !data?.eligible;
+  const diagnostic = !!error || !data?.eligible || liveStatus !== null;
   const summary = diagnostic ? null : data?.summary;
   const bothSides = ordered.bids.length > 0 && ordered.asks.length > 0;
   const bestIdentity = summary ? `${summary.best_bid}|${summary.best_ask}` : null;
@@ -233,7 +240,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
   const flashes = useRef(new Map<string, { change: DepthChange; until: number }>());
   const [highlights, setHighlights] = useState(new Map<string, DepthChange>());
   useEffect(() => {
-    const updating = active && !held && !error && !!data?.eligible;
+    const updating = active && !held && !diagnostic;
     const prior = previous.current;
     const now = performance.now();
     if (!updating || !prior?.active || prior.identity !== identity) flashes.current.clear();
@@ -252,7 +259,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
     };
     publish();
     return () => { window.clearTimeout(timer); };
-  }, [active, data, ordered, identity, unit, held, error]);
+  }, [active, data, ordered, identity, unit, held, diagnostic]);
 
   const renderRow = (row: GroupedLevel) => {
     const key = depthKey(row);
@@ -276,9 +283,10 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
     </tr>;
   };
   const stepOptions = data?.step_options ?? [];
-  const health = error ? ordered.all.length ? held ? 'Stale · Frozen' : 'Stale snapshot' : 'Unavailable' : held ? 'Frozen' : diagnostic ? 'Unavailable' : data?.coverage?.full_depth && !data.reasons.length ? 'Eligible' : 'Partial';
+  const health = error ? ordered.all.length ? held ? 'Stale · Frozen' : 'Stale snapshot' : 'Unavailable' : held ? 'Frozen' : liveStatus ? `${ordered.all.length ? 'Retained · ' : ''}${liveStatus}` : diagnostic ? 'Unavailable' : data?.coverage?.full_depth && !data.reasons.length ? 'Eligible' : 'Partial';
   const incident = error ? presentReason(error) : data?.reasons.map(presentReason).join(' ');
   const healthDetail = [
+    liveStatus ? `${liveStatus} · ${ordered.all.length ? 'retained grouped snapshot for inspection' : 'no qualified grouped depth yet'} · not current native touch` : null,
     error ? `DOM update unavailable; ${ordered.all.length ? 'displaying retained snapshot' : 'no grouped depth shown'}. ${presentReason(error)}` : null,
     held ? `Frozen DOM snapshot${viewPaused ? '; global view paused' : ''}` : null,
     data?.coverage?.full_depth ? 'Full-depth feed' : 'Partial / bounded depth',

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Frame } from './api.ts';
-import { bookObservationDetails, channelObservation, defaultMarketPin, displayedChannel, loadMarketPins, MarketObservationMemory, marketPinsKey, observationAge, observeMarketPins, parseMarketPins, retainedChannelObservation, saveMarketPins, updateMarketPin } from './market-watchlist.ts';
+import { bookObservationDetails, channelObservation, channelPresentation, defaultMarketPin, displayedChannel, loadMarketPins, MarketObservationMemory, marketPinsKey, observationAge, observeMarketPins, parseMarketPins, retainedChannelObservation, saveMarketPins, updateMarketPin } from './market-watchlist.ts';
 
 test('an absent catalog cannot replace a pinned exact identity and an empty saved list stays empty', () => {
   assert.deepEqual(parseMarketPins(null), [defaultMarketPin]);
@@ -75,6 +75,64 @@ test('live readiness expires at five seconds from the retained receipt, includin
   const degraded = { ...channel, state: 'degraded' as const, eligible: false };
   assert.equal(displayedChannel(degraded, true, receipt, 61_000)?.state, 'degraded');
   assert.equal(displayedChannel(degraded, true, receipt, 1001)?.eligible, false);
+});
+
+test('busy presentation keeps completed evidence distinct from first-print waiting and transport failure', () => {
+  const unavailable: NonNullable<Frame['market_readiness']>[number]['trades'] = {
+    state: 'unavailable', eligible: false, age_ns: null, last_observed_mono_ns: null, clock_id: null, reasons: [],
+  };
+  const healthReasons = ['owner_busy', 'last_completed_presentation'];
+  for (const kind of ['book', 'trades'] as const) {
+    const busy = channelPresentation(unavailable, kind, { healthReasons });
+    assert.equal(busy.state, 'busy');
+    assert.equal(busy.retained, true);
+    assert.match(busy.summary, /busy.*retained/i);
+    assert.match(busy.detail, /not freshly qualified/i);
+    assert.doesNotMatch(busy.summary, /unobserved|unavailable|first/i);
+    const disconnected = channelPresentation(unavailable, kind, { healthReasons, connected: false });
+    assert.equal(disconnected.state, 'disconnected');
+    assert.match(disconnected.summary, /transport/i);
+    assert.match(disconnected.detail, /retained/i);
+    assert.equal(disconnected.retained, true);
+  }
+  const waiting = channelPresentation({ ...unavailable, state: 'waiting' }, 'trades');
+  assert.equal(waiting.state, 'waiting');
+  assert.match(waiting.summary, /first trade/i);
+  assert.doesNotMatch(waiting.summary, /busy|transport|printed history/i);
+  const noView = channelPresentation(unavailable, 'trades', { healthReasons: ['owner_busy'] });
+  assert.equal(noView.state, 'busy');
+  assert.doesNotMatch(noView.summary, /retained|first trade/i);
+  const missing = channelPresentation(unavailable, 'trades', { unavailable: true });
+  assert.equal(missing.state, 'unavailable');
+  assert.match(missing.summary, /unavailable/i);
+  assert.doesNotMatch(missing.summary, /busy|retained/i);
+  const retained = channelPresentation(unavailable, 'trades', { unavailable: true, healthReasons });
+  assert.equal(retained.state, 'busy');
+  assert.match(retained.summary, /presentation busy.*retained view/i);
+  assert.doesNotMatch(retained.summary, /unavailable/i);
+});
+
+test('presentation aging reports the last actual print without claiming displayed history or aging an independent book or replay', () => {
+  const trades: NonNullable<Frame['market_readiness']>[number]['trades'] = {
+    state: 'current', eligible: true, age_ns: '4900000000', last_observed_mono_ns: '100', clock_id: 'native', reasons: [],
+  };
+  const book = { ...trades, age_ns: '100000000' };
+  assert.equal(channelPresentation(displayedChannel(trades, true, 1000, 1099), 'trades').retained, false);
+  const aged = channelPresentation(displayedChannel(trades, true, 1000, 1100), 'trades');
+  assert.equal(aged.state, 'stale');
+  assert.equal(aged.retained, true);
+  assert.match(aged.summary, /stale.*last actual print.*5 s ago/i);
+  assert.doesNotMatch(aged.summary, /printed history|retained prints/i);
+  assert.match(aged.detail, /last actual print/i);
+  const unobserved = channelPresentation({ ...trades, state: 'stale', eligible: false, age_ns: null, last_observed_mono_ns: null }, 'trades');
+  assert.equal(unobserved.state, 'stale');
+  assert.doesNotMatch(unobserved.summary, /last actual print|printed history|retained prints/i);
+  const independent = channelPresentation(displayedChannel(book, true, 1000, 1100), 'book');
+  assert.equal(independent.state, 'current');
+  assert.equal(independent.retained, false);
+  assert.equal(channelPresentation(displayedChannel(trades, false, 1000, 61_000), 'trades').state, 'current');
+  assert.equal(trades.eligible, true);
+  assert.equal(trades.age_ns, '4900000000');
 });
 
 test('REST observations and peer-only depth remain truthful rather than inventing WS qualification or absence', () => {

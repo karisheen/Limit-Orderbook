@@ -4,7 +4,7 @@ import type { Frame, Instrument } from '../api';
 import { label, venueLabel } from '../format';
 import { displayOnly } from '../display-mode';
 import { selectableInstrument } from '../instrument-metadata';
-import { bookObservationDetails, channelObservation, displayedChannel, loadMarketPins, MarketObservationMemory, observationAge, observeMarketPins, retainedChannelObservation, updateMarketPin } from '../market-watchlist';
+import { bookObservationDetails, channelPresentation, displayedChannel, loadMarketPins, MarketObservationMemory, observationAge, observeMarketPins, retainedChannelObservation, updateMarketPin } from '../market-watchlist';
 import type { RetainedMarketObservation } from '../market-watchlist';
 import { searchPickerGroups } from '../picker-search';
 import { traderReason } from '../terminal-incident';
@@ -34,20 +34,18 @@ function useObservationNow(live: boolean): number {
   return performance.now();
 }
 
-function ReadinessLanes({ readiness, connected, live, receivedAt, now, compact = false, unavailable = false }: {
-  readiness: Readiness | undefined; connected: boolean; live: boolean; receivedAt: number | null; now: number; compact?: boolean; unavailable?: boolean;
+function ReadinessLanes({ readiness, connected, live, receivedAt, now, compact = false, unavailable = false, healthReasons }: {
+  readiness: Readiness | undefined; connected: boolean; live: boolean; receivedAt: number | null; now: number; compact?: boolean; unavailable?: boolean; healthReasons?: readonly string[];
 }) {
   return <div className="market-readiness-lanes">
     {(['book', 'trades'] as const).map(kind => {
       const channel = displayedChannel(readiness?.[kind], live, receivedAt, now);
       const eligible = connected && !unavailable && channel?.eligible === true && channel.state === 'current';
       const name = kind === 'book' ? 'Book' : 'Trades';
-      const description = unavailable ? `${name} unavailable · display budget` : channelObservation(channel, kind, connected);
-      const state = !connected ? 'disconnected' : !channel ? 'not checked' : channel.state === 'current' && !channel.eligible ? 'degraded' : channel.state;
-      const text = displayOnly && compact && !unavailable
-        ? `${name} ${state}${channel?.last_observed_mono_ns != null ? ` · ${observationAge(channel.age_ns)}` : ' · unobserved'}`
-        : description;
-      return <span key={kind} title={description} aria-label={description} data-readiness-channel={kind} data-state={unavailable ? 'unavailable' : !channel ? 'not-checked' : connected ? channel.state : 'disconnected'} data-eligible={eligible} data-observation-age-ns={channel?.age_ns ?? undefined} className={eligible ? 'positive' : 'warning'}>{text}</span>;
+      const presentation = channelPresentation(channel, kind, { connected, unavailable, healthReasons });
+      const description = `${presentation.detail}${unavailable ? ' · display budget unavailable' : ''}`;
+      const text = displayOnly && compact ? `${name} ${presentation.summary}` : description;
+      return <span key={kind} title={description} aria-label={description} data-readiness-channel={kind} data-state={presentation.state} data-eligible={eligible} data-observation-age-ns={channel?.age_ns ?? undefined} className={eligible ? 'positive' : 'warning'}>{text}</span>;
     })}
     {!compact && readiness && [...new Set([...readiness.book.reasons, ...readiness.trades.reasons].map(traderReason))].map(reason => <small key={reason}>{reason}</small>)}
   </div>;
@@ -88,7 +86,7 @@ export function MarketReadinessBand() {
       const instrument = instrumentsById.get(id);
       return <div className="market-readiness-lane" key={id} data-readiness-instrument-id={id}>
         <strong title={id}>{id === frame.selection.instrument_id ? 'Primary' : 'Comparison'} · {instrument ? `${instrument.native_symbol} · ${venueLabel(instrument.venue)}` : id}</strong>
-        <ReadinessLanes readiness={frame.market_readiness?.find(row => row.instrument_id === id)} connected={connected} unavailable={!budgetAvailable || !!budget?.blocked[id.slice(0, id.indexOf(':'))]} compact={displayOnly} live receivedAt={terminal.frameReceivedAt} now={now} />
+        <ReadinessLanes readiness={frame.market_readiness?.find(row => row.instrument_id === id)} connected={connected} unavailable={!budgetAvailable || !!budget?.blocked[id.slice(0, id.indexOf(':'))]} healthReasons={frame.health.reasons} compact={displayOnly} live receivedAt={terminal.frameReceivedAt} now={now} />
       </div>;
     })}
     {displayOnly && <span className="display-session-timing" title="Native publish-to-browser-paint acknowledgement upper bound, rounded upward. Includes transport, browser scheduling and acknowledgement return; not exchange-to-display market latency.">
@@ -241,7 +239,7 @@ export function MarketDirectory({ searchRef, onSelect, active }: { searchRef: Re
               {!item && <small className="warning">Listing and metadata unverified · no substitute selected</small>}
             </button>
             {departed ? <HistoricalReadinessLanes observation={historical} now={now} />
-              : <ReadinessLanes readiness={currentReadiness} connected={connected} live={observationLive} receivedAt={terminal.frameReceivedAt} now={now} compact />}
+              : <ReadinessLanes readiness={currentReadiness} connected={connected} live={observationLive} healthReasons={observationLive && currentReadiness ? frame?.health.reasons : undefined} receivedAt={terminal.frameReceivedAt} now={now} compact />}
             <div className="market-row-actions">
               <button aria-label={`${pinSet.has(id) ? 'Unpin' : 'Pin'} ${id}`} aria-pressed={pinSet.has(id)} onClick={() => togglePin(id)}>{pinSet.has(id) ? 'Unpin' : 'Pin'}</button>
               {live && !primary && <button disabled={!frame || !connected || terminal.selectionPending || operations[`market:${id}`]?.pending || (!compared && !canAttempt)} onClick={() => void compare(id, !compared, 'market')}>{compared ? 'Remove comparison' : 'Add comparison'}</button>}

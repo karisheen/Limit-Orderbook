@@ -320,6 +320,38 @@ test('exact primary switches supersede generation, book, actual trades and visib
     const native = page.getByRole('group', { name: /^Native primary touch:/ });
     await expect(native).toContainText(id === perpetual ? 'USDT' : id === binance ? 'USDT' : 'USD');
     await expect(page.getByRole('group', { name: 'Native last actual trade', exact: true }).locator('.hero-price-value')).not.toContainText('—');
+    const depth = page.locator('.depth-ladder');
+    await expect(depth.getByTestId('grouped-ladder')).toBeVisible();
+    await expect(depth.getByLabel('Ungrouped native best prices')).toBeVisible();
+    // The grouped cut has its own frontier; require its displayed identity and
+    // valid native touch, not atomic price/as-of equality with the primary frame.
+    await expect.poll(async () => {
+      const shown = await depth.evaluate(node => {
+        const ladder = node.querySelector('[data-testid="grouped-ladder"]');
+        const touch = node.querySelector('.dom-touch-strip');
+        const bid = touch?.querySelector('.bid strong');
+        const ask = touch?.querySelector('.ask strong');
+        return {
+          instrument: ladder?.getAttribute('data-presented-instrument'),
+          generation: ladder?.getAttribute('data-presented-generation'),
+          diagnostic: ladder?.classList.contains('dom-diagnostic') ?? true,
+          bid: bid?.getAttribute('title') ?? '',
+          ask: ask?.getAttribute('title') ?? '',
+          bidText: bid?.textContent?.trim().replaceAll(',', '') ?? '',
+          askText: ask?.textContent?.trim().replaceAll(',', '') ?? '',
+        };
+      });
+      const prices = [shown.bid, shown.ask, shown.bidText, shown.askText];
+      return {
+        instrument: shown.instrument,
+        generation: shown.generation,
+        diagnostic: shown.diagnostic,
+        validTouch: prices.every(price => /^\d+(?:\.\d+)?$/.test(price) && comparePrices(price, '0') > 0)
+          && comparePrices(shown.bid, shown.ask) < 0,
+      };
+    }, { message: `${id} renders current grouped depth and ungrouped native bid/ask` }).toEqual({
+      instrument: id, generation: previous.generation, diagnostic: false, validTouch: true,
+    });
   }
 });
 
