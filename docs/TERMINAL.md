@@ -61,7 +61,7 @@ See [development](DEVELOPMENT.md), [API](API.md), [demo/CLI](DEMO.md) and
 
 ## Display-only desk
 
-The [Phase IV.6 operator guide](live-display/README.md) describes a separate,
+The [operator guide](live-display/README.md) describes a separate,
 volatile profile of this same terminal, not a second application:
 
 ```sh
@@ -94,6 +94,10 @@ book/tape guarantee. Stale/disconnected/blocked values disappear rather than
 remaining apparently live; reconnect starts a new owner and does not repair
 missing history. Timing labels describe browser paint opportunities or
 publication-to-ACK bounds, never calibrated exchange-to-screen latency.
+Coinbase/Kraken heartbeats attest transport, not fresh checked depth or genuine
+trades. `owner_busy; last_completed_presentation` marks a diagnostic held snapshot,
+not fresh market evidence or proof of lost history. Terminal recovery and quote
+recovery are distinct; native book and trade readiness must each qualify again.
 
 The price-first desk retains all six themes, keyboard controls and narrow
 Book/Tape access. Display preferences are tab-local and ephemeral, without
@@ -104,18 +108,28 @@ cannot record. Paper, journal, research/export and recording actions are not
 available; server enforcement is independent of hidden UI controls.
 
 Inspect transport budget/reasons and native readiness separately in **System**.
-The shared lifetime defaults to 900 seconds (`--duration-seconds`, 1–3600);
-expiry, exhaustion or denial is not resolved by refreshing the tab. Stop the
-service with Ctrl-C; source switching and document close release that document's
-leases. See [wire fields and recovery rules](API.md#display-only-profile).
+The shared lifetime defaults to one hour for personal display and 15 minutes
+for authored feeds (`--duration-seconds`, 1–28800). Traffic limits apply over
+the trailing 900 seconds, including 960 shared subscription messages charged
+before send (heartbeat subscriptions and reconnects included, not active logical
+subscriptions). Cumulative counters are not remaining allowances.
+Expiry, exhaustion or denial is not resolved by
+refreshing the tab. Stop the service with Ctrl-C; source switching and document
+close release that document's leases. See
+[wire fields and recovery rules](API.md#display-only-profile).
 
 This profile does not authorize ordinary `serve --network`, capture, execution,
 provider-data publication or AI use of market observations. The
 [research](live-display/research.md) transfers design principles only; the
-[admission decision](live-display/admission.md) retains a zero-provider-request
-budget. Only separately authorized software publication is in scope, not a
-new live qualification. The ordinary controls described below remain unchanged
-outside this profile.
+[earlier admission decision](live-display/admission.md) used a zero-provider-request
+budget for authored qualification, not a current personal-display budget.
+Personal public display has separate rights prerequisites from authenticated
+account/trading services, not blanket approval from public access.
+The [eligible four-hour example and observation limits](live-display/README.md#human-public-use-only-with-independent-permission)
+cover only simultaneous Coinbase Advanced/Kraken BTC/ETH/SOL spot USD quotes and
+intermittently eligible Coinbase BTC-USD primary book/tape—not guaranteed coverage
+or Kraken native analytical proof. This does not authorize new unattended access
+or a new live qualification. The ordinary controls below remain unchanged.
 
 ## Task navigation and shared controls
 
@@ -1189,7 +1203,7 @@ refreshes have separate freshness/error ownership; metadata changes still fence
 obsolete evidence.
 
 For provider **403/451**, stale/empty charts, overflow and practical two-core/8 GiB
-operation, follow [Quickstart recovery](QUICKSTART.md#8-recover-without-hiding-evidence).
+operation, follow [Quickstart recovery](QUICKSTART.md#8-recover-without-hiding-evidence-loss).
 Single-venue **display**, hidden panels and smaller DOM/tape row counts are not
 proof of fewer backend subscriptions or less reconstruction depth. Inspect
 actual owned streams; recordings and other sessions can keep shared feeds alive.
