@@ -21,6 +21,8 @@ export function useMarketData() {
   const metadataScope = nativeMetadataScope(frame);
   const instrumentEvidence = useMemo(() => nativeInstrumentEvidence(instrument), [instrument]);
   const canDrain = usable && !selectionPending && !busy && instrumentEvidence !== null && !!sessionId && !!generation && !!sourceId;
+  const restingDelivery = frame?.replay && (frame.status === "paused" || frame.status === "ended")
+    ? frame.replay.cursor.delivery_index : null;
   const venue = useSessionStore(s => s.venue);
   const selectedVenues = useSessionStore(s => s.selectedVenues);
   const timeframe = preferences.candleInterval as Timeframe;
@@ -55,16 +57,20 @@ export function useMarketData() {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
+      let caughtUp: string | null = null;
       try {
-        await drainNativeMarketData(session.bridge, cursor => workflow<NativeMarketData>("/market-data", {
+        caughtUp = await drainNativeMarketData(session.bridge, cursor => workflow<NativeMarketData>("/market-data", {
           after_delivery: cursor.delivery, after_event: cursor.event, limit: 2000,
         }, controller.signal, undefined, controller.signal), controller.signal);
       } catch (error) {
         if (!controller.signal.aborted) session.bridge.fail(error instanceof Error ? error.message : String(error));
       }
-      if (!controller.signal.aborted) timer = setTimeout(() => { void poll(); }, 150);
+      // Continue checking ownership and floors while stopped. Step, play, seek,
+      // selection and reconnect interrupt this timer, not a live page drain.
+      const idle = restingDelivery !== null && caughtUp === restingDelivery;
+      if (!controller.signal.aborted) timer = setTimeout(() => { void poll(); }, idle ? 2000 : 150);
     };
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [session, workflow, metadataScope, instrumentEvidence, canDrain, comparisonKey]);
+  }, [session, workflow, metadataScope, instrumentEvidence, canDrain, comparisonKey, restingDelivery]);
 }

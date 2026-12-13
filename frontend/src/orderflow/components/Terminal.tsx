@@ -151,7 +151,7 @@ function SessionTerminal() {
     if (!chartAvailable) return;
     setHandoff(null);
     setRequest(null);
-    setViewRequest(null);
+    setViewRequest({ view });
     setDocketOpen(true);
     setSelection({ destination: "microstructure", command: { kind: "view", view }, focus: true });
   }, [chartAvailable]);
@@ -176,7 +176,7 @@ function SessionTerminal() {
   const onCommand = useCallback((command: ShellCommand) => {
     setHandoff(null);
     setRequest(null);
-    setViewRequest(null);
+    setViewRequest(command.kind === "view" ? { view: command.view } : null);
     const needsChartStage = command.kind === "view" ||
       command.kind === "control" && (command.control === "presets" || command.control === "layouts");
     const needsCapture = command.kind === "control" && (command.control === "recordings" || command.control === "transport" ||
@@ -203,7 +203,6 @@ function SessionTerminal() {
       }
     }
     setRequest(selection.command?.kind === "control" ? { control: selection.command.control } : null);
-    setViewRequest(selection.command?.kind === "view" ? { view: selection.command.view } : null);
   }, [selection]);
 
   useEffect(() => {

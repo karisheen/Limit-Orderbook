@@ -115,7 +115,7 @@ Requests reject unknown fields, numeric JSON economics, nonfinite decimals, exce
 | POST | `/ladder` | Current eligible native book grouped with explicit price quantum; exact side/cumulative base quantities and original-price quote notionals, ungrouped midpoint/spread summary, native step options and depth scope. Presentation freezing does not alter collection. See [VISUALIZATION](VISUALIZATION.md#ladder-and-proposal-risk). |
 | POST | `/proposal-risk` | Hypothetical entry/stop, side and quantity or risk budget; explicit fee assumptions, native constraints and unavailable reasons. Neither an order nor guaranteed maximum loss. |
 | GET | `/intelligence/view` | Independent bounded local research read; requires request `generation`, `basis`, `resolution`, with optional publication/time cuts and paging. No native session mutation or data acquisition; see below. |
-| WS | `/stream?session_id=...` | One socket per session. Full Frames at up to 5 Hz. Disconnect destroys the session; reconnection creates an independent session, never steals another tab's state. |
+| WS | `/stream?session_id=...` | One socket per session. Full Frames at up to 5 Hz; an idle paused/ended replay sends a full heartbeat about once a second. Replay, selection and Paper resume wake the publisher. Disconnect destroys the session; reconnection creates an independent session, never steals another tab's state. |
 
 `GET /instruments` returns a strong `ETag` and `Cache-Control: private, no-cache`.
 `If-None-Match` revalidates that exact URL's previously received representation;

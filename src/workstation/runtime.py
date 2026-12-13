@@ -511,6 +511,7 @@ class ClientSession:
         self.readiness_statuses: dict[SubscriptionKey, SubscriptionStatus] = {}
         self.unsubscribe: Callable[[], None] | None = None
         self.socket_attached = False
+        self.presentation_changed = asyncio.Event()
         self.closed = False
         self._close_task: asyncio.Task[None] | None = None
         self.last_access = time.monotonic()

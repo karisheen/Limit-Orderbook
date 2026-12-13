@@ -226,6 +226,8 @@ test.describe('historical v2 preferences', () => {
     const frame = await openDemo(page);
     // UI-only migration restores display settings, not an analytical workspace choice.
     await expect(chartTabs(page).getByRole('tab', { name: 'Price action', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(async () => (await preferences(page)).workspace?.grid.cells.some(cell => cell.id === 'orderBook')).toBe(false);
+    expect((await preferences(page)).workspace?.nativeView).toBeUndefined();
     const assertMigrated = async () => {
       await expect(themeControl(page)).toHaveValue('dark');
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -242,6 +244,9 @@ test.describe('historical v2 preferences', () => {
       // Read back production's persisted output, not a replacement fixture.
       await expect.poll(async () => (await preferences(page)).ui?.version).toBe(3);
       await expect.poll(async () => (await preferences(page)).workspace?.grid.cells.some(cell => cell.id === 'orderBook')).toBe(false);
+      // The migrated grid can already be persisted before the explicit click.
+      // Wait for that choice, not an earlier write, before capturing the layout.
+      await expect.poll(async () => (await preferences(page)).workspace?.nativeView).toBe('footprint');
       const saved = await preferences(page);
       expect(saved.ui).toMatchObject({
         version: 3,
@@ -264,6 +269,7 @@ test.describe('historical v2 preferences', () => {
     expect(reloaded.session_id).not.toBe(frame.session_id);
     expect(reloaded.source.id).toBe(frame.source.id);
     await ready(page, reloaded);
+    await expect(chartTabs(page).getByRole('tab', { name: 'Footprint', exact: true })).toHaveAttribute('aria-selected', 'true');
     expect(await assertMigrated()).toEqual(migrated);
     await sameOwner(page, reloaded, 2);
     expect(owners.get(page)!.created).toHaveLength(2);

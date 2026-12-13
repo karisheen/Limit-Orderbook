@@ -135,7 +135,10 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
       return next.rangeLinked && intent ? navigateChartTime(next, pane, intent) : next;
     });
   };
-  const views = useMarketView({ frame, connected: usable, preferences: p, recenter: 0, visualization: terminal.visualization, ladder: terminal.ladder, chartEnabled: false, domEnabled: paneVisible('dom') && !terminal.busy, clockScopeRevision });
+  // A directory handoff and the destination mount commit together. Do not
+  // start a query for the previous lens before consuming that request.
+  const queryEnabled = !terminal.busy && !viewRequest;
+  const views = useMarketView({ frame, connected: usable, preferences: p, recenter: 0, visualization: terminal.visualization, ladder: terminal.ladder, chartEnabled: false, domEnabled: paneVisible('dom') && queryEnabled, clockScopeRevision });
   useLayoutEffect(() => {
     if (!active || !chartVisible) return;
     const visible = (element: HTMLElement | null): element is HTMLElement => !!element?.isConnected && element.getClientRects().length > 0;
@@ -236,7 +239,7 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
     const reference = views.dom.data?.asof;
     setDomPin(price !== null && reference ? { fence, value: { time_ns: reference.receive_mono_ns, price } } : null);
   };
-  const chartProps = { frame, instrument: selected, connected, queryEnabled: !terminal.busy, visualization: terminal.visualization, ladder: terminal.ladder,
+  const chartProps = { frame, instrument: selected, connected, queryEnabled, visualization: terminal.visualization, ladder: terminal.ladder,
     acknowledgeVisualization: terminal.acknowledgeVisualization, crosshair, onCrosshair: setCrosshair, onClockScopeChange: resetClockScope, clockScopeRevision };
   const style = { '--chart-primary-size': `${p.chartSplit}fr`, '--chart-secondary-size': `${100 - p.chartSplit}fr`, '--tape-split': `${p.tapeSplit}%` } as CSSProperties;
   return <section ref={shell} className="native-chart-area" data-native-session={frame?.session_id} data-native-generation={frame?.generation} data-native-instrument={frame?.selection.instrument_id} data-native-view={nativeView} data-analytical-lens={focusedLens ? presentationView === 'native-footprint' ? 'footprint' : presentationView : nativeView === 'price' || nativeView === 'footprint' ? nativeView : undefined} data-focused-lens={focusedLens || undefined} style={style} hidden={!active || !chartVisible}
@@ -284,7 +287,7 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
       {/* Visibility suspends native queries and paint, not pane-owned frozen evidence. */}
       <div className="native-chart-workspace" data-testid="workspace" data-maximized={maximized ?? ''}>
       <section id="market-panel-price" className="price-workspace" role="tabpanel" aria-labelledby={narrow ? 'market-tab-price' : 'native-view-price'} data-interaction-pane="price" data-interaction-active={interactionPane === 'price'} hidden={!paneVisible('price')}>
-        <PriceChart frame={frame} instrument={selected} instrumentIds={instrumentIds} cohortReady={cohortReady} connected={connected} active={paneVisible('price')} queryEnabled={!terminal.busy} interval={p.candleInterval} preferences={p.priceChart} onPreferencesChange={value => setPreferences(previous => ({ ...previous, priceChart: { ...previous.priceChart, ...value } }))} maximized={maximized === 'price'} onMaximize={() => toggleMaximize('price')} onInspectNative={() => { update({ showTrades: true, showQuotes: true }); selectView('resting'); }} />
+        <PriceChart frame={frame} instrument={selected} instrumentIds={instrumentIds} cohortReady={cohortReady} connected={connected} active={paneVisible('price')} queryEnabled={queryEnabled} interval={p.candleInterval} preferences={p.priceChart} onPreferencesChange={value => setPreferences(previous => ({ ...previous, priceChart: { ...previous.priceChart, ...value } }))} maximized={maximized === 'price'} onMaximize={() => toggleMaximize('price')} onInspectNative={() => { update({ showTrades: true, showQuotes: true }); selectView('resting'); }} />
       </section>
       <section id="orderflow-workspace" className="chart-stack native-linked-charts" role={narrow ? undefined : 'tabpanel'} aria-labelledby={narrow ? undefined : 'native-view-orderflow'} aria-label="Market visualizations" hidden={!paneVisible('heatmap') && !paneVisible('flow')}>
         <div id="market-panel-heatmap" role={narrow ? 'tabpanel' : undefined} aria-labelledby={narrow ? 'market-tab-heatmap' : undefined} className="chart-slot primary-chart" data-interaction-pane="heatmap" data-interaction-active={interactionPane === 'heatmap'} hidden={!paneVisible('heatmap')}><ChartPane {...chartProps} key={`heatmap:${fence}`} id="heatmap" title="Liquidity" preferences={p} update={update} presentationMode={focusedLens && presentationView !== 'native-footprint' ? presentationMode : undefined} onPresentationModeChange={focusedLens ? changePresentationMode : undefined} linked={p.links.heatmap} onLinked={() => toggleLink('heatmap')} timeLinked={p.rangeLinked} onTimeChange={intent => changeChartTime('heatmap', intent)} onTimeLinked={intent => toggleTimeLink('heatmap', intent)} interactionActive={active && paneVisible('heatmap') && interactionPane === 'heatmap'} maximized={maximized === 'heatmap'} onMaximize={() => toggleMaximize('heatmap')} active={paneVisible('heatmap')} /></div>

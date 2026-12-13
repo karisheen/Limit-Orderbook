@@ -57,10 +57,11 @@ test('cursor drain preserves burst trades across partial delivery pages and dedu
   const pages = [page([], { cursor: { delivery: '9007199254740992', event: 8 }, has_more: true }),
     page(burst.slice(0, 2000), { has_more: true }), page(burst.slice(2000, 4000), { has_more: true }), page(burst.slice(4000))];
   const requested: string[] = [];
-  await drainNativeMarketData(bridge, async cursor => {
+  const highwater = await drainNativeMarketData(bridge, async cursor => {
     requested.push(`${cursor.delivery}:${cursor.event}`);
     return pages.shift()!;
   }, new AbortController().signal);
+  assert.equal(highwater, '9007199254740993');
   assert.deepEqual(requested, ['0:-1', '9007199254740992:8', '9007199254740993:1999', '9007199254740993:3999']);
   assert.equal(store.getState().session?.trades, 6001);
   assert.equal(store.getState().currentCandle?.volume, 6001);
@@ -222,13 +223,18 @@ test('cursor gaps reset study continuity, surface loss, and do not duplicate a r
 test('aborted page drains cannot repopulate reset stores; stalled pages fail visibly', async () => {
   const { store, bridge } = setup();
   const controller = new AbortController();
-  await drainNativeMarketData(bridge, async () => {
+  const cancelled = await drainNativeMarketData(bridge, async () => {
     controller.abort(); bridge.reset(null); return page([trade(0)]);
   }, controller.signal);
+  assert.equal(cancelled, null);
   assert.equal(store.getState().recentTrades.length, 0);
   assert.equal(store.getState().nativeAdmission, null);
   bridge.reset({ sessionId: 's', generation: '1', sourceId: 'replay', primary });
   await assert.rejects(drainNativeMarketData(bridge, async () => page([], { has_more: true }), new AbortController().signal), /did not advance/);
+  const signal = new AbortController().signal;
+  assert.equal(await drainNativeMarketData(bridge, async () => page([], { highwater: '1' }), signal), null);
+  assert.equal(await drainNativeMarketData(bridge, async () => page([trade(1)], { generation: '2' }), signal), null);
+  assert.equal(await drainNativeMarketData(bridge, async () => page([], { highwater: '0' }), signal), '0');
 });
 
 function boundary(event: number, patch: Partial<NativeMarketBoundary> = {}): NativeMarketBoundary {

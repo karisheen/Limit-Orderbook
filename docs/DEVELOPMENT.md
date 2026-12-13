@@ -372,6 +372,33 @@ depth cohort resets depth history separately. Busy/unusable polling state pauses
 requests without clearing same-owner caches or cursor; retained evidence is
 not a claim of freshness. Scope changes still fence all old evidence.
 
+### Measuring task navigation in Chromium
+
+Use an isolated offline production server with the synthetic demo ready, the
+locked frontend toolchain, and a fresh private result directory. The measurement
+tool opens its own Chromium and runs real navigation without seeking, changing
+assets or seeding preferences. This is not a substitute for the protected shards.
+
+```sh
+umask 077
+out=$(mktemp -d)
+for run in 1 2 3; do
+  for width in 1440 1920 390; do
+    node tools/measure_navigation.mjs http://127.0.0.1:8000 "$out/$run-$width" "$width" 2
+  done
+done
+node tools/measure_navigation.mjs http://127.0.0.1:8000 "$out/long" 1440 30
+node tools/measure_navigation.mjs http://127.0.0.1:8000 "$out/trace" 1440 1 --trace
+```
+
+Keep reports, traces, screenshots, HTTP bodies and session IDs private. The
+separate diagnostic run counts React commit callbacks, not render CPU. Treat
+CDP durations as overlapping renderer measurements, not end-to-end latency.
+Read failures, cancellations, outliers, cleanup and missing request sizes before
+aggregating `report.json`. A 304 conditional response can have a Chromium
+request-aborted event after delivery of the status; both remain recorded.
+`browser-raw.json` retains all frame gaps including evidence capture.
+
 ### Workload ownership and query isolation
 
 The analytical sink keeps its **256-delivery / 128 MiB** admission limits.

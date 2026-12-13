@@ -282,8 +282,14 @@ depth cohort resets that history separately. Busy workflow mutations pause
 polling without clearing same-owner caches or the delivery cursor. Bounded
 coverage is not full exchange history; missing prints are never invented.
 
-The display bridge reads `/api/v1/market-data`, polling about every 150 ms when
-caught up and draining bounded pages sequentially when `has_more` is set.
+The display bridge reads `/api/v1/market-data`, draining bounded pages
+sequentially when `has_more` is set. Live and advancing replay poll about
+150 ms after completion. Only an accepted final page whose cursor and highwater
+match a paused/ended replay delivery can wait two seconds for its next read.
+A changed delivery, generation, playback or owner interrupts that wait. This
+does not suspend collection, fabricate freshness or acknowledge chart pixels.
+The idle socket still publishes full frames about once a second. Selection,
+replay and Paper resume wake it; the five-second stream watchdog is unchanged.
 Its exclusive delivery/event cursor advances over nontrade events too. Trades
 and additive continuity boundaries are consumed in canonical cursor order.
 A trade-stream gap/reset or per-trade source-identity change removes that

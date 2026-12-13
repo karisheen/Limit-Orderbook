@@ -662,10 +662,21 @@ def create_app(
         await runtime.remove(session_id)
         return {"closed": True}
 
+    @asynccontextmanager
+    async def presentation_change(session):
+        async with session.activity(), session.actions:
+            # Wake a paused socket at both edges of long operations. Commands
+            # still serialize on the owner; a wake carries no market evidence.
+            session.presentation_changed.set()
+            try:
+                yield
+            finally:
+                session.presentation_changed.set()
+
     @app.post("/api/v1/subscriptions")
     async def subscribe(request: SelectInstrument):
         session = runtime.get(request.session_id)
-        async with session.activity(), session.actions:
+        async with presentation_change(session):
             return await runtime.select(
                 session, request.generation, request.instrument_id
             )
@@ -685,7 +696,7 @@ def create_app(
     @app.post("/api/v1/replay")
     async def replay(request: ReplayAction):
         session = runtime.get(request.session_id)
-        async with session.activity(), session.actions:
+        async with presentation_change(session):
             return await session.control(
                 request.generation,
                 request.action,
@@ -839,7 +850,7 @@ def create_app(
     async def paper_resume(request: PaperRunRequest):
         session = runtime.get(request.session_id)
         session.check(request.generation)
-        async with session.activity(), session.actions:
+        async with presentation_change(session):
             async with session.lock:
                 session.check(request.generation)
                 candidate = await session.work(session._paper_candidate, request)
@@ -905,11 +916,25 @@ def create_app(
 
         async def publish():
             while True:
+                session.presentation_changed.clear()
                 frame = await session.frame()
                 # One in-flight snapshot. Slow sockets cannot enqueue analytical
                 # events or unbounded frames; a nonresponsive client is evicted.
                 await asyncio.wait_for(websocket.send_json(frame), timeout=5)
                 await asyncio.sleep(0.2)
+                if (
+                    frame["replay"] is not None
+                    and frame["status"] in ("paused", "ended")
+                    and frame["status"] == session.status
+                    and "owner_busy" not in frame["health"]["reasons"]
+                ):
+                    # Unchanged replay has no advancing source clock. Keep a
+                    # full liveness/telemetry heartbeat, never a synthetic ACK.
+                    try:
+                        async with asyncio.timeout(0.8):
+                            await session.presentation_changed.wait()
+                    except TimeoutError:
+                        pass
 
         async def acknowledgements():
             while True:
