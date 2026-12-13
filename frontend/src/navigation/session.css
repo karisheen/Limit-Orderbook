@@ -116,6 +116,20 @@
 .native-task-page pre { max-width: 100%; overflow: auto; }
 .native-controls.native-surface .session-warning { max-width: 42ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 
+/* The display profile keeps independent evidence compact without a live replay row. */
+.native-controls.native-surface[data-display-only] { gap: 3px 10px; }
+.native-controls.native-surface[data-display-only] .market-readiness-band { flex: 1 1 auto; align-items: center; gap: 4px 14px; }
+.native-controls.native-surface[data-display-only] .market-readiness-lane { flex: 0 1 auto; }
+.native-controls.native-surface[data-display-only] .market-readiness-lane > strong { display: block; max-width: 42ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.native-controls.native-surface[data-display-only] .market-readiness-lanes { flex-direction: row; flex-wrap: wrap; gap: 2px 10px; }
+.native-controls.native-surface[data-display-only] .display-session-budget { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.native-task-page[data-display-only] .capture-library { min-width: 0; }
+@media (max-width: 700px) {
+  .native-controls.native-surface[data-display-only] :is(button, summary, select) { min-height: 28px; }
+  .native-controls.native-surface[data-display-only] .market-readiness-band { flex-basis: 100%; }
+  .native-controls.native-surface[data-display-only] .market-readiness-lane > strong { max-width: min(42ch, 80vw); }
+}
+
 /* Compact persistent observations; full per-venue detail remains keyboard accessible. */
 .statusbar.session-statusbar { position: relative; z-index: 8; gap: 4px 12px; padding: 3px 8px; font-size: 11px; }
 .statusbar .statusbar-overview { display: flex; align-items: center; gap: 10px; white-space: nowrap; }

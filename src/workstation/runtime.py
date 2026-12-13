@@ -29,6 +29,7 @@ from typing import (
     TypeAlias,
     TypeVar,
     TypedDict,
+    TYPE_CHECKING,
     cast,
 )
 from uuid import uuid4
@@ -68,6 +69,9 @@ from .subscriptions import SubscriptionLease, SubscriptionRegistry, Subscription
 from .visuals import VisualHistory, grouped_ladder, proposal_risk
 from .wire import dumps
 
+if TYPE_CHECKING:
+    from .display_profile import DisplayProfile
+
 
 CaptureIdentity: TypeAlias = tuple[int, int, int, int, int, int]
 LiveDelivery: TypeAlias = tuple[tuple[EventEnvelope, ...], tuple[Book, ...], int, int]
@@ -81,6 +85,99 @@ PEER_QUEUE_COUNT = 32
 PEER_QUEUE_BYTES = 16 * 1024 * 1024
 CATALOG_CACHE_BYTES = 64 * 1024 * 1024
 CATALOG_CACHE_SCOPES = 8
+
+# Exact native diagnostics only: syntactically code-like provider/exception text
+# is still untrusted. These affect disclosure, never measured feed eligibility.
+_DISPLAY_STATUS_REASONS = frozenset(
+    {
+        "",
+        "none",
+        "starting",
+        "blocked",
+        "unsupported",
+        "rate_limited",
+        "server_error",
+        "network_error",
+        "circuit_open",
+        "ws_closed",
+        "ws_unsupported",
+        "ws_recovery_probe",
+        "ack_timeout",
+        "valid_snapshot_timeout",
+        "transport_silence",
+        "valid_data_stalled",
+        "planned_session_rotation",
+        "heartbeat_send_failed",
+        "bootstrap_snapshot_unavailable",
+        "rest_channel_unsupported",
+        "rest_snapshot_timeout",
+        "rest_no_valid_data",
+        "rest_snapshot_fallback",
+        "checksum_mismatch",
+        "checksum_missing",
+        "checksum_calculator_missing",
+        "sequence_gap",
+        "sequence_validator_missing",
+        "snapshot_required",
+        "subscription_depth_mismatch",
+        "duplicate_snapshot_price",
+        "invalid_snapshot_quantity",
+        "book_capacity_exceeded",
+        "empty_side",
+        "crossed_or_locked",
+        "invalid_book",
+        "awaiting_protocol_sync",
+        "wrong_subscription",
+        "wrong_segment",
+        "mixed_transaction",
+        "unordered_transaction",
+        "obsolete_epoch",
+        "unannounced_epoch",
+        "obsolete_ordinal",
+        "unannounced_stream_change",
+        "unannounced_source_change",
+        "clock_regression",
+        "capture_overflow",
+        "required_queue_overflow",
+        "sink_overflow",
+        "event_sink_failed",
+        "book_sink_failed",
+        "processed_sink_failed",
+        "invalid_failure_reason",
+        "unexpected_failure",
+        "invalid_ws_endpoint",
+        "invalid_subscription_transport",
+        "owner_stopped",
+        "shutdown_slow",
+        "shutdown_drain_timeout",
+        "shutdown_drain_cancelled",
+        "subscription_rejected",
+        "venue_not_online",
+        "hyperliquid_error",
+        "server_shutdown",
+        "subscription_rejected:subscription_rejected",
+        "subscription_rejected:venue_not_online",
+        "subscription_rejected:hyperliquid_error",
+        "decode:invalid_message",
+        "decode:invalid_kraken_message",
+        "decode:invalid_coinbase_message",
+        "decode:invalid_hyperliquid_message",
+    }
+    | {
+        prefix + reason
+        for prefix in ("ws_receive:", "snapshot:", "rest:", "rest:snapshot:")
+        for reason in (
+            "blocked",
+            "unsupported",
+            "rate_limited",
+            "server_error",
+            "network_error",
+            "circuit_open",
+            "unexpected_failure",
+            "invalid_failure_reason",
+        )
+    }
+)
 
 
 class _LiveBookBudget:
@@ -208,6 +305,9 @@ class SourceStatus(TypedDict):
     streams: int
     reasons: list[str]
     directory_state: NotRequired[str]
+    display_only: NotRequired[bool]
+    display_primary: NotRequired[str]
+    on_demand: NotRequired[bool]
 
 
 @lru_cache(maxsize=128)
@@ -558,7 +658,10 @@ class ClientSession:
                     raise ValueError("managed capture identity changed")
             except (OSError, ValueError) as exc:
                 raise RuntimeFailure(
-                    503, "managed capture unavailable: " + str(exc)
+                    503,
+                    "managed capture unavailable"
+                    if self.runtime.display is not None
+                    else "managed capture unavailable: " + str(exc),
                 ) from exc
         result = fn()
         if not closing and not (self.replay is not None and self.replay.failed):
@@ -592,10 +695,15 @@ class ClientSession:
         finally:
             self.active_work -= 1
 
+    def _error_detail(self, fallback: str) -> str:
+        if self.error is None:
+            return fallback
+        return "session unavailable" if self.runtime.display is not None else self.error
+
     def health(self) -> SessionHealth:
         """Read immutable completed-owner evidence; never publish or touch access."""
         if self.closed or self.status in ("loading", "seeking", "unavailable", "error"):
-            return {"ready": False, "reasons": [self.error or self.status]}
+            return {"ready": False, "reasons": [self._error_detail(self.status)]}
         if self.replay is not None and self.replay.failed:
             return {"ready": False, "reasons": ["replay_failed"]}
         book, instrument, now = self.health_evidence
@@ -615,7 +723,7 @@ class ClientSession:
         if self.status in ("seeking", "loading"):
             raise RuntimeFailure(409, self.status)
         if self.status in ("unavailable", "error"):
-            raise RuntimeFailure(503, self.error or self.status)
+            raise RuntimeFailure(503, self._error_detail(self.status))
         if self.replay is not None and self.replay.failed:
             raise RuntimeFailure(503, "failed replay requires explicit seek or reset")
 
@@ -639,8 +747,14 @@ class ClientSession:
             raise RuntimeError("consumer source and analytics must be initialized")
         self.context = ContextEngine(self.streams)
         self.alerts = AlertEngine(self.streams, self.engine)
-        self.paper_store = PaperStore(self.runtime.state_dir / "paper.sqlite3")
-        self.journal = JournalStore(self.runtime.state_dir / "journal.sqlite3")
+        if self.runtime.display is not None:
+            paper_path = journal_path = Path(":memory:")
+        else:
+            assert self.runtime.state_dir is not None
+            paper_path = self.runtime.state_dir / "paper.sqlite3"
+            journal_path = self.runtime.state_dir / "journal.sqlite3"
+        self.paper_store = PaperStore(paper_path)
+        self.journal = JournalStore(journal_path)
         self.paper = PaperEngine(self.streams, self.paper_store, self.source_identity)
 
     def _observers(
@@ -689,7 +803,10 @@ class ClientSession:
                     self.reader.close()
                 self.reader = None
                 raise RuntimeFailure(
-                    503, "managed capture unavailable: " + str(exc)
+                    503,
+                    "managed capture unavailable"
+                    if self.runtime.display is not None
+                    else "managed capture unavailable: " + str(exc),
                 ) from exc
         else:
             self.reader = source
@@ -931,6 +1048,7 @@ class ClientSession:
             self.peer_departure = None
 
     def _prepare_paper_command(self) -> None:
+        self.runtime._require_writable()
         if self.mode != "live":
             return
         self._settle_peer_boundaries()
@@ -954,6 +1072,15 @@ class ClientSession:
             now,
             status_by_key=self.readiness_statuses if self.mode == "live" else None,
         )
+        redacted_reasons = (
+            {
+                status.reason
+                for status in self.readiness_statuses.values()
+                if status.reason not in _DISPLAY_STATUS_REASONS
+            }
+            if self.runtime.display is not None and self.mode == "live"
+            else None
+        )
         for row in rows:
             for channel, channel_row in (
                 ("book", row["book"]),
@@ -971,6 +1098,15 @@ class ClientSession:
                     channel_row["reasons"] = sorted(
                         set(channel_row["reasons"] + failures)
                     )
+                if redacted_reasons and not redacted_reasons.isdisjoint(
+                    channel_row["reasons"]
+                ):
+                    # Readiness state and eligibility above use the original
+                    # evidence; only the outward diagnostic text is redacted.
+                    channel_row["reasons"] = [
+                        "feed_unavailable" if reason in redacted_reasons else reason
+                        for reason in channel_row["reasons"]
+                    ]
         return rows
 
     def _initialize_peer_books(self, books: tuple[Book, ...]) -> None:
@@ -1044,7 +1180,7 @@ class ClientSession:
                 None,
                 None,
                 None,
-                {"ready": False, "reasons": [self.error or self.status]},
+                {"ready": False, "reasons": [self._error_detail(self.status)]},
             )
         else:
             try:
@@ -1060,7 +1196,7 @@ class ClientSession:
                     None,
                     None,
                     None,
-                    {"ready": False, "reasons": [self.error or "owner_busy"]},
+                    {"ready": False, "reasons": [self._error_detail("owner_busy")]},
                 )
                 cached = self.completed_view
                 if (
@@ -1091,7 +1227,10 @@ class ClientSession:
                             None,
                             None,
                             None,
-                            {"ready": False, "reasons": [self.error or self.status]},
+                            {
+                                "ready": False,
+                                "reasons": [self._error_detail(self.status)],
+                            },
                         )
                     else:
                         view_identity = (
@@ -1132,7 +1271,7 @@ class ClientSession:
                                 None,
                                 {
                                     "ready": False,
-                                    "reasons": [self.error or self.status],
+                                    "reasons": [self._error_detail(self.status)],
                                 },
                             )
                         else:
@@ -1181,6 +1320,15 @@ class ClientSession:
                     channel_row["state"] = "unavailable"
                     channel_row["eligible"] = False
                     channel_row["reasons"] = list(health["reasons"])
+        ingestion = (
+            dto(tuple(self.readiness_statuses.values()))
+            if self.mode == "live" and self.runtime.registry is not None
+            else []
+        )
+        if self.runtime.display is not None:
+            for status in ingestion:
+                if status["reason"] not in _DISPLAY_STATUS_REASONS:
+                    status["reason"] = "feed_unavailable"
         return {
             "version": "1",
             "type": "frame",
@@ -1208,11 +1356,19 @@ class ClientSession:
             "telemetry": {
                 **self.telemetry,
                 "published_mono_ns": str(stamp),
-                "ingestion": dto(tuple(self.readiness_statuses.values()))
-                if self.mode == "live" and self.runtime.registry is not None
-                else [],
+                "ingestion": ingestion,
             },
-            "error": self.error,
+            "error": self._error_detail("session unavailable")
+            if self.error is not None
+            else None,
+            **(
+                {
+                    "monitor": self.runtime.display.monitor.snapshot(self.id),
+                    "budget": self.runtime.display.transport.status(),
+                }
+                if self.runtime.display is not None and self.mode == "live"
+                else {}
+            ),
         }
 
     def ack(self, frame_id: str, browser_ms: float) -> None:
@@ -1738,6 +1894,7 @@ class ClientSession:
             raise
 
     def _history(self, start, end, limit):
+        self.runtime._require_writable()
         cursor = self.replay.cursor.delivery_index if self.replay else self.delivery
         requested_end = min(end, cursor)
         end = min(requested_end, max(1, start) + 9999)
@@ -2411,6 +2568,7 @@ class ClientSession:
         )
 
     def _paper_archive(self, request):
+        self.runtime._require_writable()
         assert self.paper_store is not None
         snapshot = self.paper_store.archived_snapshot(request.run_id)
         if snapshot is None:
@@ -2422,6 +2580,7 @@ class ClientSession:
         )
 
     def _paper_candidate(self, request) -> PaperEngine:
+        self.runtime._require_writable()
         if self.replay is None:
             raise RuntimeFailure(
                 422, "live histories cannot be resumed across session/source ownership"
@@ -2468,6 +2627,7 @@ class ClientSession:
             raise RuntimeFailure(422, "paper_resume_incomplete_accounting_prefix")
 
     def _resume_paper(self, candidate: PaperEngine) -> None:
+        self.runtime._require_writable()
         assert self.replay is not None
         self._check_paper_candidate(candidate)
         # A failed durable write leaves the previous projection untouched.
@@ -2484,6 +2644,7 @@ class ClientSession:
         self.last_presentation = None
 
     def _journal_query(self, request):
+        self.runtime._require_writable()
         assert self.journal is not None
         return self._consumer_result(
             entries=dto(
@@ -2502,6 +2663,7 @@ class ClientSession:
     def _journal_put(self, request):
         from .journal import JournalEntry
 
+        self.runtime._require_writable()
         assert self.journal is not None
         entry = None if request.entry is None else decimal(request.entry, positive=True)
         stop = None if request.stop is None else decimal(request.stop, positive=True)
@@ -2595,7 +2757,23 @@ class ClientSession:
         if self.closed:
             return
         self.closed = True
-        await self.runtime.captures.close_session(self.id)
+        try:
+            await self._close_owner()
+        finally:
+            try:
+                if self.runtime.display is not None:
+                    await self.runtime.display.monitor.release(self.id)
+            finally:
+                try:
+                    async with self.lock:
+                        await self.work(self._close_worker)
+                finally:
+                    self.executor.shutdown(wait=True, cancel_futures=True)
+                    self.pending_acks.clear()
+
+    async def _close_owner(self) -> None:
+        if self.runtime.captures is not None:
+            await self.runtime.captures.close_session(self.id)
         if self.unsubscribe:
             self.unsubscribe()
             self.unsubscribe = None
@@ -2613,9 +2791,6 @@ class ClientSession:
                 self.live_loss = ("analytical_owner_closed", self.live_clock.reading)
             await self._finish_live_loss()
             self._clear_live_queue()
-            await self.work(self._close_worker)
-        self.executor.shutdown(wait=True, cancel_futures=True)
-        self.pending_acks.clear()
 
 
 class TerminalRuntime:
@@ -2628,6 +2803,7 @@ class TerminalRuntime:
         max_sessions: int = 8,
         orphan_seconds: float = 60,
         state_dir: str | Path | None = None,
+        display: "DisplayProfile | None" = None,
     ) -> None:
         if (
             max(
@@ -2641,17 +2817,29 @@ class TerminalRuntime:
             raise ValueError("orphan timeout must be 1..3600 seconds")
         if not 1 <= max_sessions <= 32:
             raise ValueError("session limit must be 1..32")
+        if display is not None and (
+            enable_live or registry is not None or state_dir is not None
+        ):
+            raise ValueError(
+                "display owns its registry and cannot use persistent state"
+            )
+        self.display = display
         self._temporary_state: TemporaryDirectory[str] | None = None
-        if state_dir is None:
-            self._temporary_state = TemporaryDirectory(prefix="orderbook-state-")
-            self.state_dir = Path(self._temporary_state.name)
-        else:
-            self.state_dir = Path(state_dir).expanduser().resolve()
-        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.registry = registry
-        self.owns_registry = registry is None
-        self.enable_live = enable_live or registry is not None
-        self.max_sessions, self.orphan_seconds = max_sessions, orphan_seconds
+        self.state_dir: Path | None = None
+        if display is None:
+            if state_dir is None:
+                self._temporary_state = TemporaryDirectory(prefix="orderbook-state-")
+                self.state_dir = Path(self._temporary_state.name)
+            else:
+                self.state_dir = Path(state_dir).expanduser().resolve()
+            self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.registry = display.registry if display is not None else registry
+        self.owns_registry = display is None and registry is None
+        self.enable_live = display is not None or enable_live or registry is not None
+        self.max_sessions = (
+            min(max_sessions, 4) if display is not None else max_sessions
+        )
+        self.orphan_seconds = orphan_seconds
         self.sessions: dict[str, ClientSession] = {}
         self.initializers: set[asyncio.Task[object]] = set()
         self.reservations = 0
@@ -2665,6 +2853,7 @@ class TerminalRuntime:
         self.candle_service = CandleService()
         self.demo: ReplaySource | None = None
         self.demo_task: asyncio.Task[None] | None = None
+        self._capture_task: asyncio.Task[None] | None = None
         self.metadata_task: asyncio.Task[None] | None = None
         self.demo_ready = asyncio.Event()
         self.reaper: asyncio.Task[None] | None = None
@@ -2685,11 +2874,17 @@ class TerminalRuntime:
         self._paper_history_store: PaperStore | None = None
         self.closed = False
         self._close_task: asyncio.Task[None] | None = None
-        self.captures = CaptureService(self)
+        self.captures = CaptureService(self) if display is None else None
+
+    def _require_writable(self) -> None:
+        if self.display is not None:
+            raise RuntimeFailure(403, "operation unavailable in display-only mode")
 
     def _research_query(self, request):
         from .research import ResearchStore
 
+        self._require_writable()
+        assert self.state_dir is not None
         store = ResearchStore(self.state_dir / "research.sqlite3")
         try:
             result = {
@@ -2768,6 +2963,8 @@ class TerminalRuntime:
         return encoded, etag
 
     def _paper_run_history(self, limit: int):
+        self._require_writable()
+        assert self.state_dir is not None
         # This connection and validated summary cache belong to the catalog
         # worker, never an analytical owner. Native owners create/migrate SQLite.
         if self._paper_history_store is None:
@@ -2782,6 +2979,7 @@ class TerminalRuntime:
             self._paper_history_store = None
 
     async def paper_runs(self, request):
+        self._require_writable()
         session = self.get(request.session_id)
         session.check(request.generation)
         async with session.activity(), session.actions:
@@ -2819,20 +3017,34 @@ class TerminalRuntime:
         return snapshot
 
     async def start(self) -> None:
-        await self.captures.load()
+        try:
+            if self.display is not None:
+                await self.display.start()
+            await self._start_sources()
+        except BaseException:
+            await self.close()
+            raise
+
+    async def _start_sources(self) -> None:
+        if self.captures is not None:
+            await self.captures.load()
         metadata = await self._catalog_work(demo_source)
         self.demo_id = metadata.session_id
         self.sources[self.demo_id] = {
             "id": self.demo_id,
             "mode": "demo",
             "label": f"Synthetic 180s / {len(metadata.streams)} streams (memory, not recording)",
-            "status": "loading",
+            "status": "ready" if self.display is not None else "loading",
             "synthetic": True,
             "recording": False,
             "duration_ns": "180000000000",
             "streams": len(metadata.streams),
             "reasons": [],
         }
+        if self.display is not None:
+            self.sources[self.demo_id]["display_only"] = True
+            self.sources[self.demo_id]["on_demand"] = True
+            self.sources[self.demo_id]["label"] += " (on demand)"
         for spec in metadata.streams:
             self.instruments[str(spec.instrument.instrument_id)] = spec.instrument
         self.source_instruments[self.demo_id] = tuple(
@@ -2843,7 +3055,12 @@ class TerminalRuntime:
         )
         if self.enable_live:
             self._start_live_source()
-        self.demo_task = asyncio.create_task(self._load_sources())
+        if self.display is not None:
+            # Discovery is read-only and independent of synthetic preparation.
+            # Source readiness means selectable, not evidence of a running owner.
+            self._capture_task = asyncio.create_task(self._load_captures())
+        else:
+            self.demo_task = asyncio.create_task(self._load_sources())
         self.reaper = asyncio.create_task(self._reap())
 
     def _capture_descriptor(
@@ -2865,13 +3082,25 @@ class TerminalRuntime:
                 if any(item.streamable for item in instruments)
                 else "unavailable",
                 "reasons": [
-                    f"{status.venue}: {status.state}: {status.detail}"
+                    (
+                        f"{status.venue}: {status.state}"
+                        if self.display is not None
+                        else f"{status.venue}: {status.state}: {status.detail}"
+                    )
                     for status in self.registry.catalog.statuses.values()
                     if status.state != "available"
                 ],
             }
         )
-        if not self.owns_registry:
+        if self.display is not None:
+            try:
+                self.display.resolve((self.display.primary,))
+            except ValueError:
+                self.sources["live"]["directory_state"] = "unavailable"
+                self.sources["live"]["reasons"].append("requested primary unavailable")
+            else:
+                self.sources["live"]["directory_state"] = "ready"
+        elif not self.owns_registry:
             self.sources["live"]["directory_state"] = (
                 "ready"
                 if any(
@@ -2895,6 +3124,19 @@ class TerminalRuntime:
             "reasons": [],
             "directory_state": "loading" if self.owns_registry else "ready",
         }
+        if self.display is not None:
+            self.sources["live"].update(
+                {
+                    "display_only": True,
+                    "display_primary": self.display.primary,
+                    "synthetic": self.display.synthetic,
+                    "label": (
+                        "Authored synthetic localhost display"
+                        if self.display.synthetic
+                        else "Operator-authorized personal live display"
+                    ),
+                }
+            )
         try:
             if self.registry is None:
                 self.registry = SubscriptionRegistry()
@@ -2907,7 +3149,11 @@ class TerminalRuntime:
                 {
                     "status": "unavailable",
                     "directory_state": "unavailable",
-                    "reasons": [str(exc)],
+                    "reasons": [
+                        "live source unavailable"
+                        if self.display is not None
+                        else str(exc)
+                    ],
                 }
             )
 
@@ -2935,7 +3181,7 @@ class TerminalRuntime:
                 if error is not None:
                     self.sources["live"]["reasons"].append(error)
 
-    async def _load_sources(self) -> None:
+    async def _load_demo(self) -> None:
         try:
             # Synthetic preparation owns no catalog cache, database or reader.
             # Keep it off the control-plane worker, but join its bounded thread
@@ -2943,14 +3189,60 @@ class TerminalRuntime:
             preparation = asyncio.create_task(
                 asyncio.to_thread(MemoryReplaySource.demo)
             )
-            self.demo = await join_owned(preparation)
+            demo = await join_owned(preparation)
+            if self.display is not None and self.closed:
+                raise RuntimeFailure(503, "runtime is closing")
+            self.demo = demo
             self.sources[self.demo_id]["status"] = "ready"
+            if self.display is not None:
+                self.sources[self.demo_id].pop("on_demand", None)
+                self.sources[self.demo_id]["label"] = self.sources[self.demo_id][
+                    "label"
+                ].removesuffix(" (on demand)")
+        except asyncio.CancelledError:
+            if self.display is not None:
+                self.sources[self.demo_id].update(
+                    {
+                        "status": "unavailable",
+                        "reasons": ["demo initialization cancelled"],
+                    }
+                )
+            raise
         except Exception as exc:
             self.sources[self.demo_id].update(
-                {"status": "unavailable", "reasons": [str(exc)]}
+                {
+                    "status": "unavailable",
+                    "reasons": [
+                        "demo source unavailable"
+                        if self.display is not None
+                        else str(exc)
+                    ],
+                }
             )
         finally:
             self.demo_ready.set()
+
+    async def _ensure_display_demo(self) -> None:
+        if self.closed:
+            raise RuntimeFailure(503, "runtime is closing")
+        if self.demo_task is None:
+            # Loop-owned publication precedes the first await: concurrent
+            # admitted selections share exactly one preparation and its result.
+            self.sources[self.demo_id]["status"] = "loading"
+            self.demo_task = asyncio.create_task(self._load_demo())
+        await join_owned(self.demo_task)
+        if self.closed:
+            raise RuntimeFailure(503, "runtime is closing")
+        source = self.source(self.demo_id)
+        if source["status"] != "ready" or self.demo is None:
+            raise RuntimeFailure(503, "demo source is unavailable")
+
+    async def _load_sources(self) -> None:
+        # Ordinary runtimes retain their demo-first startup and completion task.
+        await self._load_demo()
+        await self._load_captures()
+
+    async def _load_captures(self) -> None:
         for path in self.capture_paths:
             source_id = uuid4().hex
             source: SourceStatus = {
@@ -2964,6 +3256,9 @@ class TerminalRuntime:
                 "streams": 0,
                 "reasons": [],
             }
+            if self.display is not None:
+                source["display_only"] = True
+                source["label"] = "Read-only offline replay"
             self.sources[source_id] = source
             try:
                 manifest, identity = await self._catalog_work(
@@ -2986,22 +3281,37 @@ class TerminalRuntime:
                 self.source_instruments[source_id] = tuple(instruments.values())
                 self.instruments.update(instruments)
             except Exception as exc:
-                source.update({"status": "unavailable", "reasons": [str(exc)]})
+                source.update(
+                    {
+                        "status": "unavailable",
+                        "reasons": [
+                            "replay source unavailable"
+                            if self.display is not None
+                            else str(exc)
+                        ],
+                    }
+                )
 
     async def create(
         self,
-        mode: str = "demo",
+        mode: str | None = None,
         source_id: str | None = None,
         instrument_id: str | None = None,
     ) -> ClientSession:
+        mode = mode or ("live" if self.display is not None else "demo")
+        if self.display is not None and mode == "live" and instrument_id is None:
+            instrument_id = self.display.primary
         source_id = source_id or (self.demo_id if mode == "demo" else "live")
         source = self.source(source_id)
         if source["mode"] != mode:
             raise RuntimeFailure(422, "source mode mismatch")
-        if source["status"] == "loading" and mode == "demo":
+        on_demand_demo = self.display is not None and mode == "demo"
+        if source["status"] == "loading" and mode == "demo" and not on_demand_demo:
             await self.demo_ready.wait()
             source = self.source(source_id)
-        if source["status"] != "ready":
+        if source["status"] != "ready" and not (
+            on_demand_demo and source["status"] == "loading"
+        ):
             raise RuntimeFailure(503, "; ".join(source["reasons"]) or source["status"])
         async with self.session_lock:
             if (
@@ -3017,12 +3327,20 @@ class TerminalRuntime:
             self.reservations += 1
         try:
             async with session.actions:
+                if on_demand_demo:
+                    # Reserve capacity and register cancellation ownership before
+                    # starting expensive work. A refused owner never builds it.
+                    await self._ensure_display_demo()
                 if mode == "live":
                     if not instrument_id:
                         raise RuntimeFailure(
                             422, "live requires an exact instrument ID"
                         )
                     await self._select_live(session, instrument_id)
+                    if self.display is not None:
+                        await self.display.monitor.replace(
+                            session.id, self.display.resolve(self.display.starter_ids)
+                        )
                 else:
                     source_reader = (
                         self.demo if mode == "demo" else self.capture_map[source_id]
@@ -3061,7 +3379,13 @@ class TerminalRuntime:
         if self.registry is None:
             raise RuntimeFailure(503, "live registry is unavailable")
         catalog = self.registry.catalog
-        instrument = catalog.instruments.get(instrument_id)
+        if self.display is not None:
+            try:
+                (instrument,) = self.display.resolve((instrument_id,))
+            except ValueError as exc:
+                raise RuntimeFailure(422, "instrument unavailable for display") from exc
+        else:
+            instrument = catalog.instruments.get(instrument_id)
         if instrument.data_access in ("blocked", "unsupported"):
             raise ValueError("data_" + instrument.data_access)
         if not instrument.streamable:
@@ -3088,6 +3412,28 @@ class TerminalRuntime:
 
         await join_owned(asyncio.create_task(release()))
 
+    async def watch(
+        self,
+        session: ClientSession,
+        generation: str,
+        instrument_ids: list[str] | tuple[str, ...],
+    ) -> dict[str, object]:
+        if str(session.generation) != generation:
+            raise RuntimeFailure(409, "obsolete session generation")
+        session.check(generation)
+        if self.sessions.get(session.id) is not session:
+            raise RuntimeFailure(404, "unknown session")
+        if self.display is None or session.mode != "live":
+            raise RuntimeFailure(422, "quote watches require a live display session")
+        if not isinstance(instrument_ids, (list, tuple)) or len(instrument_ids) > 48:
+            raise RuntimeFailure(422, "invalid quote watch set")
+        try:
+            instruments = self.display.resolve(instrument_ids)
+            await self.display.monitor.replace(session.id, instruments)
+        except ValueError as exc:
+            raise RuntimeFailure(422, "invalid quote watch set") from exc
+        return await session.frame()
+
     async def compare(
         self, session, generation, instrument_id, enabled, scope="market"
     ):
@@ -3101,11 +3447,11 @@ class TerminalRuntime:
         identity = (scope, instrument_id)
         if enabled == (identity in session.peers):
             return await session.frame()
-        keys = self._live_keys(instrument_id, scope) if enabled else frozenset()
         if enabled and sum(item[0] == scope for item in session.peers) >= (
-            15 if scope == "market" else 8
+            1 if self.display is not None else 15 if scope == "market" else 8
         ):
             raise RuntimeFailure(429, "comparison capacity reached")
+        keys = self._live_keys(instrument_id, scope) if enabled else frozenset()
         if enabled and (
             session.live_queue.qsize() + session.live_inflight >= PEER_QUEUE_COUNT
             or session.live_bytes >= PEER_QUEUE_BYTES
@@ -3270,7 +3616,9 @@ class TerminalRuntime:
                 if baseline_owners.get(book.key) == current_owners.get(book.key)
             )
             if session.status in ("unavailable", "error"):
-                raise RuntimeFailure(503, session.error or "live bootstrap unavailable")
+                raise RuntimeFailure(
+                    503, session._error_detail("live bootstrap unavailable")
+                )
             await session.work(
                 session._initialize_live,
                 streams,
@@ -3279,7 +3627,9 @@ class TerminalRuntime:
                 registry.clock_id,
             )
             if session.status in ("unavailable", "error"):
-                raise RuntimeFailure(503, session.error or "live bootstrap unavailable")
+                raise RuntimeFailure(
+                    503, session._error_detail("live bootstrap unavailable")
+                )
             unsubscribe_bootstrap()
             session.unsubscribe = registry.subscribe_processed(session.offer)
             bootstrap_task = asyncio.create_task(session.consume_live(bootstrap=True))
@@ -3308,7 +3658,9 @@ class TerminalRuntime:
                         asyncio.gather(bootstrap_task, return_exceptions=True)
                     )
             if session.status in ("unavailable", "error"):
-                raise RuntimeFailure(503, session.error or "live bootstrap unavailable")
+                raise RuntimeFailure(
+                    503, session._error_detail("live bootstrap unavailable")
+                )
             remaining = session.live_queue.qsize()
             while remaining:
                 batch = session._take_live_batch(
@@ -3323,7 +3675,9 @@ class TerminalRuntime:
                 finally:
                     session._release_live_batch(batch)
             if session.status == "unavailable":
-                raise RuntimeFailure(503, session.error or "live bootstrap unavailable")
+                raise RuntimeFailure(
+                    503, session._error_detail("live bootstrap unavailable")
+                )
             session.telemetry["queue_depth"] = session.live_queue.qsize()
             session.status = "live"
             session.live_task = asyncio.create_task(session.consume_live())
@@ -3361,6 +3715,8 @@ class TerminalRuntime:
                 return result
 
     async def recording_action(self, request, *, stop=False):
+        self._require_writable()
+        assert self.captures is not None
         session = self.get(request.session_id)
         # Lifecycle actions pin the selection/generation through attachment and
         # cancellation joining. Capture only reads that frozen selection; it
@@ -3386,6 +3742,8 @@ class TerminalRuntime:
             return result
 
     async def candles(self, request):
+        if self.display is not None and request.before_ns is not None:
+            raise RuntimeFailure(422, "older venue history unavailable in display mode")
         session = self.get(request.session_id)
         session.check_candles(request.generation, request.source)
         if request.source == "venue_ohlcv" and session.mode != "live":
@@ -3412,16 +3770,23 @@ class TerminalRuntime:
                 )
             # No observer or lifecycle lock is held over public HTTP. Source
             # replacement and live book delivery remain independent of candles.
-            result = (
-                local
-                if local is not None
-                else await self.candle_service.query(
+            if local is not None:
+                result = local
+            elif self.display is not None:
+                result = await self.display.venue_candles(
+                    self.candle_service,
                     instrument,
                     request.interval,
                     request.limit,
                     before_ns=request.before_ns,
                 )
-            )
+            else:
+                result = await self.candle_service.query(
+                    instrument,
+                    request.interval,
+                    request.limit,
+                    before_ns=request.before_ns,
+                )
             async with session.actions, session.lock:
                 session.check_candles(request.generation, request.source)
                 current = next(
@@ -3549,6 +3914,19 @@ class TerminalRuntime:
         await join_owned(self._close_task)
 
     async def _close(self) -> None:
+        try:
+            await self._close_runtime()
+        finally:
+            try:
+                if self.display is not None:
+                    await self.display.close()
+            finally:
+                self.catalog_executor.shutdown(wait=True, cancel_futures=True)
+                self.visual_executor.shutdown(wait=True, cancel_futures=True)
+                if self._temporary_state is not None:
+                    self._temporary_state.cleanup()
+
+    async def _close_runtime(self) -> None:
         self.closed = True
         initializers = tuple(self.initializers)
         for task in initializers:
@@ -3563,17 +3941,21 @@ class TerminalRuntime:
         if self.demo_task:
             self.demo_task.cancel()
             await join_owned(asyncio.gather(self.demo_task, return_exceptions=True))
-        await join_owned(
+        if self._capture_task:
+            self._capture_task.cancel()
+            await join_owned(asyncio.gather(self._capture_task, return_exceptions=True))
+        results = await join_owned(
             asyncio.gather(
-                *(self.remove(session_id) for session_id in tuple(self.sessions))
+                *(self.remove(session_id) for session_id in tuple(self.sessions)),
+                return_exceptions=self.display is not None,
             )
         )
-        await self.captures.close()
+        if self.captures is not None:
+            await self.captures.close()
         if self.registry is not None and self.owns_registry:
             await self.registry.close()
         if self._paper_history_store is not None:
             await self._catalog_work(self._close_paper_history)
-        self.catalog_executor.shutdown(wait=True, cancel_futures=True)
-        self.visual_executor.shutdown(wait=True, cancel_futures=True)
-        if self._temporary_state is not None:
-            self._temporary_state.cleanup()
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result

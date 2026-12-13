@@ -2,6 +2,7 @@ import type { KeyboardEvent } from 'react';
 import { Activity, AudioWaveform, ChartSpline, ChevronLeft, ChevronRight, Layers, Play, ReceiptText } from 'lucide-react';
 import { DESTINATIONS } from './commands';
 import type { Destination } from './commands';
+import { displayOnly } from '../display-mode';
 
 const icons = {
   market: ChartSpline,
@@ -12,9 +13,13 @@ const icons = {
   system: Activity,
 } as const;
 
+const destinations = displayOnly
+  ? DESTINATIONS.filter(item => item.id !== 'simulation' && item.id !== 'research').map(item => item.id === 'capture'
+    ? { ...item, label: 'Replay', short: 'Replay', description: 'Offline demo and registered replay source controls' } : item)
+  : DESTINATIONS;
 const taskGroups = [
-  { label: 'Analysis', destinations: DESTINATIONS.filter(item => item.id === 'market' || item.id === 'microstructure') },
-  { label: 'Workflows', destinations: DESTINATIONS.filter(item => item.id !== 'market' && item.id !== 'microstructure') },
+  { label: 'Analysis', destinations: destinations.filter(item => item.id === 'market' || item.id === 'microstructure') },
+  { label: displayOnly ? 'Session' : 'Workflows', destinations: destinations.filter(item => item.id !== 'market' && item.id !== 'microstructure') },
 ];
 
 function browse(event: KeyboardEvent<HTMLDivElement>) {

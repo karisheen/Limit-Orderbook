@@ -90,6 +90,54 @@ def parser() -> argparse.ArgumentParser:
         default=Path("data/workstation-state"),
         help="durable local paper, manual journal and research databases",
     )
+    display = commands.add_parser(
+        "display",
+        help="volatile localhost display: authored markets or explicitly authorized venues",
+        description=(
+            "Display-only, without credentials, recording, orders, or raw export. "
+            "Public use requires your own current personal API/display rights, "
+            "regional eligibility, derivatives and transient-analytics rights, "
+            "and any required prior written provider consent. "
+            "Operator attestation is not provider or institutional approval."
+        ),
+    )
+    display_mode = display.add_mutually_exclusive_group(required=True)
+    display_mode.add_argument(
+        "--authored",
+        action="store_true",
+        help="SYNTHETIC authored four-venue loopback markets; no public network",
+    )
+    display_mode.add_argument(
+        "--authorized-venue",
+        choices=("kraken", "coinbase", "binance-us", "hyperliquid"),
+        action="append",
+        default=[],
+        help="venue independently authorized by you; repeat for each named venue",
+    )
+    display.add_argument(
+        "--primary",
+        metavar="EXACT_ID",
+        help="required exact native identity for public display; never substituted",
+    )
+    display.add_argument(
+        "--confirm-personal-display",
+        action="store_true",
+        help=(
+            "I affirm current personal API/display, derivatives and transient-analytics "
+            "rights, current regional eligibility, and all required prior written consents "
+            "for every named venue; this flag grants no rights or provider approval"
+        ),
+    )
+    display.add_argument("--duration-seconds", type=int, default=900)
+    display.add_argument("--port", type=int, default=8026)
+    display.add_argument(
+        "--replay",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="existing immutable offline recording, opened read-only; never captured",
+    )
     demo = commands.add_parser(
         "demo",
         help="generate and replay explicit synthetic markets and Hyperliquid context; no network",
@@ -820,11 +868,110 @@ async def _serve(args) -> int:
         limit_concurrency=128,
         timeout_keep_alive=5,
     )
-    await uvicorn.Server(config).serve()
+    server = uvicorn.Server(config)
+    await server.serve()
+    if not server.started:
+        raise RuntimeError("service_startup_failed")
     return COMPLETE
 
 
+async def _display(args) -> int:
+    import logging
+
+    import uvicorn
+
+    from .api import create_app
+    from .display_profile import DISPLAY_VENUES, DisplayProfile
+    from .runtime import TerminalRuntime
+
+    if not 1 <= args.port <= 65535:
+        raise ValueError("display port must be 1..65535")
+    if not 1 <= args.duration_seconds <= 3600:
+        raise ValueError("display duration must be 1..3600 seconds")
+    if args.authored:
+        if args.primary is not None or args.confirm_personal_display:
+            raise ValueError(
+                "authored display does not accept public authorization options"
+            )
+        venues = DISPLAY_VENUES
+        primary = "kraken:spot-v2:spot:BTC/USD"
+    else:
+        if (
+            not args.authorized_venue
+            or not args.primary
+            or not args.confirm_personal_display
+        ):
+            raise ValueError(
+                "public display requires named venues, exact primary and rights attestation"
+            )
+        venues = tuple(args.authorized_venue)
+        primary = args.primary
+    if any(not path.is_dir() for path in args.replay):
+        raise ValueError("display replay requires an existing recording directory")
+    if args.replay:
+        _dependencies()
+    fixture = None
+    if args.authored:
+        from tools.display_fixture import AuthoredMarkets
+        from tools.loopback import deny_network
+
+        deny_network()
+        fixture = AuthoredMarkets()
+    profile = DisplayProfile(
+        venues, primary, duration_seconds=args.duration_seconds, fixture=fixture
+    )
+    runtime = None
+    previous_logging = logging.root.manager.disable
+    # Native transport failures are bounded status DTOs, never payload logs.
+    logging.disable(logging.CRITICAL)
+    try:
+        runtime = TerminalRuntime(display=profile, captures=args.replay, max_sessions=4)
+        app = create_app(runtime, allowed_origins=(f"http://127.0.0.1:{args.port}",))
+        config = uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=args.port,
+            workers=1,
+            access_log=False,
+            log_config=None,
+            log_level="critical",
+            ws_max_size=4096,
+            ws_max_queue=16,
+            limit_concurrency=32,
+            timeout_keep_alive=5,
+        )
+        _emit(
+            {
+                "command": "display",
+                "display_only": True,
+                "synthetic": profile.synthetic,
+                "label": (
+                    "SYNTHETIC / AUTHORED — not live market evidence"
+                    if profile.synthetic
+                    else "Operator-attested personal display — no provider approval implied"
+                ),
+                "url": f"http://127.0.0.1:{args.port}",
+            }
+        )
+        server = uvicorn.Server(config)
+        await server.serve()
+        if not server.started:
+            raise RuntimeError("display_service_unavailable")
+        return COMPLETE
+    finally:
+        try:
+            try:
+                if runtime is not None:
+                    await runtime.close()
+            finally:
+                await profile.close()
+        finally:
+            logging.disable(previous_logging)
+
+
 async def _dispatch(args) -> int:
+    if args.command == "display":
+        return await _display(args)
     if args.command == "serve":
         return await _serve(args)
     if args.command == "record" and not args.network:
@@ -856,7 +1003,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "status": "failure",
                 "complete": False,
                 "error_type": type(exc).__name__,
-                "error": str(exc)[:4096],
+                "error": (
+                    "display_service_unavailable"
+                    if args.command == "display"
+                    else str(exc)[:4096]
+                ),
             },
             error=True,
         )

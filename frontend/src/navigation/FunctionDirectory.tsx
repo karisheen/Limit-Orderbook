@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Search } from 'lucide-react';
 import { matchDirectory } from './commands';
 import type { DirectoryEntry, ShellCommand } from './commands';
+import { displayOnly } from '../display-mode';
 import './directory.css';
 
 const INTERACTIVE_CONTEXT = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="combobox"],[role="searchbox"],[role="application"],canvas,.canvas-host,.chart-panel,.m4-charts,.price-chart,[data-pane],[data-interaction-pane]';
@@ -31,7 +32,21 @@ export function FunctionDirectory({ onCommand, chartAvailable, scope }: {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const id = useId();
-  const results = useMemo(() => open && page === 'search' ? matchDirectory(query, chartAvailable) : [], [open, page, query, chartAvailable]);
+  const results = useMemo(() => {
+    if (!open || page !== 'search') return [];
+    const matches = matchDirectory(query, chartAvailable);
+    if (!displayOnly) return matches;
+    return matches.filter(({ action }) => {
+      if (action.kind === 'destination') return action.destination !== 'simulation' && action.destination !== 'research';
+      if (action.kind === 'panel') return action.tab === 'analytics' || action.tab === 'context';
+      if (action.kind === 'control') return action.control !== 'docket' && action.control !== 'recordings';
+      return true;
+    }).map(entry => entry.id === 'destination-capture'
+      ? { ...entry, label: 'Replay', description: 'Offline demo and registered replay source controls' }
+      : entry.id === 'panel-analytics'
+        ? { ...entry, description: 'Microstructure · inspect read-only native metrics and their eligibility' }
+        : entry);
+  }, [open, page, query, chartAvailable]);
   const selected = Math.min(active, Math.max(0, results.length - 1));
 
   const show = useCallback((from: HTMLElement | null) => {
@@ -144,10 +159,12 @@ export function FunctionDirectory({ onCommand, chartAvailable, scope }: {
           <input ref={input} id={`${id}-search`} type="text" role="combobox" autoComplete="off" spellCheck={false}
             aria-autocomplete="list" aria-expanded="true" aria-controls={`${id}-results`}
             aria-activedescendant={results[selected] ? `${id}-${results[selected].id}` : undefined}
-            aria-describedby={`${id}-guidance`} value={query} placeholder="Try trade delta, basis, costs, alerts…"
+            aria-describedby={`${id}-guidance`} value={query} placeholder={displayOnly ? 'Try trade delta, basis, analytics, source…' : 'Try trade delta, basis, costs, alerts…'}
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
             onChange={event => { setQuery(event.target.value); setActive(0); }} />
-          <p id={`${id}-guidance`}>Navigate or open a control. Recording, replay, paper trading and saved-layout operations still require their explicit controls.</p>
+          <p id={`${id}-guidance`}>{displayOnly
+            ? 'Display only · read-only market analysis. Choose a source or use explicit replay controls; layouts last only for this tab.'
+            : 'Navigate or open a control. Recording, replay, paper trading and saved-layout operations still require their explicit controls.'}</p>
         </div>
         <div className="directory-results" id={`${id}-results`} role="listbox" aria-label="Functions">
           {results.map((entry, index) => <div key={entry.id} id={`${id}-${entry.id}`} role="option" aria-label={entry.label}
@@ -189,9 +206,11 @@ export function FunctionDirectory({ onCommand, chartAvailable, scope }: {
         </dl>
         <h4>What a result does</h4>
         <p>Destinations return to your workspace. Workflow results focus a specific tab or study control. Chart choices appear only when the grid contains a chart. A study result does not enable the study or switch its candle source.</p>
-        <p>Every grid preset result opens Layout preset. Choose the preset there to apply it. Saved layouts opens the existing save, load, rename and delete controls; it never performs those operations itself.</p>
+        <p>Every grid preset result opens Layout preset. Choose the preset there to apply it. Saved layouts opens the existing save, load, rename and delete controls; it never performs those operations itself.{displayOnly && ' Display-only layouts and preferences last only for this tab.'}</p>
         <p>Instrument search opens the watchlist. Select an exact native instrument there. Display settings opens Theme and Chart layers; it does not change either on entry.</p>
-        <p>Chart navigation shortcuts remain local to the focused chart. Use its visible help and controls. Replay transport, recording, paper orders and recovery actions are available only on their explicit controls.</p>
+        <p>{displayOnly
+          ? 'Chart navigation shortcuts remain local to the focused chart. Use its visible help and controls. Replay transport uses explicit controls; Source selection switches between live display, offline demo and registered immutable replay.'
+          : 'Chart navigation shortcuts remain local to the focused chart. Use its visible help and controls. Replay transport, recording, paper orders and recovery actions are available only on their explicit controls.'}</p>
         <button type="button" onClick={() => setPage('search')}>Back to functions</button>
       </section>}
       </>}

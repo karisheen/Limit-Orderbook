@@ -1,0 +1,53 @@
+"""Pure synthetic price paths shared by native wire and independent venue bars.
+
+These are authored quote-unit prices, not observations, forecasts or listing claims.
+No randomness, provider data, storage or process-local hash affects the path.
+"""
+
+from math import sin, tau
+
+from src.workstation.instruments import Instrument
+
+
+_PRICES = {
+    "BTC": 95_000,
+    "ETH": 3_300,
+    "SOL": 145,
+    "BCH": 450,
+    "LTC": 95,
+    "BNB": 650,
+    "AAVE": 220,
+    "XMR": 180,
+    "ZEC": 65,
+    "QNT": 110,
+    "COMP": 58,
+    "DASH": 45,
+}
+AUTHORED_BASES = tuple(_PRICES)
+_VENUE_OFFSET = {"kraken": 0, "coinbase": 2, "binance-us": -3, "hyperliquid": 4}
+_QUOTE_OFFSET = {"USD": 0, "USDT": -2, "USDC": 3}
+
+
+def base_price(instrument: Instrument, second: int) -> int:
+    """Central price in whole quote units at a Unix second; never a trade or BBO.
+
+    Asset-scale waves have independent phases and both rising and falling stretches.
+    Venue and quote offsets distinguish exact products without asserting FX parity.
+    Integer rounding keeps every authored spot tick and the native HL price exception.
+    """
+    symbol = instrument.base.ticker
+    anchor = _PRICES[symbol]
+    phase = sum((index + 1) * ord(char) for index, char in enumerate(symbol))
+    slow = sin(tau * ((second + phase * 17) % 10_813) / 10_813)
+    medium = sin(tau * ((second + phase * 3) % 727) / 727)
+    quick = sin(tau * ((second + phase) % 113) / 113)
+    offset = _VENUE_OFFSET[instrument.venue] + _QUOTE_OFFSET[instrument.quote.ticker]
+    return round(
+        anchor * (1 + offset / 10_000 + 0.008 * slow + 0.0025 * medium)
+        + max(1.15, anchor * 0.00012) * quick
+    )
+
+
+def price_step(instrument: Instrument) -> int:
+    """Whole-unit ladder spacing, divisible by every authored native price tick."""
+    return 2 if instrument.base.ticker == "BTC" else 1

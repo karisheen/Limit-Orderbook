@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ApiError, combineCatalog, errorMessage, MUTATION_TIMEOUT_MS, REQUEST_TIMEOUT_MS, request, requestCatalog, selectedCatalogPath, streamUrl } from './api';
 import type { Catalog, Costs, CostInput, Frame, Mode, ReplayAction, VisualGrid, VisualizationInput, VisualizationAck, GroupedLadder, LadderInput, ProposalRisk, ProposalRiskInput } from './api';
@@ -6,11 +6,54 @@ import type { CatalogSnapshot } from './api';
 import { startupSource } from './workspace';
 import type { WorkspacePreferences } from './workspace';
 import { initialLiveInstrument, instrumentSelectionRefusal } from './instrument-metadata';
+import { displayOnly } from './display-mode';
 
 export interface ConnectionOptions { mode: Mode; source_id?: string; instrument_id?: string }
 interface Presentation { frame: Frame; receivedAt: number; acknowledge: boolean }
 interface SessionScope { active: boolean; connected: boolean; sessionId: string | null; sourceId: string | null }
 interface Mutation { scope: SessionScope; controller: AbortController; deferred: Presentation | null; instrumentId?: string }
+
+function displayBudgetReason(frame: Frame, receivedAt: number, now: number, instrumentId = frame.selection.instrument_id): string | null {
+  if (!frame.source.display_only || frame.source.mode !== 'live') return null;
+  const budget = frame.budget;
+  if (!budget) return 'Display budget is unavailable.';
+  if (budget.state !== 'open') return `Display budget is ${budget.state}.`;
+  if (budget.remaining_seconds * 1000 <= Math.max(0, now - receivedAt)) return 'Display budget has expired.';
+  const separator = instrumentId?.indexOf(':') ?? -1;
+  const venue = instrumentId && separator >= 0 ? instrumentId.slice(0, separator) : null;
+  return venue && budget.blocked[venue] ? `Display access for ${venue} is blocked: ${budget.blocked[venue]}.` : null;
+}
+
+/** Withhold expired values without rewriting the server's sampled budget. */
+function displayFrame(presentation: Presentation, now: number): Frame {
+  const frame = presentation.frame;
+  if (!frame.source.display_only || frame.source.mode !== 'live') return frame;
+  const reason = displayBudgetReason(frame, presentation.receivedAt, now) ??
+    (frame.status === 'unavailable' || frame.status === 'error' ? frame.error ?? 'Live display evidence is unavailable.' : null);
+  let monitor = frame.monitor;
+  if (monitor && monitor.rows.some(row => displayBudgetReason(frame, presentation.receivedAt, now, row.instrument_id))) {
+    const state = displayBudgetReason(frame, presentation.receivedAt, now, null) ? 'unavailable' as const : 'blocked' as const;
+    monitor = { ...monitor, rows: monitor.rows.map(row => {
+      const rowReason = displayBudgetReason(frame, presentation.receivedAt, now, row.instrument_id);
+      return rowReason ? { ...row, state, reason: rowReason, touch: null, context: null } : row;
+    }) };
+  }
+  if (!reason && monitor === frame.monitor) return frame;
+  return {
+    ...frame,
+    ...(reason ? {
+      status: frame.status === 'error' ? 'error' as const : 'unavailable' as const,
+      book: null, analytics: null,
+      health: { ready: false, reasons: [reason] },
+      market_readiness: frame.market_readiness?.map(row => ({
+        ...row,
+        book: { ...row.book, state: 'unavailable' as const, eligible: false, reasons: [reason] },
+        trades: { ...row.trades, state: 'unavailable' as const, eligible: false, reasons: [reason] },
+      })),
+    } : {}),
+    ...(monitor !== frame.monitor ? { monitor } : {}),
+  };
+}
 
 export interface TerminalController {
   catalog: Catalog | null;
@@ -28,6 +71,7 @@ export interface TerminalController {
   reconnect: () => void;
   select: (instrumentId: string) => Promise<void>;
   compare: (instrumentId: string, enabled: boolean, scope?: 'market' | 'context') => Promise<boolean>;
+  watch: (instrumentIds: string[]) => Promise<boolean>;
   replay: (action: ReplayAction, payload?: Record<string, unknown>) => Promise<void>;
   resumePaper: (runId: string, signal: AbortSignal) => Promise<Frame>;
   workflow: <T extends object>(path: string, input: object, signal: AbortSignal, onReceive?: (receivedAtMs: number) => void, owner?: string | AbortSignal) => Promise<T>;
@@ -51,17 +95,39 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
   const [selectionMode, setSelectionMode] = useState<Mode>('demo');
   const [requestedInstrumentId, setRequestedInstrumentId] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
+  const [availabilityNow, setAvailabilityNow] = useState(0);
   const startup = useRef({ preferences: initialPreferences, search: window.location.search });
   const options = useRef<ConnectionOptions>({ mode: 'demo' });
   const sourceResolved = useRef(false);
   const [preferenceNotice, setPreferenceNotice] = useState<string | null>(null);
   const queries = useRef(new Map<string | AbortSignal, AbortController>());
   const current = useRef<Frame | null>(null);
+  const currentReceivedAt = useRef(0);
   const socket = useRef<WebSocket | null>(null);
   const lifecycle = useRef<SessionScope | null>(null);
   const actionPending = useRef<Mutation | null>(null);
   const retries = useRef(0);
-  const reconnect = useCallback(() => { retries.current = 0; setRevision(value => value + 1); }, []);
+  const retire = useCallback(() => {
+    const scope = lifecycle.current;
+    if (scope) { scope.active = false; scope.connected = false; }
+    current.current = null;
+    for (const controller of queries.current.values()) controller.abort();
+    queries.current.clear();
+    actionPending.current?.controller.abort();
+    actionPending.current = null;
+    socket.current?.close(1000, 'Session replaced');
+  }, []);
+  const reconnect = useCallback(() => {
+    retire();
+    retries.current = 0;
+    flushSync(() => {
+      setPresentation(null);
+      setBusy(false);
+      setSelectionPending(true);
+      setConnection('Connecting');
+      setRevision(value => value + 1);
+    });
+  }, [retire]);
 
   useEffect(() => {
     const scope: SessionScope = { active: true, connected: false, sessionId: null, sourceId: null };
@@ -116,7 +182,7 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
       // Keep only an unchanged owner's completed display during the retry delay.
       // It is historical: queries/actions lose current ownership below, connection
       // gates revoke freshness, and replacement setup clears it before admission.
-      invalidate(scope.connected && actionPending.current?.scope !== scope);
+      invalidate(!displayOnly && !current.current?.source.display_only && scope.connected && actionPending.current?.scope !== scope);
       clearTimeout(watchdogTimer);
       clearTimeout(catalogTimer);
       setConnection('Disconnected · reconnecting');
@@ -169,7 +235,8 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
       }
     };
     const accept = (next: Presentation) => {
-      if (!scope.active || reconnecting || next.frame.session_id !== scope.sessionId) return;
+      if (!scope.active || reconnecting || next.frame.session_id !== scope.sessionId ||
+        next.frame.source.id !== scope.sourceId || next.frame.source.mode !== options.current.mode) return;
       if (options.current.instrument_id && next.frame.selection.instrument_id !== options.current.instrument_id) return;
       const mutation = actionPending.current;
       const prior = mutation?.scope === scope ? mutation.deferred?.frame ?? current.current : current.current;
@@ -183,6 +250,7 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
         return;
       }
       current.current = next.frame;
+      currentReceivedAt.current = next.receivedAt;
       options.current.instrument_id = next.frame.selection.instrument_id ?? undefined;
       setRequestedInstrumentId(next.frame.selection.instrument_id);
       setSelectionPending(false);
@@ -199,7 +267,10 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
         if (!scope.active) return;
         setCatalog(nextCatalog);
         if (!sourceResolved.current) {
-          const resolved = startupSource(nextCatalog, startup.current.preferences, startup.current.search);
+          const profile = displayOnly || nextCatalog.sources.some(item => item.display_only);
+          const resolved = startupSource(nextCatalog, profile
+            ? { source: null, sourceExplicit: false, instrument: '' }
+            : startup.current.preferences, startup.current.search);
           options.current = resolved.options;
           setPreferenceNotice(resolved.notice);
           sourceResolved.current = true;
@@ -215,9 +286,15 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
         readingCatalog = false;
         if (!scope.active) return;
         setCatalog(previous => combineCatalog(nextCatalog, sourceCatalog, previous));
+        if (options.current.mode === 'live' && !options.current.instrument_id && (displayOnly || preferred.display_only)) {
+          if (!preferred.display_primary) throw new ApiError('The display source has no requested exact primary. Choose an exact market explicitly; no substitute was selected.', 409);
+          options.current.instrument_id = preferred.display_primary;
+          setRequestedInstrumentId(preferred.display_primary);
+        }
         const requestedId = options.current.instrument_id;
         const requested = sourceCatalog.instruments.find(item => item.instrument_id === requestedId);
-        if (preferred.directory_state === 'loading' && (!requestedId || !requested) || preferred.status === 'loading') {
+        const onDemandDemo = preferred.display_only && preferred.mode === 'demo' && preferred.on_demand;
+        if (preferred.directory_state === 'loading' && (!requestedId || !requested) || preferred.status === 'loading' && !onDemandDemo) {
           awaitingCatalog = true;
           setConnection('Waiting for catalog');
           setPreferenceNotice('Market details are loading. No primary was substituted. You may deliberately choose an eligible exact market.');
@@ -225,7 +302,7 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
           scheduleCatalogRefresh();
           return;
         }
-        if (preferred.status !== 'ready') {
+        if (preferred.status !== 'ready' && !(onDemandDemo && preferred.status === 'loading')) {
           throw new ApiError(`Requested ${preferred.mode} source ${sourceId} is ${preferred.status}${preferred.reasons.length ? `: ${preferred.reasons.join('; ')}` : ''}. Choose a source explicitly; no substitution was made.`, 409);
         }
         const refusal = requestedId ? instrumentSelectionRefusal(requestedId, requested, options.current.mode) : null;
@@ -251,12 +328,9 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
         clearTimeout(creationTimer);
         scope.sessionId = first.session_id;
         if (!scope.active || reconnecting) { closeSession(first.session_id); return; }
-        scope.sourceId = first.source.id;
-        options.current.source_id = first.source.id;
-        options.current.mode = first.source.mode;
         // Startup already loaded this exact source once; do not immediately
         // download/revalidate it again before opening the presentation stream.
-        if (first.source.id !== sourceId) throw new ApiError('Created session belongs to an unexpected source.', 409);
+        if (first.source.id !== sourceId || first.source.mode !== options.current.mode) throw new ApiError('Created session belongs to an unexpected source.', 409);
         if (options.current.instrument_id && first.selection.instrument_id !== options.current.instrument_id) {
           throw new ApiError('Created session did not preserve the requested exact primary. No substitute is displayed.', 409);
         }
@@ -279,6 +353,7 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
             if (typeof event.data !== 'string' || event.data.length > 2_000_000) throw new Error('Invalid or oversized presentation frame');
             const next = JSON.parse(event.data) as Frame;
             if (next.version !== '1' || next.type !== 'frame' || next.session_id !== scope.sessionId ||
+              next.source.id !== scope.sourceId || next.source.mode !== options.current.mode ||
               !/^\d+$/.test(next.generation) || !/^\d+$/.test(next.frame_id)) throw new Error('Unsupported presentation frame');
             lastReceivedAt = receivedAt;
             armWatchdog();
@@ -387,6 +462,15 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
   }, [presentation]);
 
+  useEffect(() => {
+    if (!presentation) return;
+    const frame = presentation.frame;
+    if (!frame.source.display_only || frame.source.mode !== 'live' || frame.budget?.state !== 'open') return;
+    const remaining = presentation.receivedAt + frame.budget.remaining_seconds * 1000 - performance.now();
+    const timer = window.setTimeout(() => setAvailabilityNow(performance.now()), Math.max(0, Math.ceil(remaining)) + 1);
+    return () => clearTimeout(timer);
+  }, [presentation]);
+
   const mutate = useCallback(async (path: string, payload: Record<string, unknown>, signal?: AbortSignal): Promise<Frame | null> => {
     const active = current.current;
     const scope = lifecycle.current;
@@ -415,13 +499,17 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
       const next = await request<Frame>(path, { session_id: active.session_id, generation: active.generation, ...payload },
         ownedSignal, undefined, value => { receivedAt = value; });
       if (ownedSignal.aborted || actionPending.current !== operation || !scope.active || current.current?.session_id !== active.session_id) return null;
-      if (next.session_id !== active.session_id || operation.instrumentId && next.selection.instrument_id !== operation.instrumentId) {
+      if (next.session_id !== active.session_id ||
+        operation.instrumentId && next.selection.instrument_id !== operation.instrumentId ||
+        path === '/display/watch' && (next.source.id !== active.source.id || next.source.mode !== active.source.mode ||
+          next.selection.instrument_id !== active.selection.instrument_id)) {
         throw new ApiError('Mutation response did not preserve the requested exact primary. No substitute is displayed.', 409);
       }
       const prior = current.current;
       if (BigInt(next.generation) < BigInt(prior.generation) ||
         (next.generation === prior.generation && BigInt(next.frame_id) < BigInt(prior.frame_id))) return null;
       current.current = next;
+      currentReceivedAt.current = receivedAt;
       options.current.instrument_id = next.selection.instrument_id ?? undefined;
       setRequestedInstrumentId(next.selection.instrument_id);
       setPresentation({ frame: next, receivedAt, acknowledge: false });
@@ -442,6 +530,7 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
           (BigInt(deferred.frame.generation) > BigInt(prior.generation) ||
             (deferred.frame.generation === prior.generation && BigInt(deferred.frame.frame_id) >= BigInt(prior.frame_id)))) {
           current.current = deferred.frame;
+          currentReceivedAt.current = deferred.receivedAt;
           options.current.instrument_id = deferred.frame.selection.instrument_id ?? undefined;
           setRequestedInstrumentId(deferred.frame.selection.instrument_id);
           setPresentation(deferred);
@@ -492,6 +581,22 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     const ids = scope === 'market' ? next.selection.comparison_ids : next.selection.context_ids;
     return ids !== undefined && ids.includes(instrumentId) === enabled;
   }, [mutate]);
+  const watch = useCallback(async (instrumentIds: string[]): Promise<boolean> => {
+    const active = current.current;
+    if (!active?.source.display_only || active.source.mode !== 'live') return false;
+    const expected = [...instrumentIds];
+    const next = await mutate('/display/watch', { instrument_ids: expected });
+    const latest = current.current;
+    if (!next || !lifecycle.current?.active || !lifecycle.current.connected || !latest || latest.session_id !== next.session_id) return false;
+    const rows = next.monitor?.rows;
+    const currentRows = latest.monitor?.rows;
+    const confirmed = next.status === 'live' && latest.status === 'live' &&
+      !displayBudgetReason(latest, currentReceivedAt.current, performance.now(), null) &&
+      rows !== undefined && rows.length === expected.length && rows.every((row, index) => row.instrument_id === expected[index]) &&
+      currentRows !== undefined && currentRows.length === expected.length && currentRows.every((row, index) => row.instrument_id === expected[index]);
+    if (!confirmed) setError('The requested exact quote watch list was not confirmed. No automatic retry was made.');
+    return confirmed;
+  }, [mutate]);
   const replay = useCallback(async (action: ReplayAction, payload: Record<string, unknown> = {}) => { await mutate('/replay', { action, ...payload }); }, [mutate]);
   const resumePaper = useCallback(async (runId: string, signal: AbortSignal): Promise<Frame> => {
     const next = await mutate('/paper/resume', { run_id: runId }, signal);
@@ -499,6 +604,7 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     return next;
   }, [mutate]);
   const source = useCallback((mode: Mode, sourceId: string) => {
+    retire();
     sourceResolved.current = true;
     setPreferenceNotice(null);
     // Source changes discard foreign identities. Live startup resolves an exact
@@ -510,19 +616,24 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
       setRequestedInstrumentId(null);
       setSelectionPending(true);
       setPresentation(null);
+      setBusy(false);
+      setConnection('Connecting');
       setRevision(value => value + 1);
     });
-  }, []);
+  }, [retire]);
   const query = useCallback(async <T extends object>(path: string, input: object, signal: AbortSignal, onReceive?: (receivedAtMs: number) => void, owner: string | AbortSignal = path, timeoutMs = 10_000): Promise<T> => {
     const active = current.current;
-    if (!active || !lifecycle.current?.connected || active.status === 'seeking' || actionPending.current?.instrumentId ||
+    if (!active || !lifecycle.current?.active || !lifecycle.current.connected || active.status === 'seeking' ||
+      displayBudgetReason(active, currentReceivedAt.current, performance.now()) || actionPending.current?.instrumentId ||
       options.current.instrument_id && active.selection.instrument_id !== options.current.instrument_id) throw new ApiError('No current presentation is available for this query.', 409);
     queries.current.get(owner)?.abort();
     const controller = new AbortController();
     queries.current.set(owner, controller);
     try {
       const result = await request<T>(path, { session_id: active.session_id, generation: active.generation, ...input }, AbortSignal.any([signal, controller.signal]), undefined, onReceive, { timeoutMs });
-      if (controller.signal.aborted || !lifecycle.current?.connected || current.current?.session_id !== active.session_id || current.current.generation !== active.generation ||
+      if (controller.signal.aborted || !lifecycle.current?.active || !lifecycle.current.connected ||
+        current.current?.session_id !== active.session_id || current.current.generation !== active.generation ||
+        displayBudgetReason(current.current, currentReceivedAt.current, performance.now()) ||
         options.current.instrument_id && active.selection.instrument_id !== options.current.instrument_id || ('generation' in result && result.generation !== active.generation)) {
         throw new ApiError('Response belongs to obsolete source, selection or replay evidence. Request again.', 409);
       }
@@ -543,8 +654,9 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
 
   const displayed = !selectionPending && presentation &&
     (!requestedInstrumentId || presentation.frame.selection.instrument_id === requestedInstrumentId) ? presentation : null;
-  return { catalog, catalogError, metadataError, preferenceNotice, frame: displayed?.frame ?? null,
+  const frame = useMemo(() => displayed ? displayFrame(displayed, Math.max(availabilityNow, performance.now())) : null, [displayed, availabilityNow]);
+  return { catalog, catalogError, metadataError, preferenceNotice, frame,
     frameReceivedAt: displayed?.receivedAt ?? null,
-    connection, error, busy, selectionPending, selectionMode, requestedInstrumentId, reconnect, select, compare, replay,
+    connection, error, busy, selectionPending, selectionMode, requestedInstrumentId, reconnect, select, compare, watch, replay,
     resumePaper, workflow, source, costs, visualization, acknowledgeVisualization, ladder, proposalRisk };
 }

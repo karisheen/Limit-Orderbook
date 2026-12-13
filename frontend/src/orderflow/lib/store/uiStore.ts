@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { applyTheme, DEFAULT_THEME, type Theme } from "@/lib/theme";
 import type { HeatmapSettings, PanelVisibility } from "@/lib/types/market";
+import { displayOnly } from "../../../display-mode";
 
 
 export type FootprintMode = "bidask" | "delta" | "volume";
@@ -99,7 +100,15 @@ export const useUIStore = create<UIStore>()(
     {
       name: "limit-orderbook.orderflow.ui-preferences",
       version: 3,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => {
+        if (!displayOnly) return localStorage;
+        let value: string | null = null;
+        return {
+          getItem: () => value,
+          setItem: (_key: string, next: string) => { value = next; },
+          removeItem: () => { value = null; },
+        };
+      }),
       // Hydrated manually after mount to keep SSR markup stable.
       skipHydration: true,
       partialize: (state) => ({

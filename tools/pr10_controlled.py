@@ -16,14 +16,12 @@ import ctypes
 from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
-import ipaddress
 import json
 import math
 import os
 from pathlib import Path
 import resource
 import shutil
-import socket
 import stat
 import sys
 import threading
@@ -31,6 +29,8 @@ import time
 from urllib.parse import parse_qs, urlsplit
 import zlib
 import weakref
+
+from tools.loopback import deny_network
 
 ROOT = Path(__file__).resolve().parents[1]
 LABEL = "SYNTHETIC / CONTROLLED · authored Kraken inputs · NOT live market evidence"
@@ -78,38 +78,6 @@ def private_state(path):
     else:
         path.mkdir(mode=0o700)
     return path
-
-
-def deny_network():
-    def loopback(host):
-        try:
-            return ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            return False
-
-    def audit(event, args):
-        if event in {
-            "socket.gethostbyname",
-            "socket.gethostbyaddr",
-            "socket.getaddrinfo",
-        }:
-            if args[0] is not None and not loopback(args[0]):
-                raise PermissionError("CONTROLLED fixture denies external DNS")
-        elif event in {"socket.connect", "socket.bind", "socket.sendto"}:
-            sock, address = args[0], args[-1]
-            if sock.family in {socket.AF_INET, socket.AF_INET6}:
-                if not isinstance(address, tuple) or not loopback(address[0]):
-                    raise PermissionError(
-                        "CONTROLLED fixture denies non-loopback socket"
-                    )
-            elif event != "socket.bind":
-                raise PermissionError(
-                    "CONTROLLED fixture denies external socket endpoints"
-                )
-        elif event == "socket.getnameinfo" and not args[1] & socket.NI_NUMERICHOST:
-            raise PermissionError("CONTROLLED fixture denies reverse DNS")
-
-    sys.addaudithook(audit)
 
 
 def encoded(value):

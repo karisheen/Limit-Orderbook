@@ -70,6 +70,61 @@ def _touch(
     return QuoteUpdate(str(instrument.instrument_id), "touch", channel, stamp, values)
 
 
+def validate_quote_instrument(instrument: Instrument) -> bool:
+    """Validate native metadata; report whether it can acquire a quote feed.
+
+    Verified but unavailable products remain suitable for catalog visibility.
+    No transport requests or connection-scoped state are allocated here.
+    """
+    if not isinstance(instrument, Instrument):
+        raise ValueError("invalid quote instrument")
+    if instrument.metadata_status != "verified" or instrument.lot_size is None:
+        raise ValueError("quote metadata unavailable")
+    family = (instrument.venue, instrument.api_family, instrument.market_type)
+    if family not in (
+        ("kraken", "spot-v2", "spot"),
+        ("coinbase", "advanced-trade", "spot"),
+        ("binance-us", "spot-v3", "spot"),
+        ("hyperliquid", "info", "perpetual"),
+        ("hyperliquid", "info", "spot"),
+    ):
+        raise ValueError("unsupported quote family")
+    symbol = instrument.native_symbol
+    if instrument.instrument_id != (
+        f"{instrument.venue}:{instrument.api_family}:{instrument.market_type}:{symbol}"
+    ):
+        raise ValueError("invalid quote instrument identity")
+    if instrument.venue == "hyperliquid":
+        if instrument.market_type == "perpetual":
+            valid = instrument.dex_namespace == "default" and (
+                re.fullmatch(r"[A-Za-z0-9]+", symbol, re.ASCII) is not None
+            )
+        else:
+            valid = instrument.dex_namespace in (None, "spot") and (
+                symbol == "PURR/USDC"
+                or re.fullmatch(r"@[1-9][0-9]*", symbol, re.ASCII) is not None
+            )
+        if not valid:
+            raise ValueError("unsupported Hyperliquid quote identity")
+    else:
+        pattern = {
+            "kraken": r"[A-Z0-9]+/[A-Z0-9]+",
+            "coinbase": r"[A-Z0-9]+-[A-Z0-9]+",
+            "binance-us": r"[A-Z0-9]+",
+        }[instrument.venue]
+        if re.fullmatch(pattern, symbol, re.ASCII) is None:
+            raise ValueError("invalid native quote symbol")
+    if instrument.venue == "coinbase" and symbol.endswith("-USDC"):
+        # Unified-book aliases do not identify independent native liquidity.
+        # Distinct exceptions require a separately documented admission.
+        raise ValueError("unsupported Coinbase unified alias")
+    return (
+        instrument.status == "active"
+        and instrument.data_access not in ("blocked", "unsupported")
+        and (instrument.venue == "hyperliquid" or instrument.tick_size is not None)
+    )
+
+
 class QuoteProtocol:
     """One fresh decoder per physical connection, scoped to verified metadata."""
 
@@ -83,57 +138,9 @@ class QuoteProtocol:
         identities: set[str] = set()
         venue: str | None = None
         for instrument in instruments:
-            if not isinstance(instrument, Instrument):
-                raise ValueError("invalid quote instrument")
-            if (
-                instrument.metadata_status != "verified"
-                or instrument.status != "active"
-                or not instrument.streamable
-                or instrument.data_access in ("blocked", "unsupported")
-                or instrument.lot_size is None
-            ):
+            if not validate_quote_instrument(instrument):
                 raise ValueError("quote metadata unavailable")
-            family = (instrument.venue, instrument.api_family, instrument.market_type)
-            if family not in (
-                ("kraken", "spot-v2", "spot"),
-                ("coinbase", "advanced-trade", "spot"),
-                ("binance-us", "spot-v3", "spot"),
-                ("hyperliquid", "info", "perpetual"),
-                ("hyperliquid", "info", "spot"),
-            ):
-                raise ValueError("unsupported quote family")
             symbol = instrument.native_symbol
-            if instrument.instrument_id != (
-                f"{instrument.venue}:{instrument.api_family}:"
-                f"{instrument.market_type}:{symbol}"
-            ):
-                raise ValueError("invalid quote instrument identity")
-            if instrument.venue == "hyperliquid":
-                if instrument.market_type == "perpetual":
-                    valid = instrument.dex_namespace == "default" and (
-                        re.fullmatch(r"[A-Za-z0-9]+", symbol, re.ASCII) is not None
-                    )
-                else:
-                    valid = instrument.dex_namespace in (None, "spot") and (
-                        symbol == "PURR/USDC"
-                        or re.fullmatch(r"@[1-9][0-9]*", symbol, re.ASCII) is not None
-                    )
-                if not valid:
-                    raise ValueError("unsupported Hyperliquid quote identity")
-            else:
-                pattern = {
-                    "kraken": r"[A-Z0-9]+/[A-Z0-9]+",
-                    "coinbase": r"[A-Z0-9]+-[A-Z0-9]+",
-                    "binance-us": r"[A-Z0-9]+",
-                }[instrument.venue]
-                if re.fullmatch(pattern, symbol, re.ASCII) is None:
-                    raise ValueError("invalid native quote symbol")
-                if instrument.tick_size is None:
-                    raise ValueError("quote tick unavailable")
-            if instrument.venue == "coinbase" and symbol.endswith("-USDC"):
-                # Unified-book aliases do not identify independent native liquidity.
-                # Distinct exceptions require a separately documented admission.
-                raise ValueError("unsupported Coinbase unified alias")
             if (
                 venue is not None
                 and venue != instrument.venue

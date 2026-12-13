@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { displayOnly } from '../display-mode';
 import type { ReactNode, RefObject } from 'react';
 import type { Destination } from '../navigation/commands';
 import type { TerminalIncident } from '../terminal-incident';
@@ -83,7 +84,8 @@ export function SystemWorkbench({ navigate, diagnosticsRef, exactCausesRef, prov
   const book = usable && evidence.bookObserved ? frame?.book : null;
   const analytics = usable && frame?.analytics?.instrument_id === frame?.selection.instrument_id ? frame?.analytics : null;
   const trade = analytics?.tape.find(print => !print.trade.is_subscription_history);
-  const sourceLabel = terminalSourceLabel(frame?.source);
+  const sourceLabel = displayOnly && frame?.source.mode === 'live' && !frame.source.synthetic
+    ? 'Personal live display' : terminalSourceLabel(frame?.source);
   const bookState = !usable ? 'Unavailable' : !book ? 'Unobserved' : !frame?.health.ready ? 'Observed · degraded' : 'Observed · native scope only';
 
   return <ReasonPresentation.Provider value="diagnostic"><section className="native-task-page native-system-page native-surface" aria-label="System">
@@ -126,7 +128,7 @@ export function SystemWorkbench({ navigate, diagnosticsRef, exactCausesRef, prov
             <p className="sys-note"><strong>Next action:</strong> {nextAction(incident)}</p>
           </article>)}
         </section>
-        <SystemFrontiers navigate={navigate} />
+        {!displayOnly && <SystemFrontiers navigate={navigate} />}
         </div>
         <div className="sys-context">
         <section className="sys-section" aria-labelledby="sys-selected-heading">
@@ -176,6 +178,11 @@ export function SystemWorkbench({ navigate, diagnosticsRef, exactCausesRef, prov
           <p className="sys-note">File the exact owner, generation, frame, source, instrument, channel key, clock, ordinal and raw reason together. Book reference identity is not the browser owner; replay time is not a wall-clock date.</p>
         </details>
         </div>
+        {displayOnly ? <section className="sys-section sys-handoff" aria-label="Display-only navigation">
+          <h2>Display only</h2>
+          <p className="sys-note">Read-only market evidence. Recording, financial archives and simulation are unavailable. Data source switches between the authorized live display, synthetic demo and registered immutable replay.</p>
+          <div className="sys-actions"><button onClick={() => navigate('market')}>Market</button><button onClick={() => navigate('capture')}>Replay</button></div>
+        </section> :
         <section className="sys-section sys-handoff" aria-labelledby="sys-handoff-heading">
           <div className="sys-heading"><h2 id="sys-handoff-heading">Inspect with the owner</h2><span className="sys-kicker">Navigation only</span></div>
           <p className="sys-note sys-handoff-safety"><strong>No recovery or mutation runs here.</strong> Market recovery does not resume or revalue accounting. Inspect paper and capture state before any deliberate reselection.</p>
@@ -188,7 +195,7 @@ export function SystemWorkbench({ navigate, diagnosticsRef, exactCausesRef, prov
               <section><h3>Lost analytical history</h3><p className="sys-note">Analytical queue overflow is loss of analytical history and requires investigation of native ingestion; reconnecting cannot recover missing observations or fix capacity. Reselection starts fresh observed history, not recovery of the missing period, and resets analytical views. No automatic reset is performed; inspect paper and capture state before any deliberate reselection.</p></section>
             </div>
           </details>
-        </section>
+        </section>}
       </div>}
       {section === 'Channels' && <SystemChannels />}
       {section === 'Timing' && <SystemTiming />}
@@ -211,7 +218,7 @@ export function SystemWorkbench({ navigate, diagnosticsRef, exactCausesRef, prov
         }, null, 2)}</pre>}
       </details>
       <Details title="Exact instrument metadata" value={instrument ?? null} />
-      <Details title="Source & capture descriptor" value={frame?.source ?? null} />
+      <Details title={displayOnly ? 'Source descriptor' : 'Source & capture descriptor'} value={frame?.source ?? null} />
       <Details title="Session-pinned metadata identity" value={frame?.selection ?? null} />
       <Details title={frame?.telemetry.ingestion.length ? `Live ingestion evidence · ${frame.telemetry.ingestion.length} subscriptions` : 'Live ingestion evidence · unavailable / not observed'} value={frame?.telemetry.ingestion.length ? frame.telemetry.ingestion : null} />
     </details>
