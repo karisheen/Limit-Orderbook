@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ApiError, combineCatalog, errorMessage, MUTATION_TIMEOUT_MS, REQUEST_TIMEOUT_MS, request, requestCatalog, selectedCatalogPath, streamUrl } from './api';
 import type { Catalog, Costs, CostInput, Frame, Mode, ReplayAction, VisualGrid, VisualizationInput, VisualizationAck, GroupedLadder, LadderInput, ProposalRisk, ProposalRiskInput } from './api';
@@ -29,8 +29,10 @@ function displayBudgetReason(frame: Frame, receivedAt: number, now: number, inst
 function displayFrame(presentation: Presentation, now: number): Frame {
   const frame = presentation.frame;
   if (!frame.source.display_only || frame.source.mode !== 'live') return frame;
-  const reason = displayBudgetReason(frame, presentation.receivedAt, now) ??
-    (frame.status === 'unavailable' || frame.status === 'error' ? frame.error ?? 'Live display evidence is unavailable.' : null);
+  const globalReason = displayBudgetReason(frame, presentation.receivedAt, now, null);
+  const evidenceReason = frame.status === 'unavailable' || frame.status === 'error'
+    ? frame.error ?? 'Live display evidence is unavailable.' : null;
+  const reason = displayBudgetReason(frame, presentation.receivedAt, now) ?? evidenceReason;
   let monitor = frame.monitor;
   if (monitor && monitor.rows.some(row => displayBudgetReason(frame, presentation.receivedAt, now, row.instrument_id))) {
     const state = displayBudgetReason(frame, presentation.receivedAt, now, null) ? 'unavailable' as const : 'blocked' as const;
@@ -43,14 +45,19 @@ function displayFrame(presentation: Presentation, now: number): Frame {
   return {
     ...frame,
     ...(reason ? {
-      status: frame.status === 'error' ? 'error' as const : 'unavailable' as const,
+      // A primary venue refusal is not a session-wide refusal. Other approved
+      // markets retain their own readiness and can be deliberately selected.
+      status: globalReason && frame.status !== 'error' ? 'unavailable' as const : frame.status,
       book: null, analytics: null,
       health: { ready: false, reasons: [reason] },
-      market_readiness: frame.market_readiness?.map(row => ({
-        ...row,
-        book: { ...row.book, state: 'unavailable' as const, eligible: false, reasons: [reason] },
-        trades: { ...row.trades, state: 'unavailable' as const, eligible: false, reasons: [reason] },
-      })),
+      market_readiness: frame.market_readiness?.map(row => {
+        const rowReason = displayBudgetReason(frame, presentation.receivedAt, now, row.instrument_id) ?? evidenceReason;
+        return rowReason ? {
+          ...row,
+          book: { ...row.book, state: 'unavailable' as const, eligible: false, reasons: [rowReason] },
+          trades: { ...row.trades, state: 'unavailable' as const, eligible: false, reasons: [rowReason] },
+        } : row;
+      }),
     } : {}),
     ...(monitor !== frame.monitor ? { monitor } : {}),
   };
@@ -63,6 +70,7 @@ export interface TerminalController {
   preferenceNotice: string | null;
   frame: Frame | null;
   frameReceivedAt: number | null;
+  displayAccess: 'ended' | 'unavailable' | null;
   connection: string;
   error: string | null;
   busy: boolean;
@@ -657,8 +665,23 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
 
   const displayed = !selectionPending && presentation &&
     (!requestedInstrumentId || presentation.frame.selection.instrument_id === requestedInstrumentId) ? presentation : null;
-  const frame = useMemo(() => displayed ? displayFrame(displayed, Math.max(availabilityNow, performance.now())) : null, [displayed, availabilityNow]);
-  return { catalog, catalogError, metadataError, preferenceNotice, frame,
+  const { frame, displayAccess } = useMemo(() => {
+    if (!displayed) return { frame: null, displayAccess: null };
+    const now = Math.max(availabilityNow, performance.now());
+    const sampled = displayed.frame;
+    const budget = sampled.budget;
+    const refused = displayBudgetReason(sampled, displayed.receivedAt, now);
+    const displayAccess = !refused ? null : budget &&
+      (budget.state !== 'open' || budget.remaining_seconds * 1000 <= Math.max(0, now - displayed.receivedAt))
+      ? 'ended' as const : 'unavailable' as const;
+    return { frame: displayFrame(displayed, now), displayAccess };
+  }, [displayed, availabilityNow]);
+  useLayoutEffect(() => {
+    if (!displayAccess) return;
+    for (const controller of queries.current.values()) controller.abort();
+    queries.current.clear();
+  }, [displayAccess]);
+  return { catalog, catalogError, metadataError, preferenceNotice, frame, displayAccess,
     frameReceivedAt: displayed?.receivedAt ?? null,
     connection, error, busy, selectionPending, selectionMode, requestedInstrumentId, reconnect, select, compare, watch, replay,
     resumePaper, workflow, source, costs, visualization, acknowledgeVisualization, ladder, proposalRisk };

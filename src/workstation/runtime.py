@@ -66,6 +66,7 @@ from .recording import (
 )
 from .replay import ReplayClock, ReplayPacer, ReplaySession, ReplaySource
 from .subscriptions import SubscriptionLease, SubscriptionRegistry, SubscriptionStatus
+from .transport import PublicTransportError
 from .visuals import VisualHistory, grouped_ladder, proposal_risk
 from .wire import dumps
 
@@ -702,6 +703,9 @@ class ClientSession:
 
     def health(self) -> SessionHealth:
         """Read immutable completed-owner evidence; never publish or touch access."""
+        reason = self.runtime._display_denial(self.mode, self.instrument_id)
+        if reason is not None:
+            return {"ready": False, "reasons": [reason]}
         if self.closed or self.status in ("loading", "seeking", "unavailable", "error"):
             return {"ready": False, "reasons": [self._error_detail(self.status)]}
         if self.replay is not None and self.replay.failed:
@@ -720,6 +724,7 @@ class ClientSession:
             raise RuntimeFailure(404, "session closed")
         if generation is not None and str(self.generation) != generation:
             raise RuntimeFailure(409, "obsolete session generation")
+        self.runtime._require_display_live(self.mode)
         if self.status in ("seeking", "loading"):
             raise RuntimeFailure(409, self.status)
         if self.status in ("unavailable", "error"):
@@ -728,6 +733,7 @@ class ClientSession:
             raise RuntimeFailure(503, "failed replay requires explicit seek or reset")
 
     def check_candles(self, generation: str, source: str) -> None:
+        self.runtime._require_display_live(self.mode, (self.instrument_id,))
         if source != "venue_ohlcv":
             self.check(generation)
             return
@@ -1117,7 +1123,7 @@ class ClientSession:
         )
         self.live_books = tuple(current.values())
 
-    def _view(self):
+    def _view(self, display_reason: str | None = None):
         if self.mode == "live":
             self._settle_peer_boundaries()
         books = self.replay.books() if self.replay is not None else self.live_books
@@ -1129,13 +1135,20 @@ class ClientSession:
         if self.mode == "live" and now is not None:
             now = ClockReading(now.clock_id, time.monotonic_ns(), time.time_ns())
         self.readiness = self._readiness(books, now)
-        selected = next((book for book in books if book.key == self.key), None)
-        analytics = (
-            self.engine.snapshot(self.instrument_id, now, key=self.key)
-            if self.engine is not None and now is not None and self.instrument_id
+        selected = (
+            next((book for book in books if book.key == self.key), None)
+            if display_reason is None
             else None
         )
-        reasons = ["no_validated_book"]
+        analytics = (
+            self.engine.snapshot(self.instrument_id, now, key=self.key)
+            if display_reason is None
+            and self.engine is not None
+            and now is not None
+            and self.instrument_id
+            else None
+        )
+        reasons = [display_reason or "no_validated_book"]
         ready = False
         if selected is not None and now is not None:
             instrument = next(
@@ -1174,8 +1187,20 @@ class ClientSession:
         presentation_status = None
         health: SessionHealth
         readiness = None
+        display_reason = self.runtime._display_denial(self.mode)
+        # Revocation is a presentation boundary, not a new analytics observation.
+        # Keep the local session and ACK channel usable without evaluating its
+        # retained book or reviving a completed presentation.
+        if display_reason is not None:
+            self.completed_view = None
+            book, analytics, replay, health = (
+                None,
+                None,
+                None,
+                {"ready": False, "reasons": [display_reason]},
+            )
         # Loading/seeking frames must not leak a partially recomputed observer.
-        if self.status in ("loading", "seeking", "unavailable", "error"):
+        elif self.status in ("loading", "seeking", "unavailable", "error"):
             book, analytics, replay, health = (
                 None,
                 None,
@@ -1222,7 +1247,16 @@ class ClientSession:
                 try:
                     if self.closed:
                         raise RuntimeFailure(404, "session closed")
-                    if self.status in ("loading", "seeking", "unavailable", "error"):
+                    display_reason = self.runtime._display_denial(self.mode)
+                    if display_reason is not None:
+                        self.completed_view = None
+                        book, analytics, replay, health = (
+                            None,
+                            None,
+                            None,
+                            {"ready": False, "reasons": [display_reason]},
+                        )
+                    elif self.status in ("loading", "seeking", "unavailable", "error"):
                         book, analytics, replay, health = (
                             None,
                             None,
@@ -1246,7 +1280,14 @@ class ClientSession:
                                 if self.live_stream_keys.get(status.stream_id)
                                 == status.key
                             }
-                        book, analytics, replay, health = await self.work(self._view)
+                        display_reason = self.runtime._display_denial(
+                            self.mode, self.instrument_id
+                        )
+                        book, analytics, replay, health = (
+                            await self.work(self._view, display_reason)
+                            if display_reason is not None
+                            else await self.work(self._view)
+                        )
                         readiness = self.readiness
                         if self.closed:
                             raise RuntimeFailure(404, "session closed")
@@ -1284,6 +1325,19 @@ class ClientSession:
                             )
                 finally:
                     self.lock.release()
+        display = self.runtime.display if self.mode == "live" else None
+        monitor = display.monitor.snapshot(self.id) if display is not None else None
+        budget = display.transport.status() if display is not None else None
+        if display is not None:
+            # Recheck after the owner await: a deadline or a provider denial can
+            # arrive while a frame is being computed or a cached view is read.
+            display_reason = self.runtime._display_denial(
+                self.mode, self.instrument_id, budget=budget
+            )
+            if display_reason is not None:
+                self.completed_view = None
+                book = analytics = replay = None
+                health = {"ready": False, "reasons": [display_reason]}
         self.frame_sequence += 1
         frame_id = str(self.frame_sequence)
         stamp = time.monotonic_ns()
@@ -1320,6 +1374,30 @@ class ClientSession:
                     channel_row["state"] = "unavailable"
                     channel_row["eligible"] = False
                     channel_row["reasons"] = list(health["reasons"])
+        if display is not None:
+            for row in readiness:
+                reason = self.runtime._display_denial(
+                    self.mode, row["instrument_id"], budget=budget
+                )
+                if reason is not None:
+                    for channel in ("book", "trades"):
+                        row[channel] = {
+                            "state": "unavailable",
+                            "eligible": False,
+                            "age_ns": None,
+                            "last_observed_mono_ns": None,
+                            "clock_id": None,
+                            "reasons": [reason],
+                        }
+            assert monitor is not None
+            for row in monitor["rows"]:
+                reason = self.runtime._display_denial(
+                    self.mode, row["instrument_id"], budget=budget
+                )
+                if reason is not None:
+                    row.update(
+                        state="unavailable", reason=reason, touch=None, context=None
+                    )
         ingestion = (
             dto(tuple(self.readiness_statuses.values()))
             if self.mode == "live" and self.runtime.registry is not None
@@ -1363,8 +1441,8 @@ class ClientSession:
             else None,
             **(
                 {
-                    "monitor": self.runtime.display.monitor.snapshot(self.id),
-                    "budget": self.runtime.display.transport.status(),
+                    "monitor": monitor,
+                    "budget": budget,
                 }
                 if self.runtime.display is not None and self.mode == "live"
                 else {}
@@ -2876,6 +2954,32 @@ class TerminalRuntime:
         self._close_task: asyncio.Task[None] | None = None
         self.captures = CaptureService(self) if display is None else None
 
+    def _display_denial(
+        self,
+        mode: str,
+        instrument_id: str | None = None,
+        *,
+        budget: dict | None = None,
+    ) -> str | None:
+        if self.display is None or mode != "live":
+            return None
+        venue = instrument_id.split(":", 1)[0] if instrument_id else None
+        return self.display.denial_reason(venue, budget=budget)
+
+    def _require_display_live(
+        self, mode: str, instrument_ids: Iterable[str | None] = ()
+    ) -> None:
+        if self.display is None or mode != "live":
+            return
+        budget = self.display.transport.status()
+        reason = self._display_denial(mode, budget=budget)
+        if reason is not None:
+            raise RuntimeFailure(403, reason)
+        for instrument_id in instrument_ids:
+            reason = self._display_denial(mode, instrument_id, budget=budget)
+            if reason is not None:
+                raise RuntimeFailure(403, reason)
+
     def _require_writable(self) -> None:
         if self.display is not None:
             raise RuntimeFailure(403, "operation unavailable in display-only mode")
@@ -3299,6 +3403,7 @@ class TerminalRuntime:
         instrument_id: str | None = None,
     ) -> ClientSession:
         mode = mode or ("live" if self.display is not None else "demo")
+        self._require_display_live(mode, (instrument_id,))
         if self.display is not None and mode == "live" and instrument_id is None:
             instrument_id = self.display.primary
         source_id = source_id or (self.demo_id if mode == "demo" else "live")
@@ -3338,8 +3443,14 @@ class TerminalRuntime:
                         )
                     await self._select_live(session, instrument_id)
                     if self.display is not None:
+                        self._require_display_live(mode, (instrument_id,))
+                        starters = tuple(
+                            identity
+                            for identity in self.display.starter_ids
+                            if self._display_denial(mode, identity) is None
+                        )
                         await self.display.monitor.replace(
-                            session.id, self.display.resolve(self.display.starter_ids)
+                            session.id, self.display.resolve(starters)
                         )
                 else:
                     source_reader = (
@@ -3356,6 +3467,7 @@ class TerminalRuntime:
                 async with self.session_lock:
                     if self.closed:
                         raise RuntimeFailure(503, "runtime is closing")
+                    self._require_display_live(mode, (instrument_id,))
                     session.last_access = time.monotonic()
                     self.sessions[session.id] = session
             return session
@@ -3376,6 +3488,7 @@ class TerminalRuntime:
         return session
 
     def _live_keys(self, instrument_id: str, scope: str = "market"):
+        self._require_display_live("live", (instrument_id,))
         if self.registry is None:
             raise RuntimeFailure(503, "live registry is unavailable")
         catalog = self.registry.catalog
@@ -3412,6 +3525,13 @@ class TerminalRuntime:
 
         await join_owned(asyncio.create_task(release()))
 
+    async def _action_frame(
+        self, session: ClientSession, instrument_ids: Iterable[str | None] = ()
+    ):
+        frame = await session.frame()
+        self._require_display_live(session.mode, instrument_ids)
+        return frame
+
     async def watch(
         self,
         session: ClientSession,
@@ -3427,17 +3547,19 @@ class TerminalRuntime:
             raise RuntimeFailure(422, "quote watches require a live display session")
         if not isinstance(instrument_ids, (list, tuple)) or len(instrument_ids) > 48:
             raise RuntimeFailure(422, "invalid quote watch set")
+        self._require_display_live(session.mode, instrument_ids)
         try:
             instruments = self.display.resolve(instrument_ids)
             await self.display.monitor.replace(session.id, instruments)
         except ValueError as exc:
             raise RuntimeFailure(422, "invalid quote watch set") from exc
-        return await session.frame()
+        return await self._action_frame(session, instrument_ids)
 
     async def compare(
         self, session, generation, instrument_id, enabled, scope="market"
     ):
         session.check(generation)
+        self._require_display_live(session.mode, (instrument_id,) if enabled else ())
         if session.mode != "live" or self.registry is None:
             raise RuntimeFailure(422, "comparisons require a live session")
         if scope not in ("market", "context"):
@@ -3446,7 +3568,9 @@ class TerminalRuntime:
             raise RuntimeFailure(422, "primary is not an optional comparison")
         identity = (scope, instrument_id)
         if enabled == (identity in session.peers):
-            return await session.frame()
+            return await self._action_frame(
+                session, (instrument_id,) if enabled else ()
+            )
         if enabled and sum(item[0] == scope for item in session.peers) >= (
             1 if self.display is not None else 15 if scope == "market" else 8
         ):
@@ -3511,12 +3635,13 @@ class TerminalRuntime:
                 await registry.release_client(client)
 
             await join_owned(asyncio.create_task(remove()))
-            return await session.frame()
+            return await self._action_frame(session)
         client = ClientId(session.id + "-" + uuid4().hex)
 
         async def initialize(leases):
             async with session.lock:
                 session.check(generation)
+                self._require_display_live(session.mode, (instrument_id,))
                 added = tuple(registry.describe(lease) for lease in leases)
                 streams = session.streams + added
                 baseline = tuple(book for book in registry.books() if book.key in keys)
@@ -3562,7 +3687,7 @@ class TerminalRuntime:
 
             await join_owned(asyncio.create_task(cleanup()))
             raise
-        return await session.frame()
+        return await self._action_frame(session, (instrument_id,))
 
     async def _select_live(self, session: ClientSession, instrument_id: str) -> None:
         if self.registry is None:
@@ -3606,6 +3731,7 @@ class TerminalRuntime:
 
         async def initialize(leases: tuple[SubscriptionLease, ...]) -> None:
             nonlocal bootstrap_task
+            self._require_display_live(session.mode, (instrument_id,))
             streams = tuple(registry.describe(lease) for lease in leases)
             session.live_stream_ids = frozenset(spec.stream_id for spec in streams)
             session.live_stream_keys = {spec.stream_id: spec.key for spec in streams}
@@ -3678,6 +3804,7 @@ class TerminalRuntime:
                 raise RuntimeFailure(
                     503, session._error_detail("live bootstrap unavailable")
                 )
+            self._require_display_live(session.mode, (instrument_id,))
             session.telemetry["queue_depth"] = session.live_queue.qsize()
             session.status = "live"
             session.live_task = asyncio.create_task(session.consume_live())
@@ -3700,18 +3827,41 @@ class TerminalRuntime:
     async def market_data(self, request):
         session = self.get(request.session_id)
         session.check(request.generation)
+        self._require_display_live(session.mode, (session.instrument_id,))
         async with session.activity(), session.actions:
             async with session.lock:
                 session.check(request.generation)
+                self._require_display_live(session.mode, (session.instrument_id,))
                 if session.mode != "live":
                     # Replay readers and their iterators remain thread-affine.
                     return await session.work(market_data, session, request)
                 snapshot = await session.work(live_market_snapshot, session)
+                if self.display is not None:
+                    budget = self.display.transport.status()
+                    self._require_display_live(session.mode, (session.instrument_id,))
+                    if budget["blocked"]:
+                        snapshot = replace(
+                            snapshot,
+                            streams=tuple(
+                                spec
+                                for spec in snapshot.streams
+                                if self._display_denial(
+                                    session.mode,
+                                    str(spec.instrument.instrument_id),
+                                    budget=budget,
+                                )
+                                is None
+                            ),
+                        )
             # One bounded frozen prefix per session action. Neither the native
             # owner nor its lock waits for paging, valuation, or DTO projection.
             result = await self._catalog_work(snapshot.query, request)
             async with session.lock:
                 session.check(request.generation)
+                self._require_display_live(
+                    session.mode,
+                    (str(spec.instrument.instrument_id) for spec in snapshot.streams),
+                )
                 return result
 
     async def recording_action(self, request, *, stop=False):
@@ -3753,6 +3903,7 @@ class TerminalRuntime:
         async with session.activity():
             async with session.actions, session.lock:
                 session.check_candles(request.generation, request.source)
+                self._require_display_live(session.mode, request.instrument_ids)
                 candle_input = partial(
                     session._candle_input,
                     request.interval,
@@ -3773,13 +3924,17 @@ class TerminalRuntime:
             if local is not None:
                 result = local
             elif self.display is not None:
-                result = await self.display.venue_candles(
-                    self.candle_service,
-                    instrument,
-                    request.interval,
-                    request.limit,
-                    before_ns=request.before_ns,
-                )
+                try:
+                    result = await self.display.venue_candles(
+                        self.candle_service,
+                        instrument,
+                        request.interval,
+                        request.limit,
+                        before_ns=request.before_ns,
+                    )
+                except PublicTransportError as exc:
+                    self._require_display_live(session.mode, (session.instrument_id,))
+                    raise RuntimeFailure(503, "display_unavailable") from exc
             else:
                 result = await self.candle_service.query(
                     instrument,
@@ -3789,6 +3944,7 @@ class TerminalRuntime:
                 )
             async with session.actions, session.lock:
                 session.check_candles(request.generation, request.source)
+                self._require_display_live(session.mode, request.instrument_ids)
                 current = next(
                     (
                         spec.instrument
@@ -3815,6 +3971,7 @@ class TerminalRuntime:
     async def select(self, session, generation, instrument_id):
         if str(session.generation) != generation:
             raise RuntimeFailure(409, "obsolete session generation")
+        self._require_display_live(session.mode, (instrument_id,))
         if session.closed or session.status in ("loading", "seeking"):
             raise RuntimeFailure(409, "session is not selectable")
         if session.replay is not None and session.replay.failed:
@@ -3870,7 +4027,7 @@ class TerminalRuntime:
             session.status, session.error = "error", str(exc) or "selection cancelled"
             session.completed_view = None
             raise
-        return await session.frame()
+        return await self._action_frame(session, (instrument_id,))
 
     async def remove(
         self, session_id: str, *, idle_before: float | None = None
