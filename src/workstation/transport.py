@@ -9,7 +9,7 @@ shared, verified context is initialized off-loop before opening each TLS leg.
 """
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -33,6 +33,10 @@ from .precision import MAX_MARKET_DATA_BYTES
 _EXPLICIT_METADATA_REQUEST: ContextVar[bool] = ContextVar(
     "explicit_metadata_request", default=False
 )
+
+# Scoped, task-local authority: ordinary serve/replay transports remain unchanged.
+_DISPLAY_POLICY: ContextVar = ContextVar("display_transport_policy", default=None)
+_DISPLAY_CLIENT: ContextVar = ContextVar("display_transport_client", default=None)
 
 
 @contextmanager
@@ -80,7 +84,7 @@ class PublicTransportError(RuntimeError):
         A circuit retains its triggering failure: denied, rate-limited, unknown
         and malformed responses must never become cross-origin retry permission.
         """
-        if _EXPLICIT_METADATA_REQUEST.get():
+        if _EXPLICIT_METADATA_REQUEST.get() or _DISPLAY_POLICY.get() is not None:
             return False
         if self.retry_after > 0:
             return False
@@ -140,6 +144,15 @@ def _public_ssl_context() -> ssl.SSLContext:
     retry budgets or connection pools are shared through this cache.
     """
     return httpx.create_ssl_context(trust_env=False)
+
+
+@lru_cache(maxsize=1)
+def _display_ssl_context() -> ssl.SSLContext:
+    # create_default_context consults SSLKEYLOGFILE. Construct the verified
+    # context directly so display sessions cannot produce TLS secret logs.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    return context
 
 
 _WS_SSL_LOCK = Lock()
@@ -233,6 +246,9 @@ async def fetch_public(
     attempts: int = 3,
 ) -> bytes:
     """Execute a credential-free public request with bounded response and retry work."""
+    policy = _DISPLAY_POLICY.get()
+    if policy is not None:
+        policy.validate_http(request)
     if request.method not in ("GET", "POST"):
         raise ValueError("HTTP transport requires GET or POST")
     validate_public_endpoint(request.endpoint_id)
@@ -245,15 +261,28 @@ async def fetch_public(
             timeout=15,
             follow_redirects=False,
             trust_env=False,
-            verify=_public_ssl_context(),
+            verify=_display_ssl_context()
+            if policy is not None
+            else _public_ssl_context(),
         ) as owned:
-            return await fetch_public(request, client=owned, attempts=attempts)
-    budget = _budget(request.endpoint_id)
+            if policy is None:
+                return await fetch_public(request, client=owned, attempts=attempts)
+            token = _DISPLAY_CLIENT.set(owned)
+            try:
+                return await fetch_public(request, client=owned, attempts=attempts)
+            finally:
+                _DISPLAY_CLIENT.reset(token)
+    if policy is not None and client is not _DISPLAY_CLIENT.get():
+        policy.validate_http_client(client)
+    budget = _budget(request.endpoint_id) if policy is None else _OriginBudget()
     last = PublicTransportError(
         "transport_unavailable", endpoint_id=request.endpoint_id
     )
     for attempt in range(attempts):
         while True:
+            if policy is not None:
+                policy.check()
+                break
             now = time.monotonic()
             if budget.blocked_until > now:
                 raise PublicTransportError(
@@ -289,20 +318,42 @@ async def fetch_public(
                 for name in client.headers
             )
         ):
+            if policy is not None:
+                raise PublicTransportError("blocked") from None
             raise ValueError(
                 "public HTTP client must not supply credentials or private headers"
             )
+        if policy is not None:
+            await policy.before_http(request)
         try:
-            async with client.stream(
-                request.method,
-                request.endpoint_id,
-                content=request.body,
-                headers=dict(request.headers),
-                timeout=15,
-                auth=None,
-                follow_redirects=False,
-            ) as response:
+            async with (
+                (
+                    asyncio.timeout(policy.remaining_time())
+                    if policy is not None
+                    else nullcontext()
+                ),
+                client.stream(
+                    request.method,
+                    request.endpoint_id,
+                    content=request.body,
+                    headers=(
+                        {**dict(request.headers), "Accept-Encoding": "identity"}
+                        if policy is not None
+                        else dict(request.headers)
+                    ),
+                    timeout=15,
+                    auth=None,
+                    follow_redirects=False,
+                ) as response,
+            ):
                 status = response.status_code
+                if policy is not None:
+                    policy.http_status(request, status)
+                    if (
+                        response.headers.get("Content-Encoding", "identity")
+                        != "identity"
+                    ):
+                        policy.reject_http(request)
                 if status in (401, 403, 451):
                     raise PublicTransportError(
                         "blocked",
@@ -320,9 +371,13 @@ async def fetch_public(
                         "rate_limited" if status == 429 else "server_error",
                         status=status,
                         retry_after=delay,
-                        retry_after_raw=retry_after,
+                        retry_after_raw=retry_after if policy is None else None,
                         endpoint_id=request.endpoint_id,
                     )
+                    # Display cooldowns belong to the authority, not this call's
+                    # failure budget, and use its injected monotonic clock.
+                    if policy is not None:
+                        policy.http_retry_after(request, delay)
                     # Other callers cannot jump ahead of Retry-After either.
                     budget.next_request = max(
                         budget.next_request, time.monotonic() + delay
@@ -344,6 +399,8 @@ async def fetch_public(
                 else:
                     payload = bytearray()
                     async for chunk in response.aiter_bytes():
+                        if policy is not None:
+                            policy.http_chunk(request, len(chunk), len(payload))
                         if len(payload) + len(chunk) > MAX_MARKET_DATA_BYTES:
                             raise PublicTransportError(
                                 "response_too_large",
@@ -351,13 +408,21 @@ async def fetch_public(
                                 endpoint_id=request.endpoint_id,
                             )
                         payload.extend(chunk)
+                    if policy is not None:
+                        await policy.http_complete(request, payload)
                     budget.failures = 0
                     return bytes(payload)
+        except TimeoutError:
+            if policy is None:
+                raise
+            policy.check()
+            raise PublicTransportError("network_error") from None
         except httpx.TransportError as exc:
             last = PublicTransportError(
                 "network_error", endpoint_id=request.endpoint_id
             )
-            last.__cause__ = exc
+            if policy is None:
+                last.__cause__ = exc
         budget.failures += 1
         if budget.failures >= 6:
             budget.blocked_until = max(time.monotonic() + 30, budget.retry_until)
@@ -374,10 +439,13 @@ async def fetch_public(
                 retry_after_raw=last.retry_after_raw,
             ) from last
         if attempt + 1 < attempts:
-            await asyncio.sleep(
+            pause = asyncio.sleep if policy is None else policy.pause
+            await pause(
                 max(
                     last.retry_after,
                     min(8, 0.25 * 2**attempt) * random.uniform(0.5, 1.5),
                 )
             )
+    if policy is not None:
+        raise last from None
     raise last
