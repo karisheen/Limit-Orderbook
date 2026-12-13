@@ -72,9 +72,9 @@ function ChartStrip({ children, className, label, as: Tag = 'div', live }: {
     if (node) node.scrollBy({ left: direction * node.clientWidth * 0.75, behavior: 'instant' });
   };
   return <div className="price-chart__strip">
-    <button type="button" className="price-chart__scroll" aria-label={`Scroll ${label} left`} aria-controls={id} onClick={() => scroll(-1)}>← Scroll</button>
+    <button type="button" className="price-chart__scroll" title={`Scroll ${label} left`} aria-label={`Scroll ${label} left`} aria-controls={id} onClick={() => scroll(-1)}>←</button>
     <Tag ref={row} id={id} className={className} role={Tag === 'div' ? 'group' : undefined} tabIndex={0} aria-label={label} aria-live={live} aria-atomic={live ? true : undefined}>{children}</Tag>
-    <button type="button" className="price-chart__scroll" aria-label={`Scroll ${label} right`} aria-controls={id} onClick={() => scroll(1)}>Scroll →</button>
+    <button type="button" className="price-chart__scroll" title={`Scroll ${label} right`} aria-label={`Scroll ${label} right`} aria-controls={id} onClick={() => scroll(1)}>→</button>
   </div>;
 }
 
@@ -453,9 +453,12 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
     current.times = times;
     if (current.times.length) {
       if (following.current) {
-        const width = oldRange ? oldRange.to - oldRange.from : null;
-        const range = latestLogicalRange(current.times.length, plot.current?.clientWidth ?? 800, preferences.rightOffset);
-        chart.timeScale().setVisibleLogicalRange(width === null ? range : { from: range.to - width, to: range.to });
+        const width = oldRange && oldTimes.length ? oldRange.to - oldRange.from : null;
+        const scale = chart.timeScale();
+        const to = current.times.length - 1 + preferences.rightOffset;
+        scale.setVisibleLogicalRange(width === null
+          ? latestLogicalRange(current.times.length, scale.width() || plot.current!.clientWidth, preferences.rightOffset)
+          : { from: to - width, to });
       } else if (oldRange) {
         const anchored = anchorLogicalRange(oldTimes, current.times, oldRange);
         if (oldSpacing !== null) current.viewport = { from: anchored.from, barSpacing: oldSpacing };
@@ -491,7 +494,8 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
     if (!current?.times.length) return;
     current.viewport = undefined;
     current.changing = true; current.navigating = false;
-    current.chart.timeScale().setVisibleLogicalRange(latestLogicalRange(current.times.length, plot.current?.clientWidth ?? 800, preferences.rightOffset));
+    const scale = current.chart.timeScale();
+    scale.setVisibleLogicalRange(latestLogicalRange(current.times.length, scale.width(), preferences.rightOffset));
     current.changing = false;
   };
   const zoom = (factor: number) => {
@@ -655,7 +659,7 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
       <div><dt>Trade delta</dt><dd title={inspectedFlow?.delta_base ?? undefined}>{signedNative(inspectedFlow?.delta_base) ?? '—'} <small>{instrument?.base.ticker ?? 'base'}</small></dd></div>
       {inspectedFlow ? <>
         <div><dt>Unknown</dt><dd title={inspectedFlow.unknown_base}>{inspectedFlow.unknown_base} <small>{instrument?.base.ticker ?? 'base'}</small></dd></div>
-        <div><dd>{inspectedFlow.delta_base === null ? 'Unknown-side mass · delta unavailable' : 'Buy − sell · observed buckets only'}</dd></div>
+        <div><dd className={inspectedFlow.delta_base === null ? 'price-chart__withheld' : undefined}>{inspectedFlow.delta_base === null ? 'Unknown-side mass · delta unavailable' : 'Buy − sell · observed buckets only'}</dd></div>
         <div><dt>Buy</dt><dd title={inspectedFlow.buy_base}>{inspectedFlow.buy_base} <small>{instrument?.base.ticker ?? 'base'}</small></dd></div>
         <div><dt>Sell</dt><dd title={inspectedFlow.sell_base}>{inspectedFlow.sell_base} <small>{instrument?.base.ticker ?? 'base'}</small></dd></div>
       </> : <div><dd>{flowPrecisionUnavailable ? 'Native decimal precision prevents exact flow for this bar' : inspected ? 'No attributed trade evidence for this bar' : 'No observed bar at this time'} · not zero</dd></div>}

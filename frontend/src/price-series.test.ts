@@ -260,8 +260,13 @@ test('latest uses viewport density and persisted right margin, including sparse 
   assert.deepEqual(latestLogicalRange(300, 800, 5), { from: 204, to: 304 });
   assert.deepEqual(latestLogicalRange(300, 400, 12), { from: 261, to: 311 });
   const sparse = latestLogicalRange(2, 800, 5);
-  assert.equal(sparse.to - sparse.from, 100);
+  assert.ok(800 / (sparse.to - sparse.from) <= 26);
   assert.equal(sparse.to, 6);
+  const short = latestLogicalRange(22, 950, 5);
+  assert.ok(short.from < 0 && 22 / (short.to - short.from) > 0.5);
+  assert.equal(short.to, 26);
+  const narrow = latestLogicalRange(22, 290, 5);
+  assert.ok(narrow.from < 0 && narrow.to === short.to);
 });
 
 // A rational oracle deliberately does not share the renderer's decimal parser,

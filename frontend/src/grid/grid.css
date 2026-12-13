@@ -19,7 +19,15 @@
 .grid-notice { flex: 1 1 180px; min-width: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
 .grid-inspection-note { margin: 0; padding: 0 7px; }
 /* The measured surface fits 12 logical rows; minimum row height and custom extents can still scroll. */
-.grid-surface { display: grid; isolation: isolate; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: var(--grid-row-height, 24px); align-content: start; gap: 6px; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; flex: 1; padding: 1px; }
+.grid-surface { --grid-gap: 6px; display: grid; isolation: isolate; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: var(--grid-row-height, 24px); align-content: start; gap: var(--grid-gap); min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; flex: 1; padding: 1px; }
+/* An open inspector competes with the study panes and UTC axis. Let a
+   top-aligned Price tile use up to one visible page before scrolling lower
+   rows. Editing and other views keep the measured twelve-row grid. */
+@media (min-width: 966px) {
+  .task-stage:has(> .workflow-surface[data-mode="drawer"]:not([hidden])) .grid-surface[data-editing="false"] {
+    grid-auto-rows: max(var(--grid-row-height, 24px), (min(100%, 440px) + var(--grid-gap)) / var(--price-rows, 12) - var(--grid-gap));
+  }
+}
 .grid-panel { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: var(--radius); }
 .grid-panel-content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .grid-panel-content > * { flex: 1; min-width: 0; }

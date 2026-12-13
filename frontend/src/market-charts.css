@@ -97,6 +97,13 @@
   .m4-chart-quality { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: 24px 24px; }
   .m4-chart-freshness { grid-column: 1 / -1; }
 }
+/* The single-lens readout gets an uninterrupted line for the exact cell.
+   Never refit the plot on hover, freshness ticks, or longer native values. */
+@container (min-width: 600px) {
+  .native-chart-area[data-focused-lens="true"] .m4-chart-quality { grid-template-columns: minmax(0, 1fr) max-content; grid-template-rows: 24px 24px; }
+  .native-chart-area[data-focused-lens="true"] .m4-chart-clock-context { grid-column: 1 / -1; border-bottom: 1px solid var(--border-muted); line-height: 23px; scrollbar-width: thin; }
+  .native-chart-area[data-focused-lens="true"] .m4-chart-freshness { grid-column: 2; }
+}
 @container (max-width: 599px) {
   .m4-chart-quality { grid-template-columns: minmax(0, 1fr); grid-template-rows: 24px 24px 24px; }
   .chart-pane-actions { justify-content: flex-start; }

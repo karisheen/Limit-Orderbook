@@ -76,6 +76,10 @@
 @media (max-width: 965px) {
   .analytical-side-slot { min-height: 240px; }
   .native-chart-area > .native-chart-tabs > button { padding-inline: 8px; }
+  .native-chart-area .native-chart-content .market-pane-tabs { flex-wrap: nowrap; margin: 0; gap: 0; overflow-x: auto; background: var(--bg-panel); }
+  .native-chart-area .market-pane-tabs > button { flex: 1 0 auto; min-height: 28px; padding: 3px 6px; border-radius: 0; border: 0; border-bottom: 1px solid var(--control-edge); color: var(--text-secondary); background: transparent; font-size: 11px; }
+  .native-chart-area .market-pane-tabs > button[aria-selected="true"] { background: var(--bg-active); color: var(--text-primary); box-shadow: inset 0 -2px var(--text-primary); }
+  .native-chart-area .market-pane-tabs > button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   /* Compact tabs expose one pane. Hidden siblings must not reserve desktop
      split rows or squeeze the wrapped controls over the active plot. */
   .native-chart-area[data-native-view="orderflow"] .native-chart-workspace > .native-linked-charts {
@@ -182,9 +186,17 @@
   .terminal-shell .command-header { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); gap: 4px 8px; }
   .terminal-shell .command-header .command-utilities { grid-column: 3; grid-row: 1; }
   .terminal-shell .command-header .analytical-layout-row { grid-column: 1 / -1; grid-row: 2; justify-content: flex-end; }
-  .terminal-shell .command-header .function-directory-trigger-full,
-  .terminal-shell .command-header .function-directory-trigger kbd,
-  .terminal-shell .command-header .workflow-inspector-long { display: none; }
+}
+@media (min-width: 966px) and (max-width: 1360px) {
+  .terminal-shell .command-header .function-directory-trigger kbd { display: none; }
+  .terminal-shell .command-header .grid-toolbar[data-editing="false"] > label { font-size: 0; gap: 0; }
+  .terminal-shell .command-header .analytical-side-choice > span { position: absolute; clip-path: inset(50%); }
+}
+@media (min-width: 966px) and (max-width: 1480px) {
   .terminal-shell .command-header .function-directory-trigger-short { display: inline; }
+  .terminal-shell .command-header .function-directory-trigger-full,
+  .terminal-shell .command-header .workflow-inspector-long,
+  .terminal-shell .command-header .workflow-compare-long { display: none; }
+  .terminal-shell .command-header .workflow-inspector-label { display: inline-block; }
   .terminal-shell .command-header .workflow-inspector-label::first-letter { text-transform: uppercase; }
 }

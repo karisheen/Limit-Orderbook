@@ -596,6 +596,15 @@ in the exact table/readout. Axis interpolation is display-only. Detached
 viewports retain their fractional left anchor and pixel bar spacing through
 deferred axis-width changes; the changing-precision browser regression passes.
 
+On first presentation and **Latest**, a short history uses more of the actual
+time scale (up to 26 px per slot, including real whitespace markers). Leading
+space and the configured right margin remain distinct from observations. This
+is not Fit, a longer lookback, or any claim of completeness. Opening the
+inspector on desktop gives a top-aligned Price tile priority over the lower
+rows, which scroll within the existing grid. Saved cells and drag increments
+do not change. On narrow tiles the two arrows on each strip scroll only that
+strip; native strings and evidence remain available at their original precision.
+
 For Observed flow, `instrument_ids` selects at most 16 unique, active pinned
 native instruments of the same canonical base and market type and must include
 the primary. Empty/omitted means primary only. The UI supplies its actual native

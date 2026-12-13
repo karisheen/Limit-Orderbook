@@ -192,7 +192,10 @@ export function pixelAnchoredRange(from: number, barSpacing: number, width: numb
 }
 
 export function latestLogicalRange(length: number, width: number, rightOffset: number): { from: number; to: number } {
-  const count = Math.max(20, Math.min(160, Math.floor(Math.max(1, width) / 8)));
+  const density = Math.max(20, Math.min(160, Math.floor(width / 8)));
+  // Give short histories room to read, not an apparent full session. Keep
+  // leading space and cap magnification even when only one bar was admitted.
+  const count = Math.min(density, Math.max(20, Math.ceil(width / 26), length + rightOffset + 5));
   const to = Math.max(0, length - 1) + rightOffset;
   return { from: to - count, to };
 }
