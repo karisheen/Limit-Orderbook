@@ -235,7 +235,7 @@ cp tests/test_workstation_derivative_caps.py "$scratch/tests/"
 and later metadata, cached positions or callbacks cannot seed an earlier prefix. Invalid restores leave continuation untouched.
 **Evidence:** [projection model](../tests/test_replay_projection_model.py), [clock model](../tests/test_replay_clock_model.py),
 [navigation](../tests/test_replay_navigation.py) and [sharing faults](../tests/test_recording_sharing.py) supply distinct oracle layers.
-**Bounded evidence:** three independent views of the same obligations; no observer acceleration is implemented.
+**Phase III evidence:** three independent views of the same obligations, predating terminal acceleration.
 
 - [Alias ledger](../tests/test_recording_alias_model.py): two streams, nine authored normalized deliveries, 16 logical rows.
   Predict each latest full origin and digest, lexical depth, revision, epoch, quality and the current auxiliary group.
@@ -258,6 +258,28 @@ and later metadata, cached positions or callbacks cannot seed an earlier prefix.
 
 [Observer reuse preconditions](REPLAY.md#conditions-for-future-observer-state-reuse) are necessary, not sufficient.
 Canonical hashes, clock witnesses and a matching market delivery cannot stand in for the ordered history of each observer.
+
+### Terminal observer cuts
+
+The [terminal-only reuse boundary](REPLAY.md#terminal-navigation-cuts) is narrower
+than the public replay protocol. Run
+`python -m pytest -q tests/test_replay_{command_model,observer_cuts,observer_authority,warm_model,navigation}.py`.
+The [authored disk ledger](../tests/test_replay_observer_cuts.py) predicts eight
+cuts with tied clocks, missing ordinals, lexical scale changes, invalidation and
+fresh recovery. It checks depth, eligibility, Paper observations, clocks,
+eviction, owner mutation, incompatible version rejection and distinguishing suffixes.
+The [integer command ledger](../tests/test_replay_command_model.py) now also drives
+actual terminal seeks, D0 and delayed creation, reload, reservations, frozen-in-time
+archives and put/remove alert history. These are **ordered fallback** obligations,
+not evidence that configured accounting can be cached.
+
+[Authority cases](../tests/test_replay_observer_authority.py) vary file dependencies,
+decoded-row substitution and eviction, scope, projection capacity, byte refusal,
+selection and query epochs. A changed row can be decoded during an ordinary
+step and its file restored before navigation. Rechecking only current hashes
+would miss that counterexample. These tests distinguish immutable authority
+from after-the-fact equality. The longer demo comparison against full replay
+is shared-code parity, not an independent model or a concurrency proof.
 
 ### Source, metadata authority, delay and recovery
 

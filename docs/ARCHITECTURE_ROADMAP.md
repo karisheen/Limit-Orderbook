@@ -1,5 +1,23 @@
 # Architecture roadmap
 
+## Phase IV — Institutional UI/UX and observer acceleration
+
+**IV.1 observer decision:** retain three bounded, privately authored terminal
+cuts, not a general observer restore API. Keep all commands, accounting runs,
+unverified or large recordings and incompatible configurations on ordered replay.
+[Reuse contract](REPLAY.md#terminal-navigation-cuts) · [Independent histories](FORMAL_CORRECTNESS.md#terminal-observer-cuts) · [Measurements and limits](CORE_PERFORMANCE.md#phase-iv1--terminal-observer-navigation)
+
+Against `b8106040`, median synthetic TestClient D5000 revisit **2298 → 84 ms**,
+return to BTC-USD **2340 → 85 ms**, adjacent seek **2338 → 211 ms**. The
+eight-request path improved **2.34×**, not 27×. D1200 and peak memory regressed.
+The separate PR9.1 disk D1518 revisit fell **3307 → 88 ms**, but first seek,
+catalog verification and initial selection remain expensive. These are offline
+operator paths, not browser-paint, live trading or market-quality measurements.
+
+Next: profile the production terminal in Chromium, preserve real chart paint
+acknowledgements, improve discovery and inspection, refine Midnight, then
+qualify matched desktop and narrow workflows. No provider acquisition or PR10.1.
+
 ## Phase III — Advanced formal correctness
 
 [Coverage matrix and reproductions](FORMAL_CORRECTNESS.md#phase-iii-coverage-matrix) · [Observer-state reuse conditions](REPLAY.md#conditions-for-future-observer-state-reuse)

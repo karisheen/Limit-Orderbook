@@ -198,6 +198,11 @@ class AdmittedTradeHistory:
         )
 
     def checkpoint(self) -> bytes:
+        return dumps(
+            self._state(), canonical=False, decimal_policy=DERIVED_DECIMAL_POLICY
+        )
+
+    def _state(self) -> TradeHistoryCheckpoint:
         state: TradeHistoryState = (
             self.version,
             tuple(self.specs.values()),
@@ -224,17 +229,18 @@ class AdmittedTradeHistory:
             tuple(sorted(self.stream_floors.items())),
         )
         # Preserve Decimal spelling: retention sizes include the exact event repr.
-        checkpoint = (
+        return (
             (state, tuple(sorted(self.stream_losses.items())))
             if self.stream_losses
             else state
         )
-        return dumps(checkpoint, canonical=False, decimal_policy=DERIVED_DECIMAL_POLICY)
 
     def restore(self, state: bytes) -> None:
-        checkpoint: TradeHistoryCheckpoint = loads(
-            state, TradeHistoryCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY
+        self._restore_state(
+            loads(state, TradeHistoryCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY)
         )
+
+    def _restore_state(self, checkpoint: TradeHistoryCheckpoint) -> None:
         losses: StreamLossState | LegacyStreamLossState = ()
         if len(checkpoint) == 2:
             checkpoint, losses = checkpoint

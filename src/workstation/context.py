@@ -306,20 +306,24 @@ class ContextEngine:
         self.delivery_index = batch.delivery_index
 
     def checkpoint(self) -> bytes:
-        return dumps(
-            (
-                self.version,
-                self._signature,
-                self.delivery_index,
-                tuple(
-                    (key, state.observation, state.last_event, state.reasons)
-                    for key, state in self._channels.items()
-                ),
-            )
+        return dumps(self._state())
+
+    def _state(self) -> _Checkpoint:
+        return (
+            self.version,
+            self._signature,
+            self.delivery_index,
+            tuple(
+                (key, state.observation, state.last_event, state.reasons)
+                for key, state in self._channels.items()
+            ),
         )
 
     def restore(self, state: bytes) -> None:
-        version, signature, delivery, rows = loads(state, _Checkpoint)
+        self._restore_state(loads(state, _Checkpoint))
+
+    def _restore_state(self, state: _Checkpoint) -> None:
+        version, signature, delivery, rows = state
         if version != self.version or signature != self._signature or delivery < -1:
             raise ValueError("incompatible context checkpoint")
         if (

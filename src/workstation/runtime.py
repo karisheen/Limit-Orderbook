@@ -50,12 +50,19 @@ from .market_presentation import (
     market_data,
 )
 from .market_readiness import MarketReadiness, market_readiness
+from .navigation import Navigation
 from .ownership import join_owned
 from .paper import PaperEngine, PaperError, PaperStore
 from .positioning import PositioningHistory, positioning_series
 from .precision import DERIVED_DECIMAL_POLICY, canonical_decimal, decimal
 from .quality import ClockReading, EligibilityPolicy, evaluate
-from .recording import RecordedBatch, RecordingReader, SessionManifest, StreamSpec
+from .recording import (
+    RecordedBatch,
+    RecordingError,
+    RecordingReader,
+    SessionManifest,
+    StreamSpec,
+)
 from .replay import ReplayClock, ReplayPacer, ReplaySession, ReplaySource
 from .subscriptions import SubscriptionLease, SubscriptionRegistry, SubscriptionStatus
 from .visuals import VisualHistory, grouped_ladder, proposal_risk
@@ -452,6 +459,7 @@ class ClientSession:
             max_workers=1, thread_name_prefix="terminal-" + self.id[:8]
         )
         self.replay: ReplaySession | None = None
+        self._navigation: Navigation | None = None
         self.reader: RecordingReader | ReplaySource | None = None
         self.engine: AnalyticsEngine | None = None
         self.visuals: VisualHistory | None = None
@@ -665,6 +673,7 @@ class ClientSession:
         self,
         source: Path | ReplaySource,
         expected_capture: tuple[SessionManifest, CaptureIdentity] | None = None,
+        instrument_id: str | None = None,
     ) -> None:
         if isinstance(source, Path):
             try:
@@ -703,9 +712,27 @@ class ClientSession:
             self.source_identity = (
                 "demo:" + sha256(dumps(self.reader.descriptor)).hexdigest()
             )
-        self.visuals = VisualHistory(self.engine, source_identity=self.source_identity)
+        # Select before the first delivery. Bootstrapping an unselected observer
+        # and seeking the same prefix a second time paid for every callback twice.
+        if instrument_id is None:
+            candidates = [spec for spec in streams if spec.key.channel == "book"]
+            preferred = next(
+                (
+                    spec
+                    for spec in candidates
+                    if spec.instrument.venue == "coinbase"
+                    and spec.instrument.base.ticker == "BTC"
+                ),
+                candidates[0],
+            )
+            instrument_id = str(preferred.instrument.instrument_id)
+        self.choose(instrument_id)
+        self.visuals = VisualHistory(
+            self.engine, self.key, source_identity=self.source_identity
+        )
         self._initialize_consumers()
         self.replay = ReplaySession(self.reader, observers=self._observers())
+        self._navigation = Navigation(self)
         # Deliver the entire bootstrap and first scenario second, not a reduced
         # fixture. No data later than this cursor can enter analytics/history.
         first = None
@@ -819,15 +846,22 @@ class ClientSession:
             raise RuntimeFailure(
                 422, "instrument has no unique book reconstruction key"
             )
+        if self.replay is not None:
+            self._seek(self.replay.cursor.delivery_index, books[0].key)
         self.instrument_id = instrument_id
         self.key = books[0].key
-        if self.replay is not None and self.visuals is not None:
-            # Reuse the owned reader and actual replay machinery; selection must
-            # rebuild prior observations, not pretend the current book is history.
-            cursor = self.replay.cursor.delivery_index
-            self.visuals.select(self.key)
-            self.replay.seek_delivery(cursor)
         self.pending_views.clear()
+
+    def _seek(self, target: int, selection: SubscriptionKey | None = None) -> None:
+        key = selection or self.key
+        assert self._navigation is not None and key is not None
+        try:
+            self._navigation.seek(self, key, target, selecting=selection is not None)
+        except (RecordingError, OSError) as exc:
+            self._navigation.clear()
+            raise RuntimeFailure(
+                503, "managed capture unavailable: " + str(exc)
+            ) from exc
 
     def _replace_live_streams(
         self, streams: tuple[StreamSpec, ...], baseline: tuple[Book, ...] = ()
@@ -1271,7 +1305,7 @@ class ClientSession:
                 self.completed_view = None
                 try:
                     await self.work(
-                        self.replay.seek_delivery,
+                        self._seek,
                         0 if action == "reset" else int(delivery_index),
                     )
                 except BaseException as exc:
@@ -2439,6 +2473,8 @@ class ClientSession:
         candidate.publish_archive()
         self.paper = candidate
         self.replay.observers = self._observers()
+        # Retire the unconfigured owner and its cached cuts together.
+        self._navigation = Navigation(self)
         self.generation += 1
         self.status, self.error = "paused", None
         self.pending_acks.clear()
@@ -2528,6 +2564,7 @@ class ClientSession:
         return self._consumer_result(entry=dto(self.journal.put(authored)))
 
     def _close_worker(self) -> None:
+        self._navigation = None
         if self.replay:
             self.replay.close()
         if isinstance(self.reader, RecordingReader):
@@ -2995,24 +3032,8 @@ class TerminalRuntime:
                         session._initialize_replay,
                         source_reader,
                         None if mode == "demo" else self.capture_descriptors[source_id],
+                        instrument_id,
                     )
-                    if instrument_id is None:
-                        candidates = [
-                            spec
-                            for spec in session.streams
-                            if spec.key.channel == "book"
-                        ]
-                        preferred = next(
-                            (
-                                spec
-                                for spec in candidates
-                                if spec.instrument.venue == "coinbase"
-                                and spec.instrument.base.ticker == "BTC"
-                            ),
-                            candidates[0],
-                        )
-                        instrument_id = str(preferred.instrument.instrument_id)
-                    await session.work(session.choose, instrument_id)
                 async with self.session_lock:
                     if self.closed:
                         raise RuntimeFailure(503, "runtime is closing")

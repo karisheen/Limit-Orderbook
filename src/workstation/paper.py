@@ -2257,38 +2257,41 @@ class PaperEngine:
         )
 
     def checkpoint(self) -> bytes:
+        return _encode(self._state())
+
+    def _state(self) -> PaperCheckpoint:
         snapshot = self.snapshot(self._at)
-        return _encode(
-            PaperCheckpoint(
-                self._run.run_id if self._run else None,
-                self._run.revision if self._run else 0,
-                self._applied,
-                self._delivery,
-                self._at,
-                self._activated,
-                tuple(self._books.values()),
-                tuple(self._source_books.values()),
-                tuple(self._delayed),
-                tuple(self._reservations.values()),
-                snapshot.balances,
-                tuple(self._orders.values()),
-                tuple(self._fills),
-                tuple(self._positions.values()),
-                tuple(self._metadata.values()),
-                self._clock_mismatch,
-                tuple(self._perpetual_positions.values()),
-                tuple(self._funding_payments),
-                tuple(
-                    PaperFundingCursor(iid, through)
-                    for iid, through in self._funding_cursors.items()
-                ),
-                tuple(self._liquidations),
-                self._frozen_reason,
-            )
+        return PaperCheckpoint(
+            self._run.run_id if self._run else None,
+            self._run.revision if self._run else 0,
+            self._applied,
+            self._delivery,
+            self._at,
+            self._activated,
+            tuple(self._books.values()),
+            tuple(self._source_books.values()),
+            tuple(self._delayed),
+            tuple(self._reservations.values()),
+            snapshot.balances,
+            tuple(self._orders.values()),
+            tuple(self._fills),
+            tuple(self._positions.values()),
+            tuple(self._metadata.values()),
+            self._clock_mismatch,
+            tuple(self._perpetual_positions.values()),
+            tuple(self._funding_payments),
+            tuple(
+                PaperFundingCursor(iid, through)
+                for iid, through in self._funding_cursors.items()
+            ),
+            tuple(self._liquidations),
+            self._frozen_reason,
         )
 
     def restore(self, state: bytes) -> None:
-        value = _decode(state, PaperCheckpoint)
+        self._restore_state(_decode(state, PaperCheckpoint))
+
+    def _restore_state(self, value: PaperCheckpoint) -> None:
         if value.run_id != (
             self._run.run_id if self._run else None
         ) or value.revision != (self._run.revision if self._run else 0):
