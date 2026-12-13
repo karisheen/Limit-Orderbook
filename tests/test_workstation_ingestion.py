@@ -2610,6 +2610,334 @@ def test_processing_stages_use_live_origin_without_rewriting_source_receive(
     asyncio.run(scenario())
 
 
+@pytest.fixture
+def coinbase_wire_owner(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    import src.workstation.ingestion as ingestion
+    from src.workstation.adapters.coinbase import CoinbaseAdapter
+
+    now = [1]
+    monkeypatch.setattr(
+        ingestion,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: now[0],
+            monotonic_ns=lambda: now[0] * 1_000_000_000,
+            time_ns=lambda: now[0] * 1_000_000_000,
+        ),
+    )
+
+    def create(channel):
+        instrument = synthetic_instrument(
+            venue="coinbase",
+            api_family="advanced-trade",
+            instrument_id="coinbase:advanced-trade:spot:BTC-USD",
+            native_symbol="BTC-USD",
+            status="active",
+        )
+        events, raw = [], []
+        feed = FeedSupervisor(
+            CoinbaseAdapter(),
+            instrument,
+            SubscriptionKey.for_instrument(instrument, channel=channel),
+            callbacks=FeedCallbacks(events=events.extend, raw=raw.append),
+        )
+        feed._start_epoch(False)
+
+        async def receive(at, wire_channel, sequence, rows):
+            now[0] = at
+            feed._receive(
+                json.dumps(
+                    {
+                        "channel": wire_channel,
+                        "timestamp": "2025-01-01T00:00:00Z",
+                        "sequence_num": sequence,
+                        "events": rows,
+                    }
+                ).encode(),
+                "ws",
+                feed.adapter.websocket_url,
+                feed.epoch,
+            )
+            frame = feed.queue.get_nowait()
+            feed.queued_bytes -= len(frame.payload)
+            await feed._process(frame)
+
+        return SimpleNamespace(
+            feed=feed, receive=receive, now=now, events=events, raw=raw
+        )
+
+    return create
+
+
+@pytest.mark.parametrize("channel", ["book", "trades"])
+def test_coinbase_ignored_market_frames_cannot_extend_watchdog(
+    coinbase_wire_owner, channel
+):
+    async def scenario():
+        owner = coinbase_wire_owner(channel)
+        feed = owner.feed
+        wire_channel = "l2_data" if channel == "book" else "market_trades"
+        subscription_channel = "level2" if channel == "book" else "market_trades"
+        await owner.receive(
+            1,
+            "subscriptions",
+            0,
+            [{"subscriptions": {subscription_channel: ["BTC-USD"]}}],
+        )
+        if channel == "book":
+            market = [
+                {
+                    "type": "snapshot",
+                    "product_id": "BTC-USD",
+                    "updates": [
+                        {"side": "bid", "price_level": "99", "new_quantity": "1"},
+                        {"side": "offer", "price_level": "101", "new_quantity": "1"},
+                    ],
+                }
+            ]
+        else:
+            market = [
+                {
+                    "type": "update",
+                    "trades": [
+                        {
+                            "product_id": "BTC-USD",
+                            "trade_id": "first",
+                            "time": "2025-01-01T00:00:00Z",
+                            "price": "100",
+                            "size": "1",
+                            "side": "BUY",
+                        }
+                    ],
+                }
+            ]
+        await owner.receive(3, wire_channel, 1, market)
+        assert feed._valid and feed.last_valid == 3
+        initial_book = feed.book
+
+        if channel == "trades":
+            # A new connection sequence carrying an already seen print is not evidence.
+            await owner.receive(10, wire_channel, 2, market)
+            assert feed.last_valid == 3
+            assert feed.duplicate_trades == 1
+            assert owner.events[-1].payload.reason_code == "duplicate_trade"
+            # A previously unseen ID on an ignored sequence is also not accepted evidence.
+            market[0]["trades"][0]["trade_id"] = "ignored-new-id"
+            ignored_sequence = 2
+        else:
+            market[0]["updates"][0]["new_quantity"] = "9"
+            ignored_sequence = 1
+        await owner.receive(20, wire_channel, ignored_sequence, market)
+        assert feed.last_valid == 3
+        assert feed.last_transport == 20
+        if channel == "book":
+            assert feed.book.revision == initial_book.revision
+            assert feed.book.bids == initial_book.bids
+            assert feed.book.quality.last_healthy_observation_mono_ns == 3_000_000_000
+        else:
+            assert owner.events[-1].payload == Control(
+                "ack",
+                "unaccepted_trade_sequence",
+                f"{feed.instrument.instrument_id}:trade:ignored-new-id",
+            )
+            assert feed.duplicate_trades == 1
+
+        # Even heartbeat-shaped input must pass the native sequence validator.
+        await owner.receive(33, "heartbeats", ignored_sequence, [{}])
+        assert feed.last_valid == 3
+        assert feed.last_transport == 33
+        assert owner.raw[-1].receive_mono_ns == 33_000_000_000
+        with pytest.raises(FeedFault, match="^valid_data_stalled$"):
+            await feed._consume(1, require_ack=True)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("rejected_sequence", [0, 2])
+def test_coinbase_unaccepted_prints_preserve_evidence_without_training_dedup(
+    coinbase_wire_owner, rejected_sequence
+):
+    from src.workstation.ingestion import decode_frame
+
+    async def scenario():
+        owner = coinbase_wire_owner("trades")
+        feed = owner.feed
+        first = {
+            "product_id": "BTC-USD",
+            "trade_id": "first",
+            "time": "2025-01-01T00:00:00Z",
+            "price": "100",
+            "size": "1",
+            "side": "BUY",
+        }
+        await owner.receive(
+            1, "market_trades", 0, [{"type": "update", "trades": [first]}]
+        )
+        assert isinstance(owner.events[-1].payload, Trade)
+        first_dedup_key = owner.events[-1].payload.dedup_key
+        dedup_before = tuple(feed._dedup)
+        feed._acked = False
+        event_count = len(owner.events)
+        rows = [{"type": "update", "trades": [first, {**first, "trade_id": "late"}]}]
+        if rejected_sequence == 2:
+            with pytest.raises(FeedFault, match="^sequence_gap$"):
+                await owner.receive(2, "market_trades", rejected_sequence, rows)
+        else:
+            await owner.receive(2, "market_trades", rejected_sequence, rows)
+
+        frame = owner.raw[-1]
+        decoded = decode_frame(
+            feed.adapter,
+            feed.instrument,
+            feed.key,
+            frame,
+            feed.segment_id,
+            feed.source_mode,
+        )
+        delivered = owner.events[event_count:]
+        controls = [
+            event for event in delivered if event.ingest_ordinal == frame.ingest_ordinal
+        ]
+        assert [event.order_key for event in controls] == [
+            (frame.ingest_ordinal, 0),
+            (frame.ingest_ordinal, 1),
+        ]
+        assert len(decoded) == 2
+        for event, source in zip(controls, decoded, strict=True):
+            assert event == replace(
+                source,
+                payload=Control(
+                    "ack", "unaccepted_trade_sequence", source.payload.dedup_key[:4096]
+                ),
+                process_start_mono_ns=event.process_start_mono_ns,
+                process_end_mono_ns=event.process_end_mono_ns,
+                publish_mono_ns=event.publish_mono_ns,
+            )
+        assert tuple(feed._dedup) == dedup_before
+        assert not feed._acked
+        assert feed.last_valid == 1
+        assert feed.last_transport == 2
+        assert feed.duplicate_trades == 0
+        assert frame.receive_mono_ns == 2_000_000_000
+        assert feed.capture_complete
+        assert feed._pending_ordinal is None
+
+        if rejected_sequence == 2:
+            assert len(delivered) == 3
+            gap = delivered[-1]
+            assert delivered == [*controls, gap]
+            assert gap.payload == Gap(
+                "sequence_gap", affected_streams=(feed.stream_id,)
+            )
+            assert controls[-1].order_key < gap.order_key
+            assert gap.connection_epoch == frame.connection_epoch
+            assert gap.connection_id == frame.connection_id
+            assert gap.stream_id == frame.stream_id
+            assert gap.segment_id == controls[-1].segment_id
+            assert gap.receive_mono_ns == frame.receive_mono_ns
+            assert feed._fault.is_set()
+            assert feed.lifecycle == "resynchronizing"
+            # A pending fault wins even when acknowledgement/data deadlines expire.
+            owner.now[0] = 31
+            with pytest.raises(FeedFault, match="^sequence_gap$"):
+                await feed._consume(1, require_ack=True)
+            feed._gap(feed._fault_reason)
+            cleanup = owner.events[-1]
+            assert cleanup.payload == gap.payload
+            assert gap.order_key < cleanup.order_key
+            assert not feed._valid
+            assert feed.capture_complete
+            assert tuple(feed._dedup) == dedup_before
+            assert feed.last_transport == 2 and feed.last_valid == 1
+        else:
+            assert delivered == controls
+            assert not feed._fault.is_set()
+            assert feed._valid and feed.lifecycle == "live"
+            # Isolate valid-data expiry from the deliberately unset acknowledgement.
+            # Rejected input refreshed transport, so silence has not yet expired.
+            owner.now[0] = 31
+            with pytest.raises(FeedFault, match="^valid_data_stalled$"):
+                await feed._consume(1, require_ack=False)
+            await owner.receive(32, "market_trades", 1, rows)
+            duplicate, accepted = owner.events[-2:]
+            assert duplicate.payload == Control(
+                "ack", "duplicate_trade", first_dedup_key
+            )
+            assert isinstance(accepted.payload, Trade)
+            assert accepted.payload.trade_id == "late"
+            assert feed.duplicate_trades == 1
+            assert feed._acked and feed.last_valid == 32
+            assert feed.last_transport == 32
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("quiet_channel", ["heartbeats", "market_trades"])
+def test_coinbase_quiet_trade_transport_stays_operational_until_true_silence(
+    coinbase_wire_owner, quiet_channel
+):
+    async def scenario():
+        owner = coinbase_wire_owner("trades")
+        feed = owner.feed
+        await owner.receive(
+            1,
+            "subscriptions",
+            0,
+            [{"subscriptions": {"market_trades": ["BTC-USD"]}}],
+        )
+        history = [
+            {
+                "type": "snapshot",
+                "trades": [
+                    {
+                        "product_id": "BTC-USD",
+                        "trade_id": "history",
+                        "time": "2025-01-01T00:00:00Z",
+                        "price": "100",
+                        "size": "1",
+                        "side": "SELL",
+                    }
+                ],
+            }
+        ]
+        await owner.receive(2, "market_trades", 1, history)
+        quiet = (
+            [{"current_time": "2025-01-01T00:00:00Z", "heartbeat_counter": "1"}]
+            if quiet_channel == "heartbeats"
+            else [{"type": "update", "trades": []}]
+        )
+        await owner.receive(3, quiet_channel, 2, quiet)
+        assert not feed._valid
+        assert feed.last_valid == 1
+        history[0]["type"] = "update"
+        history[0]["trades"][0]["trade_id"] = "first"
+        await owner.receive(4, "market_trades", 3, history)
+        assert feed._valid
+
+        # More than a watchdog period elapses, but accepted quiet transport survives.
+        for sequence, at in enumerate((10, 29, 48), start=4):
+            await owner.receive(at, quiet_channel, sequence, quiet)
+            assert feed.last_valid == at
+            assert feed.last_transport == at
+            assert feed.lifecycle == "live"
+        assert [
+            event.payload.trade_id
+            for event in owner.events
+            if isinstance(event.payload, Trade)
+            and not event.payload.is_subscription_history
+        ] == ["first"]
+        assert feed.config.valid_data_timeout == 30
+        assert feed.config.silence_timeout == 30
+        owner.now[0] = 78
+        with pytest.raises(FeedFault, match="^transport_silence$"):
+            await feed._consume(1, require_ack=True)
+
+    asyncio.run(scenario())
+
+
 def test_quiet_trade_transport_keeps_owner_alive_but_never_invents_a_trade():
     async def scenario():
         delivered = []

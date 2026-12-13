@@ -344,6 +344,8 @@ def contiguous_sequence(
 
 class BookReducer:
     epoch: int
+    # Continuous feeds may attest unchanged depth; transport-only heartbeats do not.
+    _heartbeat_is_book_observation = True
 
     def __init__(
         self,
@@ -786,7 +788,8 @@ class BookReducer:
             clock_id=last.clock_id,
         )
         if (
-            synchronized
+            self._heartbeat_is_book_observation
+            and synchronized
             and self.synchronized
             and self.book is not None
             and quality.integrity == "valid"

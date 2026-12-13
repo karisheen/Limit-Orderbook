@@ -61,7 +61,13 @@ normalized events. It verifies the resulting exact normalized batch against the
 stored batch, including checksum annotations and lexical Decimal scale.
 Normalized replay bypasses source decoding, not reducer validation. Rejected,
 ignored and bootstrap-staged source inputs still reach the reducer; a subsequent
-recorded Gap remains a separate transaction.
+recorded Gap remains a separate transaction. Coinbase Advanced trades not admitted
+by connection-sequence validation are delivered as
+`Control("ack", "unaccepted_trade_sequence", dedup_key[:4096])`, retaining their
+event index, raw provenance and sequence. These exclusions neither acknowledge a
+subscription nor refresh its market watchdog or enter trade dedup. Raw replay
+derives the same exclusion from the original frame; recorded trades cannot waive
+sequence rejection.
 
 Every public frame-derived envelope, including adapter acknowledgments,
 heartbeats, rejections, resets and disconnects, carries `RawFrame.ref()`:
@@ -106,9 +112,11 @@ intentionally exclude other active streams, whose activity can evict the live
 global dedup cache. Actual normalized `duplicate_trade` exclusions are therefore
 authoritative recorded **local processing evidence**: raw replay verifies the
 original decoded trade identity and complete receive provenance, runs the same
-reducer, and permits only the verified duplicate-trade exclusion transform.
-Missing/conflicting annotations fail exact-batch verification. Replay does not
-invent unrecorded-stream history or re-deduplicate accepted recorded trades.
+reducer, and permits the verified duplicate-trade exclusion transform, including
+older explicit duplicate exclusions on sequence-rejected Coinbase frames. Those
+frames still cannot train dedup. Missing/conflicting annotations fail exact-batch
+verification. Replay does not invent unrecorded-stream history or re-deduplicate
+accepted recorded trades.
 Checkpoint dedup state and the projection hash describe selected-capture
 downstream state, not the full hidden registry history; no global seed is needed.
 

@@ -225,7 +225,7 @@ class KrakenAdapter:
         )
 
     def new_reducer(self, instrument: Instrument, key: SubscriptionKey) -> BookReducer:
-        return BookReducer(
+        reducer = BookReducer(
             instrument,
             key,
             capabilities=self.capabilities(instrument, key),
@@ -234,6 +234,9 @@ class KrakenAdapter:
             strategy_id="kraken-v2-crc-top10-v1",
             adapter_revision="kraken-v1",
         )
+        # Heartbeat, pong, and online status attest transport, not checked depth.
+        reducer._heartbeat_is_book_observation = False
+        return reducer
 
     def decode(
         self, frame: RawFrame, instrument: Instrument, key: SubscriptionKey

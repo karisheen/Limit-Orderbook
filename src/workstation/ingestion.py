@@ -26,7 +26,7 @@ from .adapters.base import (
     validate_public_endpoint,
     wrap_decoded,
 )
-from .book import Book, BookReducer, Reduction
+from .book import Book, BookReducer, RecoveryRequest, Reduction
 from .events import (
     BookUpdate,
     Control,
@@ -259,6 +259,7 @@ def normalize_events(
     dedup: OrderedDict[tuple[str, str, str, str], None],
     dedup_capacity: int,
     *,
+    recovery: RecoveryRequest | None = None,
     recorded_events: tuple[EventEnvelope, ...] | None = None,
 ) -> tuple[EventEnvelope, ...]:
     """Overlay checked evidence without losing rejected/staged source inputs."""
@@ -269,33 +270,56 @@ def normalize_events(
         raise ValueError("recorded transaction length differs from source")
     for index, event in enumerate(events):
         if accepted_event is not None and accepted_event.order_key == event.order_key:
+            admitted = True
             event = accepted_event
             accepted_event = next(accepted, None)
+        else:
+            admitted = False
         payload = event.payload
         if isinstance(payload, Trade):
+            recorded = None if recorded_events is None else recorded_events[index]
+            if (
+                recorded is not None
+                and isinstance(recorded.payload, Control)
+                and recorded.payload.reason_code == "duplicate_trade"
+            ):
+                recorded_duplicate = True
+                if recorded.payload.detail != payload.dedup_key[:4096]:
+                    raise ValueError("recorded duplicate identity differs from source")
+            else:
+                recorded_duplicate = False
+            if (
+                event.key.venue == "coinbase"
+                and event.key.api_family == "advanced-trade"
+                and (not admitted or recovery is not None)
+            ):
+                # Rejections may retain original events in Reduction.events.
+                # Keep native sequence/provenance, but never train trade dedup.
+                # Older explicit duplicate exclusions remain replayable evidence.
+                normalized.append(
+                    replace(
+                        event,
+                        payload=Control(
+                            "ack",
+                            "duplicate_trade"
+                            if recorded_duplicate
+                            else "unaccepted_trade_sequence",
+                            payload.dedup_key[:4096],
+                        ),
+                    )
+                )
+                continue
             identity = (
                 event.key.venue,
                 event.key.api_family,
                 str(event.key.instrument_id),
                 payload.dedup_key,
             )
-            recorded = None if recorded_events is None else recorded_events[index]
-            duplicate = identity in dedup
-            if recorded is not None:
-                # Scoped captures cannot infer evictions caused by unrecorded
-                # streams. Actual delivered exclusion annotations are evidence.
-                recorded_payload = recorded.payload
-                if (
-                    isinstance(recorded_payload, Control)
-                    and recorded_payload.reason_code == "duplicate_trade"
-                ):
-                    duplicate = True
-                    if recorded_payload.detail != payload.dedup_key[:4096]:
-                        raise ValueError(
-                            "recorded duplicate identity differs from source"
-                        )
-                else:
-                    duplicate = False
+            # Scoped captures cannot infer evictions caused by unrecorded
+            # streams. Actual delivered exclusion annotations are evidence.
+            duplicate = (
+                recorded_duplicate if recorded is not None else identity in dedup
+            )
             if duplicate:
                 event = replace(
                     event,
@@ -583,7 +607,7 @@ class FeedSupervisor:
         if book is None:
             return
         if not self.capture_complete:
-            book = replace(book, quality=replace(book.quality, capture_complete=False))
+            book = book._with_quality(replace(book.quality, capture_complete=False))
         self.book = book
         if self.callbacks.book:
             try:
@@ -938,16 +962,47 @@ class FeedSupervisor:
         if self._fault.is_set():
             raise FeedFault(self._fault_reason)
         normalized = normalize_events(
-            events, reduction.events, self._dedup, self.config.dedup_capacity
+            events,
+            reduction.events,
+            self._dedup,
+            self.config.dedup_capacity,
+            recovery=reduction.recovery,
         )
+        accepted = iter(reduction.events)
+        accepted_event = next(accepted, None)
+        valid_other = False
         for event in normalized:
             payload = event.payload
+            # Retained source inputs are not necessarily reducer-accepted evidence.
+            # Merge by order, including reductions that release older staged input;
+            # use the normalized payload so actual dedup annotations still veto.
+            while (
+                accepted_event is not None
+                and accepted_event.order_key < event.order_key
+            ):
+                accepted_event = next(accepted, None)
+            if (
+                accepted_event is not None
+                and accepted_event.order_key == event.order_key
+            ):
+                if (
+                    self.key.channel != "book"
+                    and not isinstance(payload, (Control, Gap))
+                    and not (
+                        isinstance(payload, Trade) and payload.is_subscription_history
+                    )
+                ):
+                    valid_other = True
+                accepted_event = next(accepted, None)
             if isinstance(payload, Control):
                 if payload.kind == "rejection":
                     self.diagnostic_detail = payload.detail
                     self._set_fault(f"subscription_rejected:{payload.reason_code}")
                     raise FeedFault(self._fault_reason)
-                if payload.kind == "ack" and payload.reason_code != "duplicate_trade":
+                if payload.kind == "ack" and payload.reason_code not in (
+                    "duplicate_trade",
+                    "unaccepted_trade_sequence",
+                ):
                     self._acked = True
                 if payload.reason_code == "duplicate_trade":
                     self.duplicate_trades += 1
@@ -977,15 +1032,7 @@ class FeedSupervisor:
         valid_book = (
             reduction.book is not None
             and reduction.book.quality.integrity == "valid"
-            and any(isinstance(event.payload, BookUpdate) for event in events)
-        )
-        valid_other = self.key.channel != "book" and any(
-            not isinstance(event.payload, (Control, Gap))
-            and not (
-                isinstance(event.payload, Trade)
-                and event.payload.is_subscription_history
-            )
-            for event in normalized
+            and any(isinstance(event.payload, BookUpdate) for event in reduction.events)
         )
         healthy_heartbeat = (
             self._valid
@@ -1009,7 +1056,7 @@ class FeedSupervisor:
             and self.key.channel == "trades"
             and any(
                 isinstance(event.payload, Control) and event.payload.kind == "heartbeat"
-                for event in events
+                for event in reduction.events
             )
         )
         if valid_book or valid_other or healthy_heartbeat or quiet_trade_transport:

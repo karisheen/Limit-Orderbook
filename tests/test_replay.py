@@ -1167,6 +1167,173 @@ def test_trade_dedup_survives_source_epoch_and_backward_seek(tmp_path, streams, 
         assert session.step() == (original,)  # No future dedup cache survives reset.
 
 
+@pytest.fixture
+def coinbase_sequence_evidence():
+    from src.workstation.adapters.coinbase import CoinbaseAdapter
+    from src.workstation.demo import demo_source
+    from src.workstation.ingestion import decode_frame
+
+    spec = next(
+        item
+        for item in demo_source(duration_seconds=1).streams
+        if item.instrument.venue == "coinbase" and item.key.channel == "trades"
+    )
+    adapter = CoinbaseAdapter()
+    frames, decoded = [], []
+    for ordinal, (sequence, trade_id) in enumerate(
+        ((0, "first"), (0, "late"), (1, "late"), (2, "late")), 1
+    ):
+        frame = replace(
+            raw(
+                spec,
+                ordinal,
+                {
+                    "channel": "market_trades",
+                    "sequence_num": sequence,
+                    "events": [
+                        {
+                            "type": "update",
+                            "trades": [
+                                {
+                                    "product_id": spec.instrument.native_symbol,
+                                    "trade_id": trade_id,
+                                    "price": "100.00",
+                                    "size": "1",
+                                    "side": "SELL",
+                                    "time": "2025-01-01T00:00:00Z",
+                                }
+                            ],
+                        }
+                    ],
+                },
+            ),
+            endpoint_id=adapter.websocket_url,
+        )
+        frames.append(frame)
+        (event,) = decode_frame(
+            adapter, spec.instrument, spec.key, frame, SegmentId("ws-1"), "ws_snapshot"
+        )
+        assert isinstance(event.payload, Trade)
+        decoded.append(event)
+    return spec, tuple(frames), tuple(decoded)
+
+
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+def test_coinbase_rejected_trade_sequence_preserves_evidence_without_dedup_poisoning(
+    tmp_path, coinbase_sequence_evidence, mode
+):
+    spec, frames, decoded = coinbase_sequence_evidence
+    captured = record(tmp_path, (spec,), frames)
+    rejected = replace(
+        decoded[1],
+        payload=Control(
+            "ack", "unaccepted_trade_sequence", decoded[1].payload.dedup_key[:4096]
+        ),
+    )
+    duplicate = replace(
+        decoded[3],
+        payload=Control("ack", "duplicate_trade", decoded[3].payload.dedup_key[:4096]),
+    )
+    assert tuple(batch.events for batch in captured.batches) == (
+        (decoded[0],),
+        (rejected,),
+        (decoded[2],),
+        (duplicate,),
+    )
+    # Replacing only the payload preserves exact identity, clocks, raw reference,
+    # exchange sequence and increasing receive ordinals, including the rejection.
+    assert [event.ingest_ordinal for event in decoded] == [1, 2, 3, 4]
+    assert [event.sequence.last for event in decoded] == ["0", "0", "1", "2"]
+    with replay(captured, mode=mode) as session:
+        assert tuple(session.reader.iter_raw()) == frames
+        first, ignored = session.step(2)
+        assert (first, ignored) == captured.batches[:2]
+        assert ignored.events == (rejected,)
+        assert session.clock.source_reading == ClockReading(
+            frames[1].clock_id, frames[1].receive_mono_ns, frames[1].receive_wall_ns
+        )
+        assert [identity[-1] for identity in session.projection.dedup] == [
+            decoded[0].payload.dedup_key
+        ]
+        at_rejection = fingerprint(session)
+        assert session.step(2) == captured.batches[2:]
+        assert [identity[-1] for identity in session.projection.dedup] == [
+            decoded[0].payload.dedup_key,
+            decoded[2].payload.dedup_key,
+        ]
+        assert session.state_hash == captured.state_hash
+        final = fingerprint(session)
+        session.seek_delivery(2)
+        assert session.checkpoint_status == "restored"
+        assert fingerprint(session) == at_rejection
+        assert session.step(2) == captured.batches[2:]
+        assert fingerprint(session) == final
+        session.seek(0)
+        assert session.step(4) == captured.batches
+        assert fingerprint(session) == final
+
+
+@pytest.mark.parametrize("mode", ["raw", "normalized"])
+def test_forged_coinbase_rejected_sequence_cannot_deliver_or_seed_trade(
+    tmp_path, coinbase_sequence_evidence, mode
+):
+    spec, frames, decoded = coinbase_sequence_evidence
+
+    async def create():
+        recorder = Recorder(
+            tmp_path,
+            session_id=SESSION,
+            clock_id=CLOCK,
+            streams=(spec,),
+            provenance="synthetic forged sequence-admission regression fixture",
+            limits=RecorderLimits(min_free_bytes=0, checkpoint_interval_batches=1000),
+        )
+        try:
+            for frame, event in zip(frames[:3], decoded[:3], strict=True):
+                recorder.append_raw(frame)
+                # Intentionally bypass capture normalization: sequence zero's
+                # second delivery falsely claims to be an admitted novel trade.
+                recorder.append_events((event,))
+        finally:
+            manifest = await recorder.finalize()
+        assert manifest.complete, manifest.incomplete_reasons
+        return recorder.path
+
+    with RecordingReader(asyncio.run(create())) as reader:
+        session = ReplaySession(reader, mode=mode)
+        try:
+            (first,) = session.step()
+            assert first.events == (decoded[0],)
+            if mode == "raw":
+                with pytest.raises(
+                    ValueError,
+                    match="raw decode differs from recorded normalized delivery",
+                ):
+                    session.step()
+                assert session.failed
+                assert session.cursor == ReplayCursor(1, 1, 0)
+            else:
+                (rejected,) = session.step()
+                assert rejected.events == (
+                    replace(
+                        decoded[1],
+                        payload=Control(
+                            "ack",
+                            "unaccepted_trade_sequence",
+                            decoded[1].payload.dedup_key[:4096],
+                        ),
+                    ),
+                )
+            assert [identity[-1] for identity in session.projection.dedup] == [
+                decoded[0].payload.dedup_key
+            ]
+            if mode == "normalized":
+                (accepted,) = session.step()
+                assert accepted.events == (decoded[2],)
+        finally:
+            session.close()
+
+
 def scoped_trade_capture(root, spec, decisions, *, corruption=None):
     """Record real decoded trades with the live registry's delivered decisions.
 
