@@ -4,6 +4,7 @@ import { CandlestickSeries, ColorType, CrosshairMode, HistogramSeries, LineSerie
 import type { IChartApi, ISeriesApi, LineData, HistogramData, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts';
 import type { Frame, Instrument } from './api';
 import { useCandleHistory } from './candle-api';
+import { displayOnly } from './display-mode';
 import { candleAtTime, candleDate, candleHorizon, nativePriceEvidence, rollingFlowLabel } from './candle-model';
 import type { CandleHistory, CandleSource, NativePriceEvidence, PriceCandle } from './candle-model';
 import { formatDisplayDecimal, venueLabel } from './format';
@@ -80,6 +81,9 @@ function ChartStrip({ children, className, label, as: Tag = 'div', live }: {
 
 export function PriceChart({ frame, instrument, connected, active, queryEnabled = true, interval, instrumentIds, cohortReady, maximized, onMaximize, preferences, onPreferencesChange, onInspectNative }: PriceChartProps): ReactNode {
   const precision = useAnalyticalPrecision();
+  const displayLive = displayOnly && frame?.source.mode === 'live';
+  const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const evidenceId = useId();
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
   const [intersecting, setIntersecting] = useState(false);
   const [pixelRatio, setPixelRatio] = useState(() => window.devicePixelRatio || 1);
@@ -143,8 +147,8 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
     }
   }, [evidence, acceptedEvidence]);
   useEffect(() => {
-    if (printOpen) printDetails.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [printOpen]);
+    if (printOpen && (!displayLive || evidenceOpen)) printDetails.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [printOpen, displayLive, evidenceOpen]);
   const callbacks = useRef({ loadOlder: query.loadOlder, hasMore: query.hasMore, olderLoading: query.olderLoading, rightOffset: preferences.rightOffset });
   callbacks.current = { loadOlder: query.loadOlder, hasMore: query.hasMore, olderLoading: query.olderLoading, rightOffset: preferences.rightOffset };
   const savedViewport = useRef<{ identity: string; times: number[]; range: { from: number; to: number }; barSpacing: number; follow: boolean;
@@ -580,7 +584,7 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
         : data?.status === 'unavailable' ? 'Candle history unavailable' : 'No candles in available history';
   const status = query.blockedReason ? 'Selection unavailable' : query.stale ? 'Stale snapshot' : query.paused ? plotOffscreen ? 'Offscreen · updates paused' : 'Updates paused'
     : query.historyLimitReached ? 'History cap · growth paused' : query.loading ? 'Refreshing'
-      : data?.status === 'ready' ? 'Polling · 5s' : data?.status === 'unavailable' ? 'Unavailable' : data?.status === 'empty' ? 'Empty history' : 'Waiting';
+      : data?.status === 'ready' ? `Polling · ${Math.max(5000, data.history?.poll_interval_ms ?? 5000) / 1000}s` : data?.status === 'unavailable' ? 'Unavailable' : data?.status === 'empty' ? 'Empty history' : 'Waiting';
   const reasons = data?.reasons.map(traderReason).join(' · ');
   const volumeUnit = readoutHistory?.volume_unit === 'base' ? instrument?.base.ticker ?? 'base' : readoutHistory?.volume_unit ?? data?.volume_unit ?? '';
   const quoteAssets = readoutHistory?.quote_asset_ids ?? [];
@@ -596,19 +600,19 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
     data?.partial ? 'partial coverage' : null,
     data?.retention?.truncated || data?.history?.state === 'limited' || query.historyLimitReached ? 'limited history' : null,
   ].filter(Boolean).join(' · ');
-  return <section className={`price-chart${maximized ? ' price-chart--maximized' : ''}`} data-testid="price-chart" data-pane="price" data-presentation-active={presenting} data-interval={interval} data-source={source} data-presented-source={data?.source ?? ''} data-presented-scope={data?.scope ?? ''} data-presented-interval={data?.interval ?? ''} data-presented-generation={data?.generation ?? ''} data-presented-instrument={data?.instrument_id ?? ''} data-presented-session={data?.session_id ?? ''} data-positioning={!showPositioning ? 'off' : positioning.data?.status ?? (positioning.error ? 'error' : 'loading')} data-positioning-instrument={positioningSeries?.instrument_id ?? ''} data-inspection={inspection} data-inspected-start-ns={inspected?.start_ns ?? ''} hidden={!active} aria-label="Price action">
+  return <section className={`price-chart${maximized ? ' price-chart--maximized' : ''}`} data-display-live={displayLive || undefined} data-testid="price-chart" data-pane="price" data-presentation-active={presenting} data-interval={interval} data-source={source} data-presented-source={data?.source ?? ''} data-presented-scope={data?.scope ?? ''} data-presented-interval={data?.interval ?? ''} data-presented-generation={data?.generation ?? ''} data-presented-instrument={data?.instrument_id ?? ''} data-presented-session={data?.session_id ?? ''} data-positioning={!showPositioning ? 'off' : positioning.data?.status ?? (positioning.error ? 'error' : 'loading')} data-positioning-instrument={positioningSeries?.instrument_id ?? ''} data-inspection={inspection} data-inspected-start-ns={inspected?.start_ns ?? ''} hidden={!active} aria-label="Price action">
     <header className="price-chart__heading">
       <div className="price-chart__market">
         <strong className="price-chart__identity">{instrument?.native_symbol ?? 'Market'} <span>· {interval}</span></strong>
         <span className="price-chart__origin">
           <span>{source === 'session_trades' && frame?.source.synthetic ? 'Synthetic · ' : ''}{source === 'session_trades' ? 'Observed trades · receive UTC' : 'Ticker history · exchange UTC'}{source === 'venue_ohlcv' && frame?.source.mode !== 'live' ? ' · not replay' : ''}</span>
           <strong className="price-chart__coverage">{priceCoverage}</strong>
-          <span className={`price-chart__status${query.stale ? ' is-stale' : ''}`} role="status">{status}</span>
+          <span className={`price-chart__status${query.stale ? ' is-stale' : ''}`} role="status">{displayLive && 'Candles · '}{status}</span>
         </span>
       </div>
       <div className="price-chart__desk-actions" role="group" aria-label="Native evidence inspection">
         {onInspectNative && <button type="button" aria-label="Inspect 2D resting + prints" onClick={onInspectNative}>Liquidity</button>}
-        <button type="button" aria-label="Inspect retained print" disabled={!prints.last} onClick={() => { if (prints.last) setPrintSelection({ scope: nativeScope, key: JSON.stringify([prints.last.stream_id, prints.last.trade.dedup_key]) }); setPrintOpen(true); }}>Print</button>
+        <button type="button" aria-label="Inspect retained print" disabled={!prints.last} onClick={() => { if (prints.last) setPrintSelection({ scope: nativeScope, key: JSON.stringify([prints.last.stream_id, prints.last.trade.dedup_key]) }); setEvidenceOpen(true); setPrintOpen(true); }}>Print</button>
         <button type="button" onClick={onMaximize} aria-label={maximized ? 'Restore price chart' : 'Maximize price chart'}>{maximized ? 'Restore' : 'Expand'}</button>
       </div>
     </header>
@@ -670,7 +674,13 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
     </ChartStrip>}
     </div>}
     </div>
-    <div className="price-chart__secondary" role="region" aria-label="Price history and evidence details" tabIndex={0}>
+    {displayLive && <div className="price-chart__display-rail">
+      <button type="button" aria-expanded={evidenceOpen} aria-controls={evidenceId} onClick={() => setEvidenceOpen(value => !value)}>History &amp; details</button>
+      <span className="price-chart__retained-status" title="Loaded candle bars and retained actual prints are independent evidence; neither count establishes freshness.">{candles.length} bars · {prints.count} retained prints</span>
+      <span className="price-chart__axis-clock">UTC axis</span>
+      <a className="price-chart__attribution" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">Charts by TradingView</a>
+    </div>}
+    <div className="price-chart__secondary" id={evidenceId} hidden={displayLive && !evidenceOpen} role="region" aria-label="Price history and evidence details" tabIndex={0}>
     {source === 'venue_ohlcv' && frame && frame.source.mode !== 'live' && <div className="price-chart__warning" role="status">Current external venue history is not replay evidence. Exchange-time ticker history is separate from replay receive-time flow.</div>}
     <div className="price-chart__evidence-rail" role="group" aria-label="Price and native evidence">
     <ChartStrip className="price-chart__horizon" label="Price range and retained context">
@@ -704,7 +714,8 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
         {query.historyLimitReached && <span className="price-chart__coverage" role="status">10,000-bar cap · growth paused</span>}
       </div>
       <span id={helpId}>←/→ inspect · Shift pan · +/− zoom · F fit · L latest</span>
-      {query.hasMore && <button type="button" onClick={query.loadOlder} disabled={query.olderLoading}>{query.olderLoading ? 'Loading older history…' : 'Load older history'}</button>}
+      {displayOnly && source === 'venue_ohlcv' ? <span className="price-chart__paging-policy"><button type="button" disabled title="Display only uses the available recent candle window; older provider paging is unavailable.">Load older history</button> Display only · older provider paging unavailable; loaded bars remain navigable.</span>
+        : query.hasMore && <button type="button" onClick={query.loadOlder} disabled={query.olderLoading}>{query.olderLoading ? 'Loading older history…' : 'Load older history'}</button>}
       {query.historyLimitReached && <button type="button" onClick={latest} title="Discards loaded history and requests a recent page">Latest / reset</button>}
       <details ref={printDetails} className="price-chart__details" open={printOpen} onToggle={event => setPrintOpen(event.currentTarget.open)}><summary>Retained actual print · independent receive clock</summary>
         {printOpen && <>
@@ -756,7 +767,7 @@ export function PriceChart({ frame, instrument, connected, active, queryEnabled 
         <p>Chart drawing and history requests pause when the plot is offscreen or the document is hidden. Use View chart to scroll to the plot and resume visible updates; the selected source, viewport, pane sizes and exact readout are retained.</p>
         </>}
       </details>
-      <a className="price-chart__attribution" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">Charts by TradingView</a>
+      {!displayLive && <a className="price-chart__attribution" href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">Charts by TradingView</a>}
     </footer>
     </div>
   </section>;

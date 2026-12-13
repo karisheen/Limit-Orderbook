@@ -7,6 +7,7 @@ import { THEME_OPTIONS, type Theme } from "@/lib/theme";
 import { displayCohort, exactDisplayCohort, displayMarketType, displaySymbol, displayVenue } from "@/lib/config/instruments";
 import { useNativeTerminal } from "../../integration/NativeContext";
 import type { Instrument } from "../../api";
+import { displayOnly } from "../../display-mode";
 import { venueLabel } from "../../format";
 import { selectableInstrument } from "../../instrument-metadata";
 import { INTERVAL_GROUPS } from "../../candle-model";
@@ -73,26 +74,27 @@ export default function TopBar({ children }: { children?: ReactNode }) {
   const canSelect = !terminal.busy && !terminal.selectionPending && terminal.frame?.status !== "seeking" &&
     (!terminal.frame || terminal.connection === "Connected");
   const live = terminal.selectionMode === "live";
+  const displayLive = displayOnly && live;
   const selectedId = instrument?.instrument_id ?? "";
   const requestedId = terminal.requestedInstrumentId ?? terminal.frame?.selection.instrument_id ?? "";
   const identityPending = terminal.selectionPending || requestedId !== selectedId;
   const available = useMemo(
-    () => instruments.filter((item) => displayMarketType(item) === marketType),
-    [instruments, marketType],
+    () => displayLive ? instruments : instruments.filter((item) => displayMarketType(item) === marketType),
+    [instruments, marketType, displayLive],
   );
   const comparisonKey = terminal.frame?.selection.comparison_ids?.join("\n") ?? "";
   const displayMembers = useMemo(() => {
-    if (!instrument) return [];
+    if (displayLive || !instrument) return [];
     const owned = new Set(comparisonKey.split("\n"));
     const admitted = live ? instruments.filter((item) => item.instrument_id === instrument.instrument_id ||
       owned.has(item.instrument_id)) : instruments;
     return live ? exactDisplayCohort(admitted, instrument) : displayCohort(admitted, instrument);
-  }, [instrument, instruments, live, comparisonKey]);
-  const aggregate = (venue === "all-spot" || venue === "all-perps") && (!live || displayMembers.length > 1);
+  }, [instrument, instruments, live, displayLive, comparisonKey]);
+  const aggregate = !displayLive && (venue === "all-spot" || venue === "all-perps") && (!live || displayMembers.length > 1);
   const aggregateValue = instrument?.market_type === "spot" ? "all-spot" : "all-perps";
   useEffect(() => {
     if (!live || !instrument || (venue !== "all-spot" && venue !== "all-perps")) return;
-    if (displayMembers.length < 2) {
+    if (displayLive || displayMembers.length < 2) {
       setVenue(displayVenue(instrument));
       return;
     }
@@ -100,7 +102,7 @@ export default function TopBar({ children }: { children?: ReactNode }) {
     if (currentVenues.length !== selectedVenues.length || currentVenues.some((item, index) => item !== selectedVenues[index])) {
       setSelectedVenues(currentVenues);
     }
-  }, [live, instrument, venue, displayMembers, selectedVenues, setVenue, setSelectedVenues]);
+  }, [live, displayLive, instrument, venue, displayMembers, selectedVenues, setVenue, setSelectedVenues]);
   const optionFor = useCallback((item: Instrument): PickerOption<string> => ({
     value: item.instrument_id,
     label: `${displaySymbol(item)} · ${venueLabel(item.venue)} · ${item.native_symbol}`,
@@ -111,8 +113,19 @@ export default function TopBar({ children }: { children?: ReactNode }) {
     disabled: !canSelect || live && !selectableInstrument(item),
   }), [canSelect, live]);
   const instrumentOptions = useMemo(() => available.map(optionFor), [available, optionFor]);
+  const productOptions = useMemo(() => {
+    const options: Record<"spot" | "perpetual", PickerOption<string>[]> = { spot: [], perpetual: [] };
+    if (displayLive && instrument) {
+      for (const item of instruments) {
+        if (item.base.asset_id !== instrument.base.asset_id ||
+          (item.market_type !== "spot" && item.market_type !== "perpetual")) continue;
+        options[item.market_type].push({ ...optionFor(item), icon: <VenueLogo venue={item.venue} size={18} /> });
+      }
+    }
+    return options;
+  }, [displayLive, instrument, instruments, optionFor]);
   // Venue alternatives are named exact products, not a venue-to-first-symbol lookup.
-  const venuePickerOptions = useMemo<PickerOption<string>[]>(() => [
+  const venuePickerOptions = useMemo<PickerOption<string>[]>(() => displayLive ? [] : [
     {
       value: aggregateValue, label: venueLabel(aggregateValue),
       sub: live ? `Display only · ${displayMembers.length} explicitly owned markets` : `Display only · ${displayMembers.length} recorded/demo markets`,
@@ -124,7 +137,7 @@ export default function TopBar({ children }: { children?: ReactNode }) {
       item.market_type === instrument.market_type).map((item) => ({
         ...optionFor(item), icon: <VenueLogo venue={item.venue} size={20} />,
       })) : []),
-  ], [aggregateValue, live, displayMembers.length, canSelect, instrument, instruments, optionFor]);
+  ], [displayLive, aggregateValue, live, displayMembers.length, canSelect, instrument, instruments, optionFor]);
   const activate = (id: string) => {
     const next = instruments.find((item) => item.instrument_id === id);
     if (!canSelect || !next || live && !selectableInstrument(next)) return;
@@ -133,7 +146,7 @@ export default function TopBar({ children }: { children?: ReactNode }) {
   };
   const chooseVenue = (id: string) => {
     if (id === aggregateValue) {
-      if (!canSelect || !instrument || live && displayMembers.length < 2) return;
+      if (displayLive || !canSelect || !instrument || live && displayMembers.length < 2) return;
       setSelectedVenues([...new Set(displayMembers.map(displayVenue))]);
       setVenue(aggregateValue);
       return;
@@ -146,7 +159,7 @@ export default function TopBar({ children }: { children?: ReactNode }) {
   };
 
   return (
-    <header className="topbar market-context" aria-label="Market context"
+    <header className={`topbar market-context${displayLive ? " market-context-live" : ""}`} aria-label="Market context"
       data-primary-instrument={terminal.frame?.selection.instrument_id ?? undefined}
       data-session-id={terminal.frame?.session_id} data-generation={terminal.frame?.generation}>
 
@@ -158,9 +171,14 @@ export default function TopBar({ children }: { children?: ReactNode }) {
           fallbackLabel={instrument ? `${venueLabel(instrument.venue)} · ${instrument.native_symbol} · ${instrument.market_type} · quote ${instrument.quote.ticker}` : requestedId || "Choose an exact market"}
           options={instrumentOptions}
           renderValue={(option) => instrument ? <span className="market-identity" title={`${identityPending ? "Confirmed: " : ""}${venueLabel(instrument.venue)} · ${instrument.native_symbol} · ${instrument.market_type} · quote ${instrument.quote.ticker}`}>
+            {displayLive && <AssetLogo symbol={displaySymbol(instrument)} size={22} />}
             {identityPending && <span className="market-identity-state">Confirmed:</span>}
             <strong className="market-native-symbol">{instrument.native_symbol}</strong>
-            <span className="market-product">· {instrument.quote.ticker} quote</span>
+            {displayLive ? <>
+              <VenueLogo venue={instrument.venue} size={14} />
+              <span className="market-product">{venueLabel(instrument.venue)}</span>
+              <span className="market-product">{instrument.market_type === "perpetual" ? "Perp" : instrument.market_type}</span>
+            </> : <span className="market-product">· {instrument.quote.ticker} quote</span>}
           </span> : <span className="market-identity">{option?.label ?? (requestedId ? `Requested: ${requestedId} · metadata unavailable` : "Choose an exact market")}</span>}
           onChange={activate}
           ariaLabel="Instrument"
@@ -172,6 +190,18 @@ export default function TopBar({ children }: { children?: ReactNode }) {
 
       <MarketStatsBar />
       <div className="market-context-options">
+        {displayLive ? <div className="topbar-group market-product-switch" role="group" aria-label="Market">
+          {(["spot", "perpetual"] as const).map((product) => <Picker
+            key={product}
+            value={selectedId}
+            options={productOptions[product]}
+            renderValue={() => <span data-active={instrument?.market_type === product} aria-current={instrument?.market_type === product ? "true" : undefined}>{product === "spot" ? "Spot" : "Perp"}</span>}
+            fallbackLabel={product === "spot" ? "Spot" : "Perp"}
+            onChange={activate}
+            ariaLabel={product === "spot" ? "Spot markets for selected base" : "Perpetual markets for selected base"}
+            width={360}
+          />)}
+        </div> : <>
         <Picker
           value={aggregate && !identityPending ? aggregateValue : selectedId}
           fallbackLabel={instrument ? venueLabel(instrument.venue) : "Choose a market"}
@@ -195,6 +225,7 @@ export default function TopBar({ children }: { children?: ReactNode }) {
         />
         {marketFilter !== null && <span className="market-filter-status" role="status">Browsing {marketFilter}; choose a named exact market to switch.</span>}
       </div>
+        </>}
       <div className="topbar-group topbar-timeframe">
         <span className="topbar-control-label" aria-hidden="true">Interval</span>
         <Segmented accent value={timeframe} onChange={(candleInterval) => updatePreferences({ candleInterval })} options={TIMEFRAMES} ariaLabel="Candle interval" />
@@ -207,10 +238,14 @@ export default function TopBar({ children }: { children?: ReactNode }) {
         <details className="market-context-native">
           <summary>Scope / units</summary>
           <div className="market-context-scope-body" role="group" aria-label="Native primary and display scope">
-            <p className="market-context-scope">{aggregate
+            <p className="market-context-scope">{displayLive
+              ? "Last is the latest admitted actual trade for this exact native market, not a ticker or cohort price. Bid, Ask and Spread share qualified native book evidence. Values are withheld when their independent channel is not current. Mark, Oracle and Index are separate venue-reported context, when supplied."
+              : aggregate
               ? "Display Last is indicative, from the displayed cohort; it is not an executable consolidated price. Bid / Ask use eligible native-primary touch only."
               : "Display Last is indicative, from the primary display stream. Bid / Ask use eligible native-primary touch only."}</p>
-            <p>Comparisons require explicit ownership; browsing does not subscribe.</p>
+            <p>{displayLive
+              ? "Spot / Perp lists exact alternatives for this base across venues and quote assets. Choose a named product to switch; no quote conversion or implicit substitution. Quote monitoring and analytical comparisons are independent and require explicit ownership."
+              : "Comparisons require explicit ownership; browsing does not subscribe."}</p>
             {identityPending && <p role="status">Requested: {requestedId || "selection pending"}. Confirmed metadata below is not the requested market's confirmation.</p>}
             {instrument ? <dl>
               <dt>Confirmed native primary</dt><dd>{venueLabel(instrument.venue)} {instrument.native_symbol}</dd>

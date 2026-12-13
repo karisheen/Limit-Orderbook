@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { errorMessage, request } from './api';
+import { displayOnly } from './display-mode';
 import type { Frame } from './api';
 import { candleIdentity, candleInstrumentIds, candleSourceBlock, matchesCandleHistory,
   MAX_RETAINED_CANDLES, mergeCandleHistory, normalizeCandlePage } from './candle-model';
@@ -39,7 +40,7 @@ export class CandleHistoryQuery {
   private publish(change: Partial<CandleQueryState>) {
     this.state = { ...this.state, ...change };
     const metadata = this.state.data?.history;
-    this.state.hasMore = this.expected.source === 'venue_ohlcv' && !this.state.historyLimitReached
+    this.state.hasMore = !displayOnly && this.expected.source === 'venue_ohlcv' && !this.state.historyLimitReached
       && metadata?.state === 'more' && metadata.pagination === 'time' && metadata.next_before_ns !== null;
     for (const listener of this.listeners) listener();
   }
@@ -126,6 +127,7 @@ export class CandleHistoryQuery {
           this.publish({ error: null });
           break;
         }
+        if (displayOnly) throw new Error('Older provider paging is unavailable in display-only mode; missing polling overlap remains missing');
         const metadata = page.history;
         if (++pages > MAX_RECOVERY_PAGES || metadata?.state !== 'more' || metadata.pagination !== 'time'
           || metadata.next_before_ns === null) throw new Error('Provider cannot recover the missing polling overlap within the bounded history window');

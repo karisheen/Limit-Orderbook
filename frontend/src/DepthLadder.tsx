@@ -7,6 +7,7 @@ import { Details, Empty, Panel, Reasons } from './WorkflowUI';
 import { decimalPadding, decimalPlaces, depthChanges, depthFraction, depthKey, depthMaximum, depthQuantity } from './depth-ladder-model';
 import type { DepthChange } from './depth-ladder-model';
 import { traderReason } from './terminal-incident';
+import { displayOnly } from './display-mode';
 
 export interface DepthLadderProps {
   data: GroupedLadder | null;
@@ -38,6 +39,10 @@ function AlignedValue({ value, display, places }: { value: string; display: stri
 
 export function DepthLadder({ data, loading, error, frozen, viewPaused, active = true, rows, onRows, onFreeze, crosshair, onPrice, pinned, onPin, priceStep, onPriceStep, unit, onUnit, cumulative, onCumulative, sourceMode, extra }: DepthLadderProps) {
   const displayPrecision = useAnalyticalPrecision();
+  const displayLive = displayOnly && sourceMode === 'live';
+  const presentReason = (reason: string) => displayLive && reason === 'display_quantum_not_native_tick'
+    ? 'Rows use a display grouping step, not a verified fixed venue tick. Variable venue price rules do not imply a uniform tick size.'
+    : traderReason(reason);
   const scroll = useRef<HTMLDivElement>(null);
   const middle = useRef<HTMLTableRowElement>(null);
   const table = useRef<HTMLTableElement>(null);
@@ -182,15 +187,16 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
     const container = scroll.current, boundary = middle.current;
     if (!active || !container || !boundary || !follow.current) return;
     const rect = boundary.getBoundingClientRect();
+    const headerHeight = displayLive ? table.current?.tHead?.getBoundingClientRect().height ?? 0 : 0;
     const target = Math.max(0, Math.min(container.scrollHeight - container.clientHeight,
-      container.scrollTop + rect.top - container.getBoundingClientRect().top - container.clientHeight / 2 + rect.height / 2));
+      container.scrollTop + rect.top - container.getBoundingClientRect().top - (container.clientHeight + headerHeight) / 2 + rect.height / 2));
     // A layout change can clamp scrollTop before this effect runs. Claim that
     // resulting scroll event too, rather than mistaking it for manual input.
     expectedScroll.current = target;
     if (Math.abs(container.scrollTop - target) > 0.5) container.scrollTop = target;
     expectedScroll.current = container.scrollTop;
     pendingCenter.current = container.scrollHeight <= container.clientHeight;
-  }, [active]);
+  }, [active, displayLive]);
   const resumeFollow = useCallback(() => {
     follow.current = true;
     setFollowing(true);
@@ -258,7 +264,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
     return <tr key={key} data-side={row.side} data-price={row.price} tabIndex={0}
       className={`${row.side}${best ? ' dom-best' : ''}${crosshair === row.price ? ' crosshair-row' : ''}${pinned === row.price ? ' dom-pinned' : ''}${change ? ` dom-${change}` : ''}`}
       onPointerEnter={() => onPrice(row.price)} onPointerLeave={() => onPrice(null)}
-      onFocus={event => { focusedRow.current = event.currentTarget; onPrice(row.price); }}
+      onFocus={event => { focusedRow.current = event.currentTarget; if (displayLive) suspendFollow(); onPrice(row.price); }}
       onBlur={event => { if (event.relatedTarget) focusedRow.current = null; onPrice(null); }}>
       <td title={best ? `Bucket containing native best ${row.side}: ${nativeBest}` : undefined}>{row.side}{best && <span className="dom-best-marker" aria-label={`native best ${row.side} bucket`}> •</span>}</td>
       <td><button type="button" className="dom-pin" aria-label={`Pin DOM price ${row.price}`} aria-pressed={pinned === row.price} title={pinned === row.price ? 'Pinned price · activate to release, or press Escape' : 'Pin this exact price across linked views'} onClick={() => onPin(pinned === row.price ? null : row.price)}><AlignedValue value={row.price} display={formatDisplayDecimal(row.price, displayPrecision.price)} places={precision.price} /></button></td>
@@ -271,24 +277,33 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
   };
   const stepOptions = data?.step_options ?? [];
   const health = error ? ordered.all.length ? held ? 'Stale · Frozen' : 'Stale snapshot' : 'Unavailable' : held ? 'Frozen' : diagnostic ? 'Unavailable' : data?.coverage?.full_depth && !data.reasons.length ? 'Eligible' : 'Partial';
-  const incident = error ? traderReason(error) : data?.reasons.map(traderReason).join(' ');
+  const incident = error ? presentReason(error) : data?.reasons.map(presentReason).join(' ');
   const healthDetail = [
-    error ? `DOM update unavailable; ${ordered.all.length ? 'displaying retained snapshot' : 'no grouped depth shown'}. ${traderReason(error)}` : null,
+    error ? `DOM update unavailable; ${ordered.all.length ? 'displaying retained snapshot' : 'no grouped depth shown'}. ${presentReason(error)}` : null,
     held ? `Frozen DOM snapshot${viewPaused ? '; global view paused' : ''}` : null,
     data?.coverage?.full_depth ? 'Full-depth feed' : 'Partial / bounded depth',
-    ...(data?.reasons.map(traderReason) ?? []),
+    ...(data?.reasons.map(presentReason) ?? []),
   ].filter(Boolean).join(' · ');
+  const grouping = <label className="dom-group">Group<select aria-label="DOM price grouping" value={priceStep} title={displayLive && !data?.tick_size ? `Display grouping step: ${data?.step ?? 'unavailable'}; not a fixed venue tick` : undefined} onChange={event => onPriceStep(event.target.value)}><option value="">{data?.tick_size ? `Tick ${data.tick_size}` : displayLive ? 'Display step' : 'Tick unknown'}</option>{priceStep && !stepOptions.includes(priceStep) && <option value={priceStep}>{priceStep}</option>}{stepOptions.map(step => <option key={step} value={step}>{step}</option>)}</select></label>;
   return <Panel title="Order book" className="ladder-panel depth-ladder" extra={<div className="dom-header-actions"><div className="tabs"><button ref={headerAction} aria-label={frozen ? 'Unfreeze DOM' : 'Freeze DOM'} aria-pressed={frozen} onClick={onFreeze} data-testid="dom-freeze">{frozen ? 'Resume' : 'Freeze'}</button></div>{extra}</div>}>
     <div className="dom-toolbar">
-      <label className="dom-group">Group<select aria-label="DOM price grouping" value={priceStep} onChange={event => onPriceStep(event.target.value)}><option value="">{data?.tick_size ? `Tick ${data.tick_size}` : 'Tick unknown'}</option>{priceStep && !stepOptions.includes(priceStep) && <option value={priceStep}>{priceStep}</option>}{stepOptions.map(step => <option key={step} value={step}>{step}</option>)}</select></label>
+      {!displayLive && grouping}
       <div className="dom-status" aria-busy={loading} title={healthDetail}>
         <span className={error || held || diagnostic || health === 'Partial' ? 'warning' : undefined} role={error ? 'alert' : undefined} aria-label={`${health} · ${healthDetail}`}>{health}</span>
         {!held && <span title={following ? 'Following midpoint' : 'Manual position'}>{following ? 'Follow' : 'Pinned'}</span>}
       </div>
+      {displayLive && incident && <details className="dom-coverage">
+        <summary className="warning" aria-label="Order book warnings and coverage">Warnings</summary>
+        <div className="dom-coverage-content">
+          <p className="dom-notice warning" role={error ? 'alert' : 'status'}>{incident}</p>
+          <Reasons reasons={error ? [error, ...(data?.reasons ?? [])] : data?.reasons ?? []} diagnostic />
+        </div>
+      </details>}
       <details ref={settings} className="dom-settings">
         <summary>Settings</summary>
         <div className="dom-settings-panel">
           <div className="dom-controls">
+            {displayLive && grouping}
             <label>Rows<select aria-label="Ladder rows" value={rows} onChange={event => onRows(Number(event.target.value))}>{![10, 15, 25, 50, 100].includes(rows) && <option>{rows}</option>}{[10, 15, 25, 50, 100].map(value => <option key={value}>{value}</option>)}</select></label>
             <label>Size<select aria-label="DOM quantity units" value={unit} onChange={event => onUnit(event.target.value as 'base' | 'quote')}><option value="base">Base</option><option value="quote">Quote</option></select></label>
             <label><input type="checkbox" aria-label="Cumulative depth" checked={cumulative} onChange={event => onCumulative(event.target.checked)} />Cumulative</label>
@@ -296,9 +311,10 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
           </div>
           <div className="dom-scale"><button aria-label="Recenter DOM" onClick={resumeFollow}>Recenter</button><span>{diagnostic ? 'Bar scale unavailable' : <>Bar cap: <span className="number" title={denominator ?? '—'}>{formatDisplayDecimal(denominator, displayPrecision.quantity)}</span> {quantityUnit}</>}</span><button disabled={diagnostic || !ordered.all.length} onClick={() => setScaleRevision(value => value + 1)}>Rescale depth</button></div>
           {held && <p className="dom-notice warning">Frozen DOM snapshot{viewPaused ? ' · global view paused' : ''}</p>}
-          {error && <p className="dom-notice error">DOM update unavailable · {ordered.all.length ? 'displaying retained snapshot' : 'no grouped depth shown'}. {traderReason(error)}</p>}
+          {error && <p className="dom-notice error">DOM update unavailable · {ordered.all.length ? 'displaying retained snapshot' : 'no grouped depth shown'}. {presentReason(error)}</p>}
           {error && <Details lazy active={active} title="DOM update diagnostics" value={error} />}
-          <Reasons reasons={data?.reasons ?? []} />
+          {displayLive && incident && <p className="dom-notice warning">{incident}</p>}
+          <Reasons reasons={data?.reasons ?? []} diagnostic={displayLive ? true : undefined} />
           {summary && <dl className="dom-native-summary">
             <dt>Midpoint</dt><dd className="number" title={summary.midpoint}>{formatDisplayDecimal(summary.midpoint, displayPrecision.price)} {data?.quote_unit}</dd>
             <dt>Spread</dt><dd className="number" title={summary.spread}>{formatDisplayDecimal(summary.spread, displayPrecision.price)} {data?.quote_unit} · {summary.spread_ticks == null ? 'Tick distance unavailable' : `${summary.spread_ticks} ticks`}</dd>
@@ -315,7 +331,7 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
         </div>
       </details>
     </div>
-    {incident && <p className="dom-notice warning" role={error ? 'alert' : 'status'}>{incident}</p>}
+    {!displayLive && incident && <p className="dom-notice warning" role={error ? 'alert' : 'status'}>{incident}</p>}
     <div className="dom-touch-strip" aria-label="Ungrouped native best prices">
       <span className="bid">Bid <strong className="number" title={summary?.best_bid}>{formatDisplayDecimal(summary?.best_bid, displayPrecision.price)}</strong></span>
       <span className="ask">Ask <strong className="number" title={summary?.best_ask}>{formatDisplayDecimal(summary?.best_ask, displayPrecision.price)}</strong></span>
@@ -328,6 +344,10 @@ export function DepthLadder({ data, loading, error, frozen, viewPaused, active =
       onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) suspendFollow(); }}
       onScroll={event => {
         if (!active) return;
+        // In the display desk, layout clamping and queued recenter events are
+        // not manual positioning. Wheel, touch, scrollbar, keys and row focus
+        // explicitly suspend follow without mistaking resize scrolls for input.
+        if (displayLive) return;
         const target = expectedScroll.current;
         expectedScroll.current = null;
         if (target !== null && Math.abs(event.currentTarget.scrollTop - target) <= 1) return;
