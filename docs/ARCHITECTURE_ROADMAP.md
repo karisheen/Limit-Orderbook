@@ -14,9 +14,34 @@ The separate PR9.1 disk D1518 revisit fell **3307 → 88 ms**, but first seek,
 catalog verification and initial selection remain expensive. These are offline
 operator paths, not browser-paint, live trading or market-quality measurements.
 
-Next: profile the production terminal in Chromium, preserve real chart paint
-acknowledgements, improve discovery and inspection, refine Midnight, then
-qualify matched desktop and narrow workflows. No provider acquisition or PR10.1.
+**IV.2–IV.5 decision:** retain the measured reductions in paused work, direct
+workflow navigation and the Midnight auction desk. See the [integrated
+qualification](trader-first-terminal/qualification.md#phase-iv-integrated-qualification)
+for the controlled populations, failed gates, sample counts, reproduction and
+limits. [Observer](https://github.com/karisheen/Limit-Orderbook/pull/48) →
+[frontend](https://github.com/karisheen/Limit-Orderbook/pull/49) →
+[research workflows](https://github.com/karisheen/Limit-Orderbook/pull/50) →
+[visual refinement](https://github.com/karisheen/Limit-Orderbook/pull/51) →
+[recovery qualification](https://github.com/karisheen/Limit-Orderbook/pull/52).
+Qualified application and test base: `3d1201d6d6aa9e673667fbe6f2c41b80c4862c40`.
+
+- **Synthetic replay in Chromium:** 45 matched browser cuts. Median first return to D1518
+  3,620 → 257 ms; five seeks together 16.59 → 6.60 s. Cold D1518 and D700
+  did not improve. Do not extend reuse to command-bearing histories.
+- **Ready-server demo:** 91/108 warm transitions under 50 ms, not every
+  transition. In the 30-cycle document, 65% fewer API requests, 53% less
+  renderer script time and 33% lower sampled peak JS heap. Backend peak RSS
+  increased. Controlled advancing paint p95 worsened to 63.4 ms.
+- **Operator:** use Find → Desk guide, inspect an observed bar, then compare
+  the native legs. Seven directed searches reached and focused the correct
+  tabs at both widths. Scripted completion does not establish novice usability.
+
+**Stopping point:** preserve the two visible paint opportunities and exact
+session, clock and financial fences. If performance work resumes, measure the
+first cold source verification and the warm return to Market separately; require
+a matched advancing-tail improvement before changing presentation scheduling.
+For usability, time a first-time operator without prompting them through the
+guide. No provider acquisition, PR10.1, Phase V research or execution authority.
 
 ## Phase III — Advanced formal correctness
 
