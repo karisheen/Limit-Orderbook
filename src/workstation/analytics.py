@@ -650,6 +650,17 @@ class AnalyticsEngine:
                         removed.asof.receive_mono_ns + self.config.window_ns,
                     )
         else:
+            # Most deliveries only advance a peer's clock. The same head
+            # timestamps and capacity tests decide whether either queue can trim.
+            if (
+                len(state.samples) <= self.config.max_book_samples
+                and len(state.display) <= self.config.max_display_events
+                and (
+                    not state.samples or state.samples[0].asof.receive_mono_ns > cutoff
+                )
+                and (not state.display or state.display[0].end_mono_ns > cutoff)
+            ):
+                return
 
             def stamp(item: BookSample | DisplayEvidence) -> int:
                 return (
@@ -691,7 +702,7 @@ class AnalyticsEngine:
         self._admitted.clear()
         self._admitted_complete = True
         with localcontext(DECIMAL_CONTEXT):
-            present_book_keys = {book.key for book in books}
+            present_book_keys = None
             for event in batch.events:
                 spec = self._specs.get(event.stream_id)
                 if spec is None:
@@ -709,6 +720,8 @@ class AnalyticsEngine:
                     and event.payload.kind
                     in ("reset", "source_change", "rejection", "disconnect")
                 ):
+                    if present_book_keys is None:
+                        present_book_keys = {book.key for book in books}
                     affected_keys = {event.key}
                     if isinstance(event.payload, Gap):
                         affected_keys.update(
@@ -745,43 +758,51 @@ class AnalyticsEngine:
                                 )
                             affected.tape.clear()
                             affected.asof = event.ref()
-            # Process once per complete feed-message delivery, never once per level.
+            # The whole projection is not a new observation of each book. Keep
+            # peer quality transitions and mixed-key callbacks, without scanning
+            # every event once per book in the ordinary single-key transaction.
+            events = batch.events
+            single = events[0].key if events else None
+            if any(event.key != single for event in events):
+                single = None
             for book in books:
-                if book.key in self._invalidated:
+                if self._invalidated and book.key in self._invalidated:
                     continue
                 state = self._books.get(book.key)
-                relevant = tuple(e for e in batch.events if e.key == book.key)
+                if state is None:
+                    continue
+                if single is None:
+                    relevant = tuple(e for e in events if e.key == book.key)
+                else:
+                    relevant = events if single == book.key else ()
                 if (
-                    state is not None
-                    and not relevant
+                    not relevant
                     and state.book is not None
+                    and state.book is not book
                     and state.book.quality != book.quality
                 ):
-                    relevant = batch.events
-                if state is not None and relevant:
+                    relevant = events
+                if relevant:
                     self._book_event(state, book, relevant)
-            windows: tuple[_BookWindow | _TradeWindow, ...] = (
-                *self._books.values(),
-                *self._trades.values(),
-            )
-            for window_state in windows:
-                key = (
-                    window_state.key
-                    if isinstance(window_state, _BookWindow)
-                    else self._specs[window_state.stream_id].key
-                )
-                if key in self._invalidated:
-                    continue
-                reading = clock.reading
-                state_clock = (
-                    window_state.book.asof.clock_id
-                    if isinstance(window_state, _BookWindow) and window_state.book
-                    else window_state.evidence.clock_id
-                    if isinstance(window_state, _TradeWindow) and window_state.evidence
-                    else None
-                )
-                if reading is not None and reading.clock_id == state_clock:
-                    self._trim(window_state, reading.mono_ns)
+            reading = clock.reading
+            if reading is not None:
+                for state in self._books.values():
+                    if (
+                        state.book
+                        and state.book.asof.clock_id == reading.clock_id
+                        and not (self._invalidated and state.key in self._invalidated)
+                    ):
+                        self._trim(state, reading.mono_ns)
+                for window in self._trades.values():
+                    if (
+                        window.evidence
+                        and window.evidence.clock_id == reading.clock_id
+                        and not (
+                            self._invalidated
+                            and self._specs[window.stream_id].key in self._invalidated
+                        )
+                    ):
+                        self._trim(window, reading.mono_ns)
         self.delivery_index = batch.delivery_index
 
     def _trade_event(self, event: EventEnvelope, spec: StreamSpec) -> None:
@@ -1668,6 +1689,9 @@ class AnalyticsEngine:
         )
 
     def checkpoint(self) -> bytes:
+        return dumps(self._state(), decimal_policy=DERIVED_DECIMAL_POLICY)
+
+    def _state(self) -> AnalyticsCheckpoint:
         books = tuple(
             BookAnalyticsState(
                 s.key,
@@ -1693,23 +1717,22 @@ class AnalyticsEngine:
             )
             for s in self._trades.values()
         )
-        return dumps(
-            AnalyticsCheckpoint(
-                self.version,
-                self.config_hash,
-                self.streams_hash,
-                self.delivery_index,
-                books,
-                trades,
-                tuple(self._invalidated.items()),
-            ),
-            decimal_policy=DERIVED_DECIMAL_POLICY,
+        return AnalyticsCheckpoint(
+            self.version,
+            self.config_hash,
+            self.streams_hash,
+            self.delivery_index,
+            books,
+            trades,
+            tuple(self._invalidated.items()),
         )
 
     def restore(self, state: bytes) -> None:
-        checkpoint: AnalyticsCheckpoint = loads(
-            state, AnalyticsCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY
+        self._restore_state(
+            loads(state, AnalyticsCheckpoint, decimal_policy=DERIVED_DECIMAL_POLICY)
         )
+
+    def _restore_state(self, checkpoint: AnalyticsCheckpoint) -> None:
         if (checkpoint.version, checkpoint.config_hash, checkpoint.streams_hash) != (
             self.version,
             self.config_hash,

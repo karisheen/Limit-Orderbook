@@ -543,6 +543,9 @@ class ReplaySession:
             # No persisted state for this exact observer/configuration: bounded
             # replay from the beginning is mandatory, never future-state reuse.
             self.checkpoint_status = "observer_history_recomputed"
+        self._advance_to(target)
+
+    def _advance_to(self, target: int) -> None:
         while self.cursor.delivery_index < target:
             batch = self._peek()
             if batch is None:

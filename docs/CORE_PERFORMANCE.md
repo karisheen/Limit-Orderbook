@@ -8,6 +8,85 @@ below. Newer [terminal stabilization measurements](STABILITY_REVIEW.md) include
 exact-output CPU comparisons and finite full-cohort live acceptance; the older
 tables on this page retain their original release scope and are not fresh reruns.
 
+## Phase IV.1 — Terminal observer navigation
+
+[Authority and limits](REPLAY.md#terminal-navigation-cuts) · [Independent controls](FORMAL_CORRECTNESS.md#terminal-observer-cuts)
+
+Three fresh interpreters on each side, serial **AAABBB** on the two-core Intel Mac,
+Python 3.13.5, hash seed 1, GC on. A is `b8106040`; B is the observer change.
+Identical [driver](../tools/benchmark_navigation.py), no warmup or discarded runs.
+One paused 180 s synthetic source, 6,970 delivered transactions, six observers,
+no Paper run or alert commands. Each column lists **every run in order**.
+Request times include TestClient and response construction, not browser/network;
+startup starts at lifespan entry after imports, stops at source-ready, and is
+not first useful data. Peak process RSS includes untimed evidence collection.
+
+| Operation | A (ms unless marked) | B (ms unless marked) | Median A/B |
+| --- | --- | --- | ---: |
+| Source startup | 2599.93, 3139.22, 2540.64 | 2491.14, 2399.18, 2335.50 | 1.08 |
+| Create BTC-USD | 137.68, 188.41, 139.20 | 98.87, 91.01, 86.12 | 1.53 |
+| First D5000 | 2446.91, 2918.27, 2333.24 | 2185.22, 2141.32, 2147.80 | 1.14 |
+| Back D1200 | 554.52, 605.79, 540.98 | 501.53, 590.06, 564.52 | 0.98 |
+| Return D5000 | 2297.96, 2428.29, 2217.39 | 86.49, 84.33, 84.37 | 27.24 |
+| First ETH-USD | 2391.73, 2181.94, 2371.97 | 2079.17, 2117.95, 2169.61 | 1.12 |
+| Return BTC-USD | 2340.33, 2340.41, 2398.22 | 92.64, 84.96, 85.03 | 27.53 |
+| Seek D5001 | 2337.64, 2221.89, 2412.19 | 212.39, 206.48, 210.52 | 11.10 |
+| Step D5002 | 36.15, 31.29, 35.19 | 34.63, 32.82, 30.90 | 1.07 |
+| Eight requests, wall | 12542.93, 12916.30, 12448.38 | 5290.94, 5348.94, 5378.87 | 2.34 |
+| Eight requests, process CPU | 12269.09, 12336.22, 12091.47 | 5184.74, 5256.11, 5272.35 | 2.33 |
+| Lifetime peak RSS, MiB | 91.20, 93.16, 93.16 | 104.75, 103.73, 104.70 | 0.89 |
+
+All six runs matched on selection, readiness, cursor, lexical books and analytics
+and presentation fingerprints at all eight operations. In a separate instrumented
+process per side, callback counts per observer were
+`338/5000/1200/5000/5000/5000/5001/1` → `169/5000/1200/0/5000/0/1/1`.
+At first D5000, inclusive VisualHistory + analytics thread CPU was 1336 → 1058 ms.
+A scaled profile found 22,188 trims over 850 deliveries; keep same-clock expiry
+even on peer callbacks, but avoid idle queue setup, repeated event filtering and
+the unconditional book-key set. Selection precedes bootstrap rather than repeating it.
+
+**Trade-off:** returning to a visited cut is fast; cold instrument selection
+still costs seconds. D1200 regressed slightly and B retained more memory. Do not
+infer a startup win from run order or a tail guarantee from three samples. Exact
+hits still construct and validate fresh owners. Suffix admission also accounts
+the retained graph. Reject sharing live owners, canonical-hash shortcuts and
+independently decoding aliased visual books. A persistent tree or eager precompute
+would add new invalidation, residency and publication costs without eliminating
+the measured first-pass work. No speed claim for configured accounting.
+
+To repeat, place the same driver in both isolated source trees and run each
+command with the provisioned Python from that tree. Retain output privately.
+The optional shorter profile is diagnostic only.
+
+```sh
+umask 077
+out=$(mktemp -d)
+for i in 1 2; do .venv/bin/python -B -m tools.benchmark_navigation > "$out/$i.json"; done
+.venv/bin/python -B -m tools.benchmark_navigation --observers > "$out/3.json"
+```
+
+**Separate disk control.** Generate [PR9.1](trader-first-terminal/README.md#pr91-generated-native-replay)
+once, keep those same 68 declared files outside the checkout and open independent
+owners. Order `ABBAAB`; new interpreter per sample. Time the runtime's
+`_capture_descriptor`, `create("replay", source_id, coinbase_btc_usd_id)` and
+awaited `session.control(str(session.generation), action, delivery_index=str(n))`
+through the returned frame, **without** HTTP or the demo loader. Fingerprint
+all reducer-state bytes, auxiliary state, clock hash, six observer checkpoints,
+visual byte count and trade floor after each operation outside timing.
+All six runs agreed at the six checkpoints. The step followed D1672, including
+real fixture discontinuities; replay agreement does not recover lost history.
+
+| Operation | A ms, in run order | B ms, in run order |
+| --- | --- | --- |
+| Catalog verify | 3245, 3492, 3795 | 3102, 3342, 3477 |
+| Create incl. second verification | 2809, 3063, 6037 | 3081, 2664, 3025 |
+| Seek D1518 | 3122, 3416, 3750 | 3137, 3101, 3452 |
+| Seek D700 | 1517, 1551, 1627 | 1431, 1513, 1712 |
+| Return D1518 | 3034, 3307, 3362 | 88, 86, 96 |
+| Seek D1672 | 3475, 3526, 3674 | 406, 408, 555 |
+| Step D1673 | 22, 21, 24 | 20, 16, 20 |
+| Return D1518 | 3539, 3219, 3312 | 97, 83, 100 |
+
 ## Current workload isolation and retained measurements
 
 Python remains the native book, analytics, replay and paper authority; there

@@ -252,16 +252,14 @@ capture limits. See [reader safety and limits](RECORDING.md).
 `ReplayObserver` defines `observer_id`, `version`, `reset()`,
 `on_batch(batch, books, clock)`, `checkpoint() -> bytes`, and `restore(bytes)`.
 The terminal registers its actual analytical/paper/history observers at this
-boundary. With any observers attached, current seek resets **every** observer
-and recomputes the requested prefix from the beginning; it does not restore
-book checkpoints while retaining future derived history. Current persisted
-recorder checkpoints contain projection state, not these observer histories.
-The observer checkpoint/restore interface does not imply that runtime seek
-currently restores saved observer checkpoints.
+boundary. `ReplaySession.seek` and `seek_delivery` reset **every** observer and
+recompute the requested prefix from the beginning. This remains the authoritative
+reference and fallback. Persisted recorder checkpoints contain projection state,
+not observer histories. Neither a projection checkpoint nor warm clock witnesses
+can shorten an observer rebuild. Only the terminal worker can instead continue
+a [private, command-free cut](#terminal-navigation-cuts).
 
-Every positive observer-backed seek replays **all deliveries from the beginning
-through the target**, even if a projection checkpoint or warm clock witnesses are
-available. Observer IDs must be unique. For each delivery, the active observer
+Observer IDs must be unique. For each delivery, the active observer
 group receives one shared immutable book tuple, created lazily once; no tuple is
 built when no observer needs it. This shares an immutable view, not mutable
 observer state or cross-session history.
@@ -347,8 +345,8 @@ evidence bounds; mismatches include `checkpoint_run_revision_mismatch`,
 `checkpoint_activation_mismatch` and `checkpoint_command_cut_mismatch`. Restore
 rebuilds version authority from the run, applied commands and saved checkpoint
 instruments, never later transport descriptors or unapplied commands. These checks
-do not certify arbitrary checkpoint accounting against linear replay. Runtime
-observer-backed seek still rebuilds all deliveries; persisted recorder checkpoints
+do not certify arbitrary checkpoint accounting against linear replay. With any
+Paper run the runtime still rebuilds all deliveries; persisted recorder checkpoints
 do not contain Paper history. The correction neither repairs nor certifies old
 archives. Dynamic live cohort changes are not replayed across ownership, and live
 archives cannot resume under a new owner.
@@ -375,9 +373,8 @@ observer history.
 
 ### Conditions for future observer-state reuse
 
-This is a prerequisite contract, **not an implemented seek optimization**.
-The full-prefix observer rebuild above remains the current behavior. A future
-reuse path would need all the following authority at one exact delivery cut;
+This is the prerequisite contract for any reuse, including the restricted
+terminal path below. A reuse path needs all the following authority at one exact delivery cut;
 satisfying individual checks would not, by itself, prove safe continuation.
 
 - **Source/index/content:** bind the candidate to the verified capture, selected
@@ -442,6 +439,46 @@ Legacy unmarked checkpoints retain their documented authorship limits; legacy
 Paper data cannot acquire missing creation authority through reuse. The warm-reader
 clock witness proves only the narrow clock reconstruction described above: it is
 neither an observer-history witness nor permission to skip any of these obligations.
+
+### Terminal navigation cuts
+
+The terminal retains up to **three** positive, successfully reconstructed cuts
+per client, LRU within **64 MiB** of accounted immutable records, tuples and
+bytes (not RSS; shared evidence is charged independently across cuts). Only an
+explicit seek or selection can admit one. Playback, queries and speculative
+future deliveries never populate the cache. The worker picks the greatest
+compatible cut **at or before** the target for the exact selected key; a new
+instrument needs its own prefix. Reset is always ordered D0. Failed owners,
+generic sources, nonstandard observers and incompatible scopes use the reference
+path. **Any** Paper run or alert command history, even inactive or removed at
+this cursor, disqualifies the group. There is no cache of configured accounting.
+
+- In memory, only the demo generator owns the backing indexes, immutable
+  descriptor and full ordered batch/raw evidence. Constructed or replaced
+  sources do not inherit its authority. Disk reuse requires the original verified
+  complete immutable index and a compact capture (at most 256 files and 32 MiB
+  declared content). Under the existing shared reader lease, check publication,
+  paths, manifest and **all** declared file hashes, including index, raw,
+  checkpoints and auxiliary dependencies, before and after navigation. Drop
+  decoded batch **and** row-group caches populated outside verified navigation
+  before reusing evidence. A changed dependency reports unavailable, not a
+  successful fallback through potentially stale evidence. This is not protection
+  against concurrent adversarial writes outside the ownership protocol.
+- Native immutable reducer states preserve lexical levels, identity sharing,
+  diagnostics and protocol buffers; reconstruction recreates independent maps
+  and ordered dedup. Restore all clock frontiers and the entire linked observer
+  group into a new owner, including original visual sample/metric charges and
+  unconfigured Paper observations. Recheck the restored cut before applying the
+  suffix through ordinary delivery dispatch. Original private authorship and
+  immutable source authority are mandatory; comparing a round trip is only
+  an additional consistency check.
+- Reject an incompatible candidate before replacing the active owner. The
+  reference rebuild remains available; a real suffix failure is fenced, not
+  retried. Publication is a single worker operation under the client lock.
+  Old query epochs, fitted price steps, presentation deltas and pending ACKs
+  cannot cross it. Seek preserves the current time bucket; selection resets it
+  to one second. Neither changes speed. No candidate archive publication,
+  cross-client reuse, storage migration or extra history retention in the UI.
 
 ## Durable recorder leases
 

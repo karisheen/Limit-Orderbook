@@ -1,6 +1,6 @@
 """Bounded full-scenario synthetic replay, without files or a pretend manifest."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Iterator, Mapping
 
@@ -19,6 +19,19 @@ class MemoryReplaySource:
     raw_frames: Mapping[tuple[str, int], RawFrame]
     positions: Mapping[tuple[int, int], int]
     duration_ns: int
+    # Only the generator owns the dictionaries behind both mapping proxies.
+    # A public construction or dataclasses.replace never inherits that proof.
+    _sealed: tuple = field(init=False, default=(), repr=False, compare=False)
+
+    def _owns_evidence(self) -> bool:
+        return bool(self._sealed) and all(
+            original is current
+            for original, current in zip(
+                self._sealed,
+                (self.descriptor, self.batches, self.raw_frames, self.positions),
+                strict=True,
+            )
+        )
 
     @property
     def total_deliveries(self) -> int:
@@ -50,7 +63,7 @@ class MemoryReplaySource:
                 batches.append(RecordedBatch(len(batches) + 1, events))
                 if len(batches) > 100_000:
                     raise ValueError("synthetic source exceeds delivery budget")
-        return cls(
+        result = cls(
             ReplaySourceDescriptor(
                 source.session_id,
                 source.streams,
@@ -75,6 +88,12 @@ class MemoryReplaySource:
             ),
             duration_seconds * 1_000_000_000,
         )
+        object.__setattr__(
+            result,
+            "_sealed",
+            (result.descriptor, result.batches, result.raw_frames, result.positions),
+        )
+        return result
 
     def iter_batches(
         self, *, start_delivery: int = 1, stop_delivery: int | None = None

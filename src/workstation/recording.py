@@ -1920,6 +1920,8 @@ class RecordingReader:
         self._connection: sqlite3.Connection | None = None
         self._caches_ready = False
         self._verified = False
+        self._verified_index: tuple[sqlite3.Connection, SessionManifest] | None = None
+        self._unverified_rows = False
         try:
             try:
                 fcntl.flock(self._active, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -1961,6 +1963,8 @@ class RecordingReader:
             self._file_map = {f.path: f for f in self.manifest.files}
             if verify:
                 self.verify()
+                self._verified_index = (self._db, self.manifest)
+                self._unverified_rows = False
         except BaseException:
             self.close()
             raise
@@ -1980,6 +1984,7 @@ class RecordingReader:
 
     def close(self) -> None:
         self._verified = False
+        self._verified_index = None
         if self._caches_ready:
             self._raw_cache.clear()
             self._group_cache.clear()
@@ -2155,6 +2160,9 @@ class RecordingReader:
             ):
                 raise RecordingError("cached batch index mismatch")
             return cached
+        # New decoded evidence after verify() must not seed a later reusable
+        # navigation just because the files again have their original hashes.
+        self._unverified_rows = True
         try:
             rows = self._group_rows(relative, number)
             if not 0 <= offset < len(rows):
@@ -2227,6 +2235,45 @@ class RecordingReader:
         )
         for row in rows:
             yield self._batch(row)
+
+    def _navigation_ready(self) -> bool:
+        # A later verify(), connection swap or relaxed open is not the original
+        # immutable, fully verified index. Large sources keep linear replay.
+        return (
+            self._verified
+            and self._verified_index is not None
+            and self._db is self._verified_index[0]
+            and self.manifest is self._verified_index[1]
+            and self.manifest.complete
+            and len(self.manifest.files) <= 256
+            and sum(item.size_bytes for item in self.manifest.files) <= 32 * 1024 * 1024
+        )
+
+    def _check_navigation_files(self, manifest_hash: str, *, before: bool) -> None:
+        """Reacquire the complete verified evidence, not just warm batch keys."""
+        marker = _capture_marker(self.path, self._active)
+        if (
+            not self._navigation_ready()
+            or marker is None
+            or not _capture_unchanged(self.path, marker, self._active)
+            or not _capture_committed(marker, self._active)
+            or _hash(_safe(self.path, "manifest.json")) != manifest_hash
+        ):
+            raise RecordingError("observer source authority changed")
+        for item in self.manifest.files:
+            path = self._file(item.path, item.kind)
+            if (
+                not path.is_file()
+                or path.stat().st_size != item.size_bytes
+                or _hash(path) != item.sha256
+            ):
+                raise RecordingError("observer source content changed: " + item.path)
+        if before and self._unverified_rows:
+            # Both levels matter: dropping only decoded batches can re-decode
+            # the same substituted Parquet row. Never trust a cache key.
+            self._batch_cache.clear()
+            self._group_cache.clear()
+        self._unverified_rows = False
 
     def _clock_witnesses(self, stop_delivery: int) -> tuple[RecordedBatch, ...] | None:
         if not self._verified or not self.manifest.complete:
@@ -2601,6 +2648,7 @@ class RecordingReader:
 
     def verify(self) -> None:
         self._verified = False
+        self._verified_index = None
         manifest = self.manifest
         self._raw_cache.clear()
         self._group_cache.clear()

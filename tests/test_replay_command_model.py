@@ -1,19 +1,23 @@
 """Synthetic disk replay + same-store Paper commands; independent integer/lexical cuts.
 
 One spot book, free quote fees, zero feed delay, 10ns order delay, monotone
-prices and receive times. No acceleration, crash durability or venue-fill claim.
+prices and receive times. No crash durability or venue-fill claim.
 """
 
-from contextlib import contextmanager
+import asyncio
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 import os
 import random
+from types import SimpleNamespace
 
 import pytest
 
+from src.workstation.alerts import AlertRule
 from src.workstation.paper import PaperCheckpoint, PaperEngine, PaperError, PaperStore
 from src.workstation.quality import ClockReading
 from src.workstation.replay import DeliveryDigestObserver
+from src.workstation.runtime import TerminalRuntime
 from src.workstation.wire import dumps, loads
 from tests.test_recording import fixture_stream
 from tests.test_replay import CLOCK, raw, record, replay
@@ -131,8 +135,11 @@ def ledger(cut):
 
 
 def check_accounting(paper, ids, cut):
+    check_snapshot(paper.snapshot(paper._at), ids, cut)
+
+
+def check_snapshot(snapshot, ids, cut):
     orders, fills, cash, units = ledger(cut)
-    snapshot = paper.snapshot(paper._at)
     context = f"D{cut} commands={tuple(c for c in COMMANDS if c[0] <= cut)}"
     actual_orders = tuple(
         (
@@ -265,6 +272,301 @@ def owner(authored, mode):
             yield session, paper, callbacks, ids
     finally:
         store.close()
+
+
+@asynccontextmanager
+async def runtime_owner(authored, tmp_path):
+    capture = authored[0]
+    runtime = TerminalRuntime(state_dir=tmp_path / "state")
+    try:
+        descriptor = await runtime._catalog_work(
+            runtime._capture_descriptor, capture.path
+        )
+        manifest = descriptor[0]
+        source_id = manifest.session_id
+        runtime.capture_map[source_id] = capture.path
+        runtime.capture_descriptors[source_id] = descriptor
+        runtime.sources[source_id] = {
+            "id": source_id,
+            "mode": "replay",
+            "status": "ready",
+            "label": "synthetic command ledger",
+            "recording": True,
+            "synthetic": True,
+            "streams": len(manifest.streams),
+            "duration_ns": None,
+            "reasons": [],
+        }
+        session = await runtime.create("replay", source_id)
+        await session.control(str(session.generation), "reset")
+        yield runtime, session
+    finally:
+        await runtime.close()
+
+
+async def runtime_seek(session, cut, *, restored=False):
+    await session.control(str(session.generation), "seek", delivery_index=str(cut))
+
+    def check():
+        assert session.replay.cursor.delivery_index == cut
+        assert lexical(session.replay.books()) == expected_book(cut)
+        assert lexical(tuple(session.paper._source_books.values())) == (
+            expected_book(cut)
+        )
+        assert (session.replay.checkpoint_status == "observer_cut_restored") is restored
+
+    async with session.lock:
+        await session.work(check)
+
+
+def test_runtime_paper_creation_and_resumed_commands_bypass_cached_cuts(
+    authored, tmp_path
+):
+    async def scenario():
+        async with runtime_owner(authored, tmp_path) as (runtime, session):
+            spec, ids = authored[1], {}
+            await runtime_seek(session, 2)
+            await runtime_seek(session, 3, restored=True)
+            await runtime_seek(session, 0)
+
+            def configure_run():
+                return session.paper.configure(
+                    config(spec.instrument, cash="10000", order_latency_ns=10),
+                    now=ClockReading(CLOCK, 0, 1700000000000000000),
+                    delivery_index=0,
+                    books=(),
+                )
+
+            async with session.lock:
+                run = await session.work(configure_run)
+            # A run with revision zero is already incompatible with command-free cuts.
+            await runtime_seek(session, 2)
+            await runtime_seek(session, 0)
+
+            def author(cut):
+                now = ClockReading(CLOCK, cut * 10, 1700000000000000000 + cut)
+                for at, kind, label, quantity in COMMANDS:
+                    if at != cut:
+                        continue
+                    if kind == "submit":
+                        ids[label] = session.paper.submit(
+                            request(spec, str(quantity)), now=now, delivery_index=cut
+                        ).order_id
+                    else:
+                        session.paper.cancel(ids[label], now=now, delivery_index=cut)
+                snapshot = session.paper.snapshot(session.paper._at)
+                assert snapshot.run.source_id == session.source_identity
+                assert snapshot.run.revision == sum(c[0] <= cut for c in COMMANDS)
+                check_snapshot(snapshot, ids, cut)
+                archive = session.paper_store.archived_snapshot(run)
+                assert archive.run.revision == snapshot.run.revision
+                assert "archived_not_live_projection" in archive.reasons
+                check_snapshot(archive, ids, cut)
+
+            for cut in range(7):
+                if cut:
+                    await session.control(str(session.generation), "step")
+                async with session.lock:
+                    await session.work(author, cut)
+
+            # A second owner caches command-free prefixes before resuming the exact
+            # same source's durable commands, never the fixture's unrelated SOURCE.
+            resumed = await runtime.create("replay", session.source_id)
+            await runtime_seek(resumed, 2)
+            await runtime_seek(resumed, 3, restored=True)
+
+            def resume_run():
+                candidate = resumed._paper_candidate(SimpleNamespace(run_id=run))
+                resumed._resume_paper(candidate)
+
+            async with resumed.lock:
+                await resumed.work(resume_run)
+
+            def check_commands(owner, cut):
+                check_accounting(owner.paper, ids, cut)
+                assert owner.paper.snapshot(owner.paper._at).run.revision == len(
+                    COMMANDS
+                )
+                assert lexical(owner.replay.books()) == expected_book(cut)
+                assert lexical(tuple(owner.paper._source_books.values())) == (
+                    expected_book(cut)
+                )
+                depth = (
+                    (100, 3, 1),
+                    (100, 3, 3),
+                    (101, 2, 1),
+                    (101, 2, 1),
+                    (102, 4, 3),
+                    (102, 4, 4),
+                )
+                assert tuple(
+                    (r.price, r.displayed, r.consumed)
+                    for r in owner.paper._reservations.values()
+                ) == ((depth[cut - 1],) if cut else ())
+                archive = owner.paper_store.archived_snapshot(run)
+                check_snapshot(archive, ids, 6)
+                assert archive.run.revision == len(COMMANDS)
+                assert "archive_command_revision_superseded" not in archive.reasons
+
+            for owner in (session, resumed):
+                for cut in (2, 0, 4, 1):
+                    await runtime_seek(owner, cut)
+                    async with owner.lock:
+                        await owner.work(check_commands, owner, cut)
+                    for suffix in range(cut + 1, 7):
+                        await owner.control(str(owner.generation), "step")
+                        async with owner.lock:
+                            await owner.work(check_commands, owner, suffix)
+
+    asyncio.run(scenario())
+
+
+def test_runtime_run_creation_and_first_command_remain_future_at_earlier_cuts(
+    authored, tmp_path
+):
+    async def scenario():
+        async with runtime_owner(authored, tmp_path) as (_, session):
+            spec = authored[1]
+            await runtime_seek(session, 1)
+            await runtime_seek(session, 2, restored=True)
+
+            def configure_run():
+                return session.paper.configure(
+                    config(spec.instrument, cash="10000", order_latency_ns=10),
+                    now=session.replay.clock.source_reading,
+                    delivery_index=2,
+                    books=session.replay.books(),
+                )
+
+            async with session.lock:
+                run = await session.work(configure_run)
+            await runtime_seek(session, 1)
+            await runtime_seek(session, 4)
+
+            def submit():
+                return session.paper.submit(
+                    request(spec, "3"),
+                    now=session.replay.clock.source_reading,
+                    delivery_index=4,
+                ).order_id
+
+            async with session.lock:
+                order_id = await session.work(submit)
+
+            def check_snapshot_at(snapshot, cut):
+                assert snapshot.run.run_id == run
+                assert snapshot.run.revision == 1
+                assert snapshot.delivery_index == cut
+                assert ("run_not_active_at_cursor" in snapshot.reasons) is (cut < 2)
+                assert ("future_commands_fork_required" in snapshot.reasons) is (
+                    cut < 4
+                )
+                assert tuple(
+                    (
+                        o.order_id,
+                        o.delivery_index,
+                        o.arrival_at.mono_ns,
+                        o.status,
+                        o.filled_quantity,
+                        o.remaining_quantity,
+                    )
+                    for o in snapshot.orders
+                ) == (
+                    ()
+                    if cut < 4
+                    else ((order_id, 4, 50, "pending", 0, 3),)
+                    if cut == 4
+                    else ((order_id, 4, 50, "filled", 3, 0),)
+                )
+                assert tuple(
+                    (f.order_id, f.quantity, f.notional_quote, f.delivery_index)
+                    for f in snapshot.fills
+                ) == (() if cut < 5 else ((order_id, 3, 306, 5),))
+                assert {b.asset_id: b.available for b in snapshot.balances} == (
+                    {}
+                    if cut < 2
+                    else {"USD": 10000, "BTC": 0}
+                    if cut < 5
+                    else {"USD": 9694, "BTC": 3}
+                )
+
+            def check(cut):
+                check_snapshot_at(session.paper.snapshot(session.paper._at), cut)
+                assert lexical(session.replay.books()) == expected_book(cut)
+                assert lexical(tuple(session.paper._source_books.values())) == (
+                    expected_book(cut)
+                )
+                assert tuple(
+                    (r.price, r.displayed, r.consumed)
+                    for r in session.paper._reservations.values()
+                ) == (() if cut < 5 else ((102, 4, 3),))
+                archive = session.paper_store.archived_snapshot(run)
+                check_snapshot_at(archive, 5)
+                assert "archived_not_live_projection" in archive.reasons
+
+            await session.control(str(session.generation), "step")
+            async with session.lock:
+                await session.work(check, 5)
+            for cut in (1, 0, 3, 4):
+                await runtime_seek(session, cut)
+                async with session.lock:
+                    await session.work(check, cut)
+                for suffix in range(cut + 1, 7):
+                    await session.control(str(session.generation), "step")
+                    async with session.lock:
+                        await session.work(check, suffix)
+
+    asyncio.run(scenario())
+
+
+def test_runtime_removed_alert_command_history_still_disables_cached_cuts(
+    authored, tmp_path
+):
+    async def scenario():
+        async with runtime_owner(authored, tmp_path) as (_, session):
+            await runtime_seek(session, 1)
+            await runtime_seek(session, 2, restored=True)
+            rule = AlertRule(
+                "never-fires",
+                authored[1].key,
+                "spread_shock",
+                "above",
+                10000,
+                9000,
+                "bps",
+            )
+
+            async with session.lock:
+                await session.work(session.alerts.put_rule, rule, delivery_index=2)
+            await runtime_seek(session, 1)
+
+            def check_rules(cut, present):
+                snapshot = session.alerts.snapshot()
+                assert snapshot.delivery_index == cut
+                assert tuple(r.rule_id for r in snapshot.rules) == (
+                    ("never-fires",) if present else ()
+                )
+                assert snapshot.events == ()
+                assert lexical(session.replay.books()) == expected_book(cut)
+
+            async with session.lock:
+                await session.work(check_rules, 1, False)
+            await runtime_seek(session, 3)
+            async with session.lock:
+                await session.work(check_rules, 3, True)
+                await session.work(
+                    session.alerts.remove_rule, rule.rule_id, delivery_index=3
+                )
+            for cut in (0, 1, 2, 3):
+                await runtime_seek(session, cut)
+                async with session.lock:
+                    await session.work(check_rules, cut, cut == 2)
+                for suffix in range(cut + 1, 7):
+                    await session.control(str(session.generation), "step")
+                    async with session.lock:
+                        await session.work(check_rules, suffix, suffix == 2)
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("mode", ["raw", "normalized"])

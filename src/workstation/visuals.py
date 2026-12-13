@@ -360,6 +360,10 @@ class VisualHistory:
                 reasons=sample.reasons + ("native_depth_exceeds_history_byte_limit",),
             )
             size += 512
+        self._append_sample(sample, size, metric_bytes)
+        self._trim()
+
+    def _append_sample(self, sample, size, metric_bytes):
         self.samples.append(sample)
         self._sample_metrics[id(sample)] = metric_bytes
         self._sample_sizes.append(size)
@@ -370,7 +374,6 @@ class VisualHistory:
                 self._books[identity] = [sample.book, 0]
                 self.accounted_bytes += self.book_bytes(sample.book)
             self._books[identity][1] += 1
-        self._trim()
 
     def _drop_sample(self):
         sample = self.samples.popleft()
@@ -814,10 +817,26 @@ class VisualHistory:
         trades = tuple(
             (trade.time_ns, trade.segment_id, trade.print) for trade in self.trades
         )
-        state = (
+        return dumps(
+            self._state(self.engine.checkpoint(), samples, trades),
+            decimal_policy=DERIVED_DECIMAL_POLICY,
+        )
+
+    def _navigation_state(self):
+        # Keep native identity and the original admission charges. A deep book
+        # replaced by an unavailable sample cannot be sized again from its DTO.
+        samples = tuple(
+            (item, size, self._sample_metrics[id(item)])
+            for item, size in zip(self.samples, self._sample_sizes, strict=True)
+        )
+        trades = tuple(zip(self.trades, self._trade_sizes, strict=True))
+        return self._state(self.engine._state(), samples, trades)
+
+    def _state(self, analytics, samples, trades):
+        return (
             self.version,
             self.key,
-            self.engine.checkpoint(),
+            analytics,
             samples,
             trades,
             self.book,
@@ -857,10 +876,13 @@ class VisualHistory:
                 else None,
             ),
         )
-        return dumps(state, decimal_policy=DERIVED_DECIMAL_POLICY)
 
     def restore(self, state):
-        saved = loads(state, CheckpointState, decimal_policy=DERIVED_DECIMAL_POLICY)
+        self._restore_state(
+            loads(state, CheckpointState, decimal_policy=DERIVED_DECIMAL_POLICY)
+        )
+
+    def _restore_state(self, saved, *, native=False):
         if saved[0] != self.version or saved[1] != self.key:
             raise ValueError("incompatible visualization checkpoint")
         axis = saved[19]
@@ -873,7 +895,10 @@ class VisualHistory:
         ):
             raise ValueError("incompatible visualization clock checkpoint")
         self.reset()
-        self.engine.restore(saved[2])
+        if native:
+            self.engine._restore_state(saved[2])
+        else:
+            self.engine.restore(saved[2])
         (
             self.book,
             self.clock,
@@ -909,10 +934,18 @@ class VisualHistory:
         for stamp, reasons, validated in saved[18]:
             self.flow.append((stamp, reasons, validated))
             self.accounted_bytes += self._flow_bytes(reasons)
-        for sample in saved[3]:
-            self._retain(Sample(*sample))
-        for trade in saved[4]:
-            self._retain_trade(ObservedTrade(*trade))
+        if native:
+            for sample, size, metrics in saved[3]:
+                self._append_sample(sample, size, metrics)
+            for trade, size in saved[4]:
+                self.trades.append(trade)
+                self._trade_sizes.append(size)
+                self.accounted_bytes += size
+        else:
+            for sample in saved[3]:
+                self._retain(Sample(*sample))
+            for trade in saved[4]:
+                self._retain_trade(ObservedTrade(*trade))
         self._trim()
 
     def query_snapshot(self):
