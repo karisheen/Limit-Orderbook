@@ -26,7 +26,7 @@ from collections import OrderedDict
 from collections.abc import Collection
 from copy import copy
 from dataclasses import dataclass, field, fields, is_dataclass, replace
-from decimal import Decimal, ROUND_FLOOR, localcontext
+from decimal import Decimal, localcontext
 from hashlib import sha256
 from pathlib import Path
 import json
@@ -41,6 +41,7 @@ from .costs import (
     InventoryBalance,
     _amounts,
     _funded_lots,
+    _largest_postable,
     _lot_context,
     _validate_price,
     _walk,
@@ -2968,6 +2969,18 @@ class PaperEngine:
         if maxima:
             remaining = min(remaining, min(maxima))
         why = []
+        lot_context = _lot_context()
+        # Keep exact feasibility separate from the unchanged p80 ledger.
+        # Native products have at most five bounded factors; the 400-digit
+        # context also covers derived free collateral and exact quote prefixes.
+        funding_factor = lot_context.multiply(
+            instrument.contract_multiplier,
+            lot_context.add(Decimal(1), lot_context.multiply(risk.leverage, fees.rate)),
+        )
+        finite_notional = (
+            constraints.min_notional is not None or constraints.max_notional is not None
+        )
+        exact_notional = ZERO
         for level in levels:
             if request.limit_price is not None and (
                 level.price > request.limit_price
@@ -2984,17 +2997,53 @@ class PaperEngine:
             old = self._reservations.get(
                 (instrument.instrument_id, request.side, level.price)
             )
-            take = min(
-                remaining, max(ZERO, level.quantity - (old.consumed if old else ZERO))
+            available = max(
+                ZERO,
+                lot_context.subtract(level.quantity, old.consumed if old else ZERO),
             )
-            _, unit_quote = _amounts(instrument, level.price, Decimal(1))
-            if constraints.max_notional is not None:
-                take = min(
-                    take, max(ZERO, constraints.max_notional - notional) / unit_quote
-                )
-            take = (take / lot).to_integral_value(rounding=ROUND_FLOOR) * lot
-            if take <= 0:
+            if not available:
                 continue
+            wanted = _funded_lots(
+                lot_context, min(remaining, available), Decimal(1), lot
+            )
+            take = wanted
+            if finite_notional:
+                unit_quote = (
+                    level.price
+                    if instrument.quantity_unit == "base"
+                    else instrument.contract_multiplier
+                    if instrument.inverse
+                    else lot_context.multiply(
+                        instrument.contract_multiplier, level.price
+                    )
+                )
+                if constraints.max_notional is not None:
+                    take = min(
+                        take,
+                        _funded_lots(
+                            lot_context,
+                            max(
+                                ZERO,
+                                lot_context.subtract(
+                                    constraints.max_notional, exact_notional
+                                ),
+                            ),
+                            unit_quote,
+                            lot,
+                        ),
+                    )
+                    _, quote = _amounts(instrument, level.price, take)
+                    if notional + quote > constraints.max_notional:
+                        posting_max_notional = constraints.max_notional
+
+                        # Only rounded posting discrepancies need a search.
+                        def fits_notional(candidate: Decimal) -> bool:
+                            _, quote = _amounts(instrument, level.price, candidate)
+                            return notional + quote <= posting_max_notional
+
+                        take = _largest_postable(lot_context, take, lot, fits_notional)
+            if take <= 0:
+                break
             closing = (
                 min(take, abs(position.quantity))
                 if position.quantity * sign < 0
@@ -3068,18 +3117,43 @@ class PaperEngine:
                     why.append("funding_record_limit")
                     opening = ZERO
                 else:
-                    unit_cost = unit * (1 / risk.leverage + fees.rate)
-                    cap = (free / unit_cost / lot).to_integral_value(
-                        rounding=ROUND_FLOOR
-                    ) * lot
-                    if opening > cap:
+                    # Cross-multiply instead of rounding a reciprocal leverage
+                    # or inverse settlement unit before choosing whole lots.
+                    budget = lot_context.multiply(max(ZERO, free), risk.leverage)
+                    unit_cost = funding_factor
+                    if instrument.inverse:
+                        budget = lot_context.multiply(budget, level.price)
+                    else:
+                        unit_cost = lot_context.multiply(unit_cost, level.price)
+                    if lot_context.multiply(opening, unit_cost) > budget:
                         why.append("insufficient_free_collateral")
-                    opening = min(opening, cap)
+                        opening = _funded_lots(lot_context, budget, unit_cost, lot)
                 if opening:
                     margin, fee = (
                         unit * opening / risk.leverage,
                         unit * opening * fees.rate,
                     )
+                    if margin + fee > free:
+                        why.append("insufficient_free_collateral")
+                        posting_fee_rate = fees.rate
+
+                        # The exact cap fits mathematically. Find the largest
+                        # lot count whose actual p80 debit also fits.
+                        def fits_collateral(candidate: Decimal) -> bool:
+                            debit = (
+                                unit * candidate / risk.leverage
+                                + unit * candidate * posting_fee_rate
+                            )
+                            return debit <= free
+
+                        opening = _largest_postable(
+                            lot_context, opening, lot, fits_collateral
+                        )
+                        margin, fee = (
+                            unit * opening / risk.leverage,
+                            unit * opening * fees.rate,
+                        )
+                if opening:
                     old_size = abs(position.quantity)
                     size = old_size + opening
                     if not old_size:
@@ -3111,12 +3185,18 @@ class PaperEngine:
                 total += taken
                 notional += quote
                 remaining -= taken
-            if remaining <= 0:
+                if finite_notional:
+                    exact_notional = lot_context.add(
+                        exact_notional, lot_context.multiply(unit_quote, taken)
+                    )
+            # A hard cap at this price cannot be bypassed by a later level.
+            if remaining <= 0 or taken < wanted:
                 break
         if not total:
             return finish(tuple(dict.fromkeys(why)) or ("no_unreserved_depth",))
         if (constraints.min_base is not None and total < constraints.min_base) or (
-            constraints.min_notional is not None and notional < constraints.min_notional
+            constraints.min_notional is not None
+            and exact_notional < constraints.min_notional
         ):
             return finish(("below_order_minimum",))
         new_prices = sum(

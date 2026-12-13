@@ -900,8 +900,23 @@ Positions are keyed by exact `(venue,instrument_id)` and retain their captured
 spot base inventory. Signed native quantity is one-way: buys open longs or close
 shorts; sells do the converse. Opposite orders close before any eligible opening
 remainder. `reduce_only` clamps to existing exposure and cannot increase or flip
-it. Opening size is capped to free collateral for initial margin plus fees,
-rounded down to native lots and still subject to native order/depth bounds.
+it. Price-priority execution selects the largest feasible whole native lots
+within the request, unconsumed depth and known native quantity bounds. Known
+native quote-notional minima and maxima apply to exact finite accumulated quote
+valuation, not rounded reported totals.
+
+At each opening level, the admitted size must satisfy both the mathematical
+margin-plus-fee need and the actual posted p80 charge against the free settlement
+collateral available at that level. Mathematical fit alone does not guarantee
+posted fit; a rounded sizing quotient alone must not discard a lot that fits
+both. The mathematical comparison uses the contract's settlement economics,
+including the exact inverse ratio. Posting retains the existing valuation order:
+compute settlement value per native unit under p80 (including recurring inverse
+`m/P`), then margin as `unit*size/leverage` and fee as `unit*size*fee_rate`,
+and combine those charges under p80. Do not replace this with a rounded
+per-unit margin-plus-fee multiplied by size. Partial fills cancel the IOC
+remainder; neither an epsilon nor masking negative free collateral permits an
+otherwise infeasible lot.
 
 For native signed quantity `q`, multiplier `m`, entry `E`, exit/mark `P`:
 
