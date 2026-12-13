@@ -45,6 +45,8 @@ Exactly one nonnegative base quantity or native-quote budget is required. Zero i
 
 A quote budget caps **gross native quote notional, excluding fees**. For sells it caps gross proceeds; it is not a cash-spending request. For derivatives this is a contract/quote-exposure cap, not available cash, collateral or margin. Pair spot-inventory feasibility, unlike this gross-budget control, includes known quote fees in the cash cap.
 
+Gross quote budgets and known quote-notional maxima are hard lot-selection limits. Compare finite quote sums and products exactly: even a tiny earlier fill consumes the cap. The reported p80 notional must also fit. A rounded-down output cannot authorize an unaffordable lot, and an exact fit cannot authorize an overdrawn p80 debit.
+
 `base_quantity` is always a requested **valued base exposure** in this cost API, including for contract instruments. It differs from `PaperOrderRequest.quantity`, which is a native order quantity (base units or contract count). A perpetual paper order is sized/accounted by the separate ledger using pinned native contract metadata; a cost estimate alone does not reserve collateral or apply funding.
 
 Native lot increments are rounded down, never up. `native_order_constraints(instrument)` supplies the interpreted `min_base`, generic `max_base`, and selected `max_market_base`/`max_limit_base` bounds on native order quantity; despite the field names, contract instruments use contract counts. Maxima intersect rather than overwrite one another. Quote-notional constraints require an explicit matching constraint currency. A known maximum may reduce a fill and leaves an explicit remainder; a resulting fill below a minimum is unavailable as a proposed executable order. Unknown constraints remain unknown, not invented zero bounds. An unsupported size rule fails explicitly.
@@ -79,6 +81,8 @@ The discrete lot solver intersects piecewise native lot grids using exact intege
 
 Ordinary spot/base and linear-contract pairs use a direct finite scaled-integer common-lot path, not rational book machinery. The inverse solver is bounded to 256 consumed levels per leg and 4,096-bit numerators, denominators, and common-grid intermediates. Exceeding a bound returns `lot_grid_complexity_limit` with no purported feasible execution; it never silently switches to approximate quantities.
 
+Exact finite cap selection does not replace inverse forward base valuation: recurring inverse base amounts still use the declared p80 context and final Decimal base reconciliation. It does not promise exact rational notional, fee, balance or wire outputs.
+
 The result exposes requested, feasible, and unfilled base quantities, both complete leg estimates, original size/constraint `feasibility_reasons`, the common numeraire, scenario provenance, FX conversions, inventory evidence, eligibility, and these components:
 
 1. `gross_reference`: shared size times the difference between sell best bid and buy best ask, both valued at identified FX **mid reference** rates.
@@ -99,6 +103,8 @@ net = gross_reference - depth_slippage - buy_fee - sell_fee
 The net ledger calculation uses accumulated actual notional and actual required-input/proceeds conversions, not reconstructed VWAP cash. Slippage is charged once. Base-asset fees are exposed on each leg but make cash-only pair net unavailable until their residual base exposure has an explicit rebalance conversion; a VWAP mark is not an actual rebalance. Unknown fees likewise leave net unavailable, even when gross reference values can be shown.
 
 Both books must pass centralized comparison eligibility, identity, freshness and receive-as-of-skew gates. Spot pairs require identical native base identity and market type; differing quote currencies require explicit FX. Wrapped/reference assets do not merge. Derivative pairs additionally require matching economic/settlement contracts and expiry. Spot/perpetual is not an executable comparison cohort. Derivative quote-price differences are labeled opening-price/notional comparisons, not realized settled P&L or a collateral/margin model. Quanto pair net remains unavailable without a settlement-P&L model; the quanto rule never supplies missing market FX.
+
+For a spot buy with supplied venue-local quote cash, lot selection compares the exact finite cost of the consumed levels, including known quote fees, against that cash. A zero fee does not relax the cap. Rounding the reported notional or fee to p80 must not make an unaffordable lot appear funded; derived outputs retain their declared precision rather than becoming an exact cash ledger.
 
 `eligible` means a conditional comparable financial estimate is available. `execution_eligible` additionally requires supplied prefunded balances, available execution access, and spot instruments; it still does not certify actual execution or atomicity. Public feed accessibility is not account trading permission.
 

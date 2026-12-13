@@ -1,13 +1,13 @@
 """Conditional, exact known-depth execution and prefunded venue comparisons.
 
-Money uses the versioned p80 Decimal context. Integer arithmetic is used only
-for discrete lot-grid intersections; native market constructors remain strict.
+Money outputs use the versioned p80 Decimal context. Finite feasibility uses
+exact lot arithmetic; native market constructors remain strict.
 No function submits orders, obtains balances, invents fees, or transfers assets.
 """
 
 from collections.abc import Iterable
 from dataclasses import dataclass, fields, is_dataclass, replace
-from decimal import Decimal, ROUND_FLOOR, localcontext
+from decimal import Context, Decimal, Inexact, ROUND_FLOOR, localcontext
 from fractions import Fraction
 from math import gcd, lcm
 from typing import get_args, get_origin
@@ -349,6 +349,26 @@ def _floor(value: Decimal, step: Decimal) -> Decimal:
     return (value / step).to_integral_value(rounding=ROUND_FLOOR) * step
 
 
+def _lot_context() -> Context:
+    """Exact finite feasibility, independent of ambient and p80 output contexts.
+
+    Native triple products reach exponent -114, fee-adjusted spend -152,
+    and summed native notionals stay below 1e110 even at Py_ssize_t depth.
+    Derived requests reach 1e120 with exponent -256; 400 digits cover their
+    differences and integer lot quotients. Inexact signals a violated bound.
+    """
+    ctx = Context(prec=400)
+    ctx.traps[Inexact] = True
+    return ctx
+
+
+def _funded_lots(
+    ctx: Context, remaining: Decimal, unit_cost: Decimal, lot: Decimal
+) -> Decimal:
+    """Return affordable native quantity for nonnegative cash and positive costs."""
+    return ctx.multiply(ctx.divide_int(remaining, ctx.multiply(unit_cost, lot)), lot)
+
+
 def _valuation_reason(instrument: Instrument) -> str | None:
     if instrument.metadata_status != "verified":
         return "instrument_metadata_unverified"
@@ -454,6 +474,10 @@ def _walk(
     now: ClockReading,
     order_type: str,
     limit_price: Decimal | None,
+    *,
+    cash_budget: Decimal | None = None,
+    cash_factor: Decimal = ONE,
+    available: tuple[Decimal, ...] | None = None,
 ) -> ExecutionEstimate:
     gate = evaluate(book, instrument, "depth_walk", now, policy)
     reasons = list(gate.reasons)
@@ -504,9 +528,18 @@ def _walk(
     notional_cap = min(notional_caps) if notional_caps else None
     consumed: list[ConsumedLevel] = []
     filled = native_total = notional = ZERO
+    finite_notional = notional_cap is not None or constraints.min_notional is not None
+    ctx = _lot_context() if finite_notional or cash_budget is not None else None
+    # Paper has already sized its available levels against exact cash spend.
+    exact_cash = cash_budget is not None and available is None
+    cash_rate = ZERO
+    if cash_budget is not None:
+        assert ctx is not None
+        cash_rate = ctx.subtract(cash_factor, ONE)
+    exact_notional = exact_spend = ZERO
     if not reasons:
         assert lot is not None  # Fixed-lot metadata is required above.
-        for level in levels:
+        for index, level in enumerate(levels):
             if limit_price is not None and (
                 side == "buy"
                 and level.price > limit_price
@@ -523,7 +556,42 @@ def _walk(
                 consumed = []
                 filled = native_total = notional = ZERO
                 break
-            take = level.quantity
+            level_quantity = (
+                available[index] if available is not None else level.quantity
+            )
+            hard_take = level_quantity
+            if finite_notional or exact_cash:
+                assert ctx is not None
+                unit_notional = (
+                    level.price
+                    if instrument.quantity_unit == "base"
+                    else instrument.contract_multiplier
+                    if instrument.inverse
+                    else ctx.multiply(instrument.contract_multiplier, level.price)
+                )
+                if notional_cap is not None:
+                    hard_take = min(
+                        hard_take,
+                        _funded_lots(
+                            ctx,
+                            max(ZERO, ctx.subtract(notional_cap, exact_notional)),
+                            unit_notional,
+                            lot,
+                        ),
+                    )
+                if exact_cash:
+                    assert cash_budget is not None
+                    unit_spend = ctx.multiply(unit_notional, cash_factor)
+                    hard_take = min(
+                        hard_take,
+                        _funded_lots(
+                            ctx,
+                            max(ZERO, ctx.subtract(cash_budget, exact_spend)),
+                            unit_spend,
+                            lot,
+                        ),
+                    )
+            take = hard_take
             if base_quantity is not None:
                 take = min(
                     take,
@@ -533,50 +601,77 @@ def _walk(
                 )
             if native_cap is not None:
                 take = min(take, max(ZERO, native_cap - native_total))
-            if notional_cap is not None:
-                _, unit_notional = _amounts(instrument, level.price, ONE)
-                take = min(take, max(ZERO, notional_cap - notional) / unit_notional)
             take = _floor(take, lot)
-            # A recurring inverse conversion may round just below an exact lot
-            # when inverted again. Reconcile one neighboring lot against the
-            # forward-valued caps; never use an epsilon or round quantity up.
-            for candidate in (
-                take + lot,
-                take,
-                max(ZERO, take - lot),
-            ):
-                candidate_base, candidate_cash = _amounts(
-                    instrument, level.price, candidate
-                )
+            # Preserve recurring inverse p80 base reconciliation, but no rounded
+            # neighboring lot may override an exact finite feasibility cap.
+            for candidate in (take + lot, take, max(ZERO, take - lot)):
+                candidate_base, _ = _amounts(instrument, level.price, candidate)
                 if (
-                    candidate <= level.quantity
+                    candidate <= hard_take
                     and (
                         base_quantity is None
                         or filled + candidate_base <= base_quantity
                     )
                     and (native_cap is None or native_total + candidate <= native_cap)
-                    and (
-                        notional_cap is None
-                        or notional + candidate_cash <= notional_cap
-                    )
                 ):
                     take = candidate
                     break
             if take <= ZERO:
                 break
             base, cash = _amounts(instrument, level.price, take)
+            posted_notional = notional + cash
+            over_cash = (
+                cash_budget is not None
+                and posted_notional + posted_notional * cash_rate > cash_budget
+            )
+            if notional_cap is not None and posted_notional > notional_cap or over_cash:
+                # Exact affordability is necessary but rounded p80 additions
+                # and quote fees must also fit the amounts actually posted.
+                # Search only this take's lot counts; the funded prefix fits.
+                assert ctx is not None
+                low, high = 0, int(ctx.divide_int(take, lot)) - 1
+                while low < high:
+                    middle = (low + high + 1) // 2
+                    candidate = ctx.multiply(Decimal(middle), lot)
+                    _, candidate_cash = _amounts(instrument, level.price, candidate)
+                    candidate_notional = notional + candidate_cash
+                    if (
+                        notional_cap is not None
+                        and candidate_notional > notional_cap
+                        or cash_budget is not None
+                        and candidate_notional + candidate_notional * cash_rate
+                        > cash_budget
+                    ):
+                        high = middle - 1
+                    else:
+                        low = middle
+                take = ctx.multiply(Decimal(low), lot)
+                if available is not None and over_cash:
+                    reasons.append("insufficient_cash")
+                if take <= ZERO:
+                    break
+                base, cash = _amounts(instrument, level.price, take)
+                posted_notional = notional + cash
             # The summed cash is authoritative; never reconstruct it from VWAP.
             consumed.append(ConsumedLevel(level.price, take, base, cash))
             filled += base
             native_total += take
-            notional += cash
-            if take < level.quantity:
+            notional = posted_notional
+            if finite_notional:
+                assert ctx is not None
+                exact_notional = ctx.add(
+                    exact_notional, ctx.multiply(unit_notional, take)
+                )
+            if exact_cash:
+                assert ctx is not None
+                exact_spend = ctx.add(exact_spend, ctx.multiply(unit_spend, take))
+            if take < level_quantity:
                 break
         if native_total and (
             constraints.min_base is not None
             and native_total < constraints.min_base
             or constraints.min_notional is not None
-            and notional < constraints.min_notional
+            and exact_notional < constraints.min_notional
         ):
             reasons.append("below_order_minimum")
             consumed = []
@@ -597,11 +692,17 @@ def _walk(
             constraints.max_notional is not None
             and notional_cap == constraints.max_notional
         ):
-            reasons.append("notional_order_maximum")
+            assert ctx is not None
+            if (
+                cash_budget is None
+                or ctx.multiply(constraints.max_notional, cash_factor) <= cash_budget
+            ):
+                reasons.append("notional_order_maximum")
         if (
             consumed
             and len(consumed) == len(levels)
-            and consumed[-1].native_quantity == levels[-1].quantity
+            and consumed[-1].native_quantity
+            == (available[-1] if available is not None else levels[-1].quantity)
         ):
             reasons.append("known_depth_exhausted")
         elif not reasons:
@@ -1120,23 +1221,28 @@ def _compare_pair(
             assumptions.append("unknown_inventory_assumed_prefunded")
     if bi.execution_access != "available" or si.execution_access != "available":
         assumptions.append("execution_access_not_established")
+    cash_factor = ONE
     if cash is not None:
         if buy_fees.rate is None:
             reasons.append("unknown_fees_prevent_cash_feasibility")
-        factor = (
-            ONE + buy_fees.rate
-            if buy_fees.rate is not None
+        if (
+            buy_fees.rate is not None
             and (buy_fees.asset_id or bi.quote.asset_id) == bi.quote.asset_id
-            else ONE
-        )
-        limited = walk_book(
+        ):
+            cash_factor = _lot_context().add(ONE, buy_fees.rate)
+        limited = _walk(
             buy_book,
             bi,
             "buy",
-            quote_budget=cash / factor,
-            fees=buy_fees,
-            policy=policy,
-            now=now,
+            quantity,
+            None,
+            buy_fees,
+            policy,
+            now,
+            "market",
+            None,
+            cash_budget=cash,
+            cash_factor=cash_factor,
         )
         if limited.filled_base_quantity < buy.filled_base_quantity:
             buy = limited

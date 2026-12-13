@@ -40,8 +40,10 @@ from .costs import (
     FeeSchedule,
     InventoryBalance,
     _amounts,
+    _funded_lots,
+    _lot_context,
     _validate_price,
-    walk_book,
+    _walk,
 )
 from .events import (
     BookUpdate,
@@ -1900,6 +1902,13 @@ class PaperEngine:
         ):
             self._finish(order, ("unsupported_perpetual_or_contract_economics",))
             return
+        try:
+            instrument.validate_quantity(request.quantity)
+            if request.limit_price is not None:
+                _validate_price(instrument, request.limit_price)
+        except ValueError:
+            self._finish(order, ("invalid_native_order",))
+            return
         gate = evaluate(
             book, instrument, "paper_fill", order.arrival_at, self._run.config.policy
         )
@@ -1946,10 +1955,15 @@ class PaperEngine:
                 resource_reason = ("insufficient_inventory",)
             quantity = min(quantity, cap)
         levels = book.asks if request.side == "buy" else book.bids
-        available, budget = (
-            [],
-            cash / (1 + fees.rate if fee_asset == instrument.quote.asset_id else 1),
+        available: list[Level] = []
+        available_quantities: list[Decimal] = []
+        lot_context = _lot_context()
+        cash_factor = (
+            lot_context.add(Decimal(1), fees.rate)
+            if fee_asset == instrument.quote.asset_id
+            else Decimal(1)
         )
+        budget = cash
         remaining = quantity
         for level in levels:
             if request.limit_price is not None and (
@@ -1963,17 +1977,26 @@ class PaperEngine:
                 (book.instrument_id, request.side, level.price)
             )
             consumed = reservation.consumed if reservation else ZERO
-            take = min(level.quantity - consumed, remaining)
-            if request.side == "buy":
-                if take * level.price > budget:
+            take = min(lot_context.subtract(level.quantity, consumed), remaining)
+            if request.side == "buy" and take > ZERO:
+                # Size against exact remaining cash, including quote fees.
+                # Dividing cash by the fee factor first can erase a prior fill.
+                unit_cost = lot_context.multiply(level.price, cash_factor)
+                if lot_context.multiply(take, unit_cost) > budget:
                     resource_reason = ("insufficient_cash",)
-                take = min(take, budget / level.price)
-            take = (take / lot).to_integral_value(rounding=ROUND_FLOOR) * lot
-            if take > 0:
-                available.append(Level(level.price, take.normalize()))
-                remaining -= take
-                budget -= take * level.price
-            if remaining <= 0:
+                    take = min(take, _funded_lots(lot_context, budget, unit_cost, lot))
+            take = lot_context.multiply(lot_context.divide_int(take, lot), lot)
+            if take > ZERO:
+                # Reservations and cash caps produce derived quantities, not
+                # new native depth. Keep the original validated level intact.
+                available.append(level)
+                available_quantities.append(take)
+                remaining = lot_context.subtract(remaining, take)
+                if request.side == "buy":
+                    budget = lot_context.subtract(
+                        budget, lot_context.multiply(take, unit_cost)
+                    )
+            if remaining <= ZERO:
                 break
         if not available:
             self._finish(order, resource_reason or ("no_unreserved_depth",))
@@ -1983,16 +2006,20 @@ class PaperEngine:
             if request.side == "buy"
             else replace(book, bids=tuple(available))
         )
-        estimate = walk_book(
+        estimate = _walk(
             adjusted,
             instrument,
             request.side,
             base_quantity=request.quantity,
+            quote_budget=None,
             fees=fees,
             policy=self._run.config.policy,
             now=order.arrival_at,
             order_type=request.order_type,
             limit_price=request.limit_price,
+            available=tuple(available_quantities),
+            cash_budget=cash if request.side == "buy" else None,
+            cash_factor=cash_factor,
         )
         filled = estimate.filled_base_quantity
         new_prices = sum(

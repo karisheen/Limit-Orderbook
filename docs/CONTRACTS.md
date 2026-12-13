@@ -47,6 +47,11 @@ without binary floats or truncating them to source precision. Nested native
 constructors still enforce native bounds even under derived decoding. Derived
 model checkpoints/configuration hashes must declare the same policy. Cash
 accounting uses accumulated notional and fees, never reconstructed rounded VWAP.
+This output precision is separate from hard-cap lot selection. Gross quote
+budgets and known native-quantity/quote-notional maxima compare finite sums and
+products exactly before admitting whole native lots; a rounded output cannot
+authorize a lot beyond the cap. Inverse forward base valuation and recurring
+inverse base reconciliation retain their declared p80 semantics.
 
 ## Instruments (`instruments.py`)
 
@@ -814,6 +819,8 @@ or market impact is modeled.
 limit_price=None,reduce_only=False)` retains native quantity units. Fill
 eligibility includes exact product constraints, verified metadata, source clock,
 quality, available collateral, dated known fees and observed unconsumed depth.
+A pending spot request off the arrival instrument's lot or limit-price grid
+cancels with `invalid_native_order` before consuming liquidity.
 Unknown/future-dated fees or missing arrival wall time exclude fills. Spot fees
 use base/quote; perpetual fees use settlement, never an unmodeled third token.
 Partial fills cancel the IOC remainder; pending cancellation is a durable
@@ -867,9 +874,16 @@ native epoch and segment; the ordinary three-argument observer call remains
 unchanged for healthy controls.
 
 Spot balances, orders, fills and positions retain exact native assets/venues,
-source clocks/deliveries and book key/revision/as-of. Spot accounting remains
-average-cost; initial inventory basis is unknown, so affected basis/P&L is null.
-Spot marks are gross best bid, not guaranteed liquidation proceeds.
+source clocks/deliveries and book key/revision/as-of. Spot buy lot selection,
+like prefunded spot pair sizing, compares the exact finite cost of consumed
+levels plus known quote fees against available venue-local quote cash, including
+when the fee is zero. A tiny earlier fill still consumes cash; p80 rounding must
+not admit an unaffordable extra lot. Reported notional, fees and balances remain
+p80 derived values, not an exact ledger or permission to borrow. This spot cash
+rule does not turn derivative notional into collateral or change inverse forward
+valuation. Spot accounting remains average-cost; initial inventory basis is
+unknown, so affected basis/P&L is null. Spot marks are gross best bid, not
+guaranteed liquidation proceeds.
 
 #### Supported perpetual economics and isolated accounting
 
