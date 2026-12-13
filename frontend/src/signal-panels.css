@@ -48,6 +48,11 @@
 .context-panel .context-native-price { color: var(--text-primary); font-variant-numeric: tabular-nums; font-family: var(--font-mono, monospace); font-size: 12px; }
 .context-panel .context-native-price :is(small, span:not([data-reference-value])) { color: var(--text-secondary); font-family: inherit; font-size: 10px; font-weight: normal; }
 .context-panel .context-leg-label { color: var(--text-secondary); font-weight: 600; }
+@container (min-width: 760px) {
+  .context-panel .context-comparison-table .context-leg-label { display: inline-block; min-width: 9.5em; }
+  .context-panel .context-comparison-table .context-native-price { display: inline-block; min-width: 10ch; text-align: right; margin-right: 0.5ch; }
+  .context-panel .context-comparison-table tbody tr[data-reference-kind]:is(:hover, :focus-within) { background: var(--bg-hover); }
+}
 .context-panel .context-comparison-table .context-pair-summary th { border-top: 1px solid var(--line); padding-block: 4px; text-align: left; font-weight: normal; }
 .context-panel .context-pair-markets { overflow-wrap: anywhere; }
 .context-panel .context-pair-markets b { color: var(--text-primary); }

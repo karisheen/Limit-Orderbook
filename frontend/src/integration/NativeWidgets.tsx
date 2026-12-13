@@ -211,13 +211,13 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
     </div></details>
   </>}>
     <Freshness frame={frame} reference={prints[0]?.asof ?? null} connected={connected} label="Trades" frozen={p.tapeFrozen} />
-    <p className="tape-counts">Shown {prints.length} · filtered out {tape.length - filtered.length} · retained {tape.length}<span>Bounded native prints · not complete market history</span></p>
     {latest && <div className="tape-latest" aria-label="Latest shown native print">
       <span className="muted">Latest {timestamp(latest.asof.receive_wall_ns).replace(/\.\d{3}$/, '')} UTC</span>
       <strong className="number" title={latest.trade.price}>{formatDisplayDecimal(latest.trade.price, precision.price)}</strong><span>{instrument?.quote.ticker ?? 'quote unit unknown'}</span>
       <span className="number" title={exact(latest.base_quantity)}>{formatDisplayDecimal(latest.base_quantity, precision.quantity)}</span><span>{instrument?.base.ticker ?? 'base unit unknown'}</span>
       <span className={latest.trade.taker_side === 'buy' ? 'bid' : latest.trade.taker_side === 'sell' ? 'ask' : 'muted'} title={latest.trade.side_provenance}>{latest.trade.taker_side}</span>
     </div>}
+    <p className="tape-counts">Shown {prints.length} · filtered out {tape.length - filtered.length} · retained {tape.length}<span>Bounded native prints · not complete market history</span></p>
     <div className="scroll tape-scroll" role="region" tabIndex={0} aria-label="Native trades; scroll for retained prints">{!prints.length ? <Empty>{available ? filtered.length ? 'No prints in this displayed row limit.' : tape.length ? 'No retained native prints match this side filter.' : 'No public trades observed at this cursor. No past prints are invented.' : 'Stream evidence unavailable.'}</Empty> : <table>
       <thead><tr><th scope="col">TIME <span className="muted">UTC</span></th><th scope="col">PRICE <span className="muted">{instrument?.quote.ticker}</span></th><th scope="col">SIZE <span className="muted">{instrument?.base.ticker ?? 'base'}</span></th><th scope="col">SIDE</th></tr></thead>
       <tbody>{prints.map(item => <tr key={JSON.stringify([item.stream_id, item.trade.dedup_key])} className={tapeCursor?.price === item.trade.price ? 'cursor-linked' : ''}

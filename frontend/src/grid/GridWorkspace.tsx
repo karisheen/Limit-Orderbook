@@ -131,8 +131,10 @@ export function GridWorkspace({ renderPanel, toolbarHost, request, effectiveView
     }
   }, [request, preferences.layouts.length]);
   const layout = preferences.grid;
-  const chartPresent = layout.cells.some(item => item.id === 'chart');
-  const nativeInspection = chartPresent && (effectiveView ?? preferences.nativeView) === 'book';
+  const chart = layout.cells.find(item => item.id === 'chart');
+  const view = effectiveView ?? preferences.nativeView;
+  const nativeInspection = !!chart && view === 'book';
+  const priceRows = !editing && !narrow && view === 'price' && chart?.y === 0 ? chart.h : undefined;
   const hiddenByInspection = (id: GridPanelId) => nativeInspection && (id === 'orderBook' || id === 'timeSales');
   const seam = !narrow && !nativeInspection ? gridColumnSeam(layout) : null;
   useEffect(() => { cancelDrag(); }, [layout, nativeInspection]);
@@ -217,7 +219,8 @@ export function GridWorkspace({ renderPanel, toolbarHost, request, effectiveView
   return <section className="grid-workspace" aria-label="Market workspace">
     {!editing && toolbarHost ? createPortal(toolbar, toolbarHost) : toolbar}
     {nativeInspection && <p className="grid-inspection-note">Native inspection owns book and tape; their side panels return on chart views.</p>}
-    <div ref={surface} className="grid-surface" data-editing={editing}>
+    <div ref={surface} className="grid-surface" data-editing={editing}
+      style={priceRows ? { '--price-rows': priceRows } as CSSProperties : undefined}>
       {gridReadingOrder(layout).map(cell => {
         const suppressed = hiddenByInspection(cell.id);
         if (suppressed && !editing) return null;

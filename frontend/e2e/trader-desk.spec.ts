@@ -185,6 +185,23 @@ test('receive-time price, volume and trade delta inspect the same admitted bars 
   await exactCandle(page, history, selected, instrument.base.ticker);
   await toggle.click();
   await exactDelta(page, selected, instrument.base.ticker);
+  // A price inspector must still expose real study panes and the UTC axis
+  // while comparing references, not just a nonzero off-screen plot box.
+  await page.getByRole('button', { name: 'Compare markets', exact: true }).click();
+  await expect(page.locator('#workflow-panel-context')).toBeVisible();
+  for (const [width, height] of [[1440, 900], [1280, 800]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => plot.evaluate(node => {
+      const bounds = node.getBoundingClientRect();
+      const rows = node.querySelectorAll('table tr');
+      const axis = rows[rows.length - 1]?.getBoundingClientRect();
+      if (!axis || axis.height < 20 || bounds.height < 110) return false;
+      const x = bounds.left + bounds.width / 2;
+      return [bounds.top + 2, axis.bottom - 2].every(y => node.contains(document.elementFromPoint(x, y)));
+    })).toBe(true);
+    await exactCandle(page, history, selected, instrument.base.ticker);
+    await exactDelta(page, selected, instrument.base.ticker);
+  }
   await unchanged(page, desk, before);
 });
 

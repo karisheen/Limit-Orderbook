@@ -93,6 +93,8 @@
 .placed-surface.native-surface .dom-touch-strip > .bid { color: var(--buy); }
 .placed-surface.native-surface .dom-touch-strip > .ask { color: var(--sell); }
 .placed-surface.native-surface .depth-ladder .ladder .dom-best { background: var(--bg-panel-alt); }
+.placed-surface.native-surface .depth-ladder .ladder .dom-best.bid > td:first-child { box-shadow: inset 2px 0 var(--buy); }
+.placed-surface.native-surface .depth-ladder .ladder .dom-best.ask > td:first-child { box-shadow: inset 2px 0 var(--sell); }
 .placed-surface.native-surface .depth-ladder .bid .dom-depth-bar { background: color-mix(in srgb, var(--buy) 14%, transparent); }
 .placed-surface.native-surface .depth-ladder .ask .dom-depth-bar { background: color-mix(in srgb, var(--sell) 14%, transparent); }
 .placed-surface.native-surface .depth-ladder .dom-diagnostic tr[data-side] td,
@@ -103,9 +105,13 @@
 .placed-surface.native-surface .tape-latest { display: flex; flex: none; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; padding: 3px 5px; font-size: 11px; background: var(--bg-panel-alt); border-bottom: 1px solid var(--border); }
 .placed-surface.native-surface .tape-latest .number { white-space: normal; overflow-wrap: anywhere; }
 .placed-surface.native-surface .tape-scroll table { width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
-.placed-surface.native-surface .tape-scroll :is(td, th) { padding: 3px 5px; white-space: nowrap; }
+.placed-surface.native-surface .tape-scroll :is(td, th) { padding: 3px; white-space: nowrap; }
 .placed-surface.native-surface :is(.ladder-scroll, .tape-scroll) thead th { position: sticky; top: 0; z-index: 1; background: var(--bg-panel-alt); }
 .placed-surface.native-surface .tape-scroll td:not(:last-child) { font-family: var(--font-mono); }
+.placed-surface.native-surface .tape-scroll :is(th, td):first-child { text-align: left; }
+.placed-surface.native-surface .tape-scroll :is(th, td):not(:first-child) { text-align: right; }
+.placed-surface.native-surface :is(.ladder-scroll, .tape-scroll) thead th { color: var(--text-secondary); font: 500 11px/16px var(--font-ui); }
+.placed-surface.native-surface .tape-scroll tr:is(:hover, :focus-within):not(.cursor-linked) { background: var(--bg-hover); }
 .placed-surface.native-surface :is(.tape-price, .tape-time) { min-height: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; }
 .placed-surface.native-surface .tape-time { text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 3px; }
 .placed-surface.native-surface .tape-origin { display: inline; margin-left: 4px; font-size: 10px; }
