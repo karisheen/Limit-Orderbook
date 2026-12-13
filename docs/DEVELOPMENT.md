@@ -109,6 +109,145 @@ see the README for venue/asset selection and capture replay. The old
 `tests/smoke_live.py` and its separate collectors were retired.
 Offline fixture success is not live-feed validation.
 
+### Display-only development boundary
+
+Phase IV.6 uses the existing production frontend and native API, not a separate
+browser feed client. See the [operator guide](live-display/README.md),
+[research](live-display/research.md), [admission](live-display/admission.md) and
+[wire contract](API.md#display-only-profile). With locked dependencies and
+production assets already prepared, the offline development launch is:
+
+```sh
+UV_PROJECT_ENVIRONMENT=.venv .venv/bin/python -B -m src.workstation.cli display --authored
+```
+
+Authored source metadata and protocols are synthetic, even though session mode
+is `live`. Development must stay on numeric loopback with one document owner;
+no provider requests, credentials, capture, orders, real-data screenshots or
+telemetry. The distinct operator-attested path is not a development shortcut
+or provider consent. Ordinary `serve --network` and live qualification remain
+blocked by their earlier admission requirements.
+
+Display HTTP routes enforce the restricted capability set and no-store policy
+independently of frontend navigation. Restrictions also apply after switching
+to demo/replay. Keep ordinary workflows unchanged; ephemeral display preferences
+must neither load market observations from persistent browser storage nor
+overwrite the user's ordinary preferences. Quote watches, primary selection and
+analytical comparison/context actions have separate owners and explicit intent.
+
+The display-only live browser explicitly negotiates
+`presentation=references-v1` on its WebSocket. HTTP and unnegotiated sockets
+remain plain v1, including display demo/replay. This packs repeated immutable
+analytics provenance by identity within one completed snapshot, not across
+Frames or owners; it does not reduce analytical event coverage or precision.
+Hydration validates the table and indices before handing the ordinary Frame
+to existing consumers, refuses malformed references without previous-frame
+fallback, and keeps receipt timing before parse/decode and ACK after committed
+presentation's two visible animation-frame opportunities. See the
+[serialization contract](API.md#opt-in-display-websocket-serialization).
+This transport refinement is not evidence of improved market coverage or a
+change to upstream native subscription ownership.
+
+Display browser cases import `test` from `./display-fixture`; the `{display}`
+fixture supplies `{page,origin,api}` already opened and connected. Use its
+existing owner instead of creating another session or server, and preserve
+forbidden-call aborts. Authored protocol correctness, screenshots and local
+timings are software evidence only, not provider availability, rights or
+performance qualification. Keep frozen earlier receipts intact and report
+only actually observed candidate checks; no new gate result is asserted here.
+
+#### Reproducing authored display measurements
+
+Retain `tools/measure_display.mjs --output DIR` as the offline production-browser
+characterization path, separate from correctness gates. Provision the checkout's
+locked Python/Node dependencies, production frontend build and Chromium first;
+the measurement does not install or build them. Run from the checkout containing
+the script and those assets, with an absolute Python environment path. Each
+output leaf must be new, private and outside the checkout (including through
+symlinks); its parent must already exist. For example:
+
+```sh
+umask 077
+private_root="$(mktemp -d)"
+UV_PROJECT_ENVIRONMENT="$PWD/.venv" node tools/measure_display.mjs \
+  --output "$private_root/candidate"
+```
+
+For the PR10 baseline, use a **separate provisioned checkout/build at
+`b1c4b9c91095ebb7aaab8334ea0cba9388bfe4a0` (`b1c4b9c9`)**. Place the same
+measurement script at `tools/measure_display.mjs` there, and run from that
+checkout with its own environment/assets:
+
+```sh
+UV_PROJECT_ENVIRONMENT="$PWD/.venv" node tools/measure_display.mjs \
+  --output "$private_root/pr10-baseline" --baseline
+```
+
+`--baseline` selects that revision's authored `tools.pr10_controlled` backend
+and status instrumentation, not a public feed or an emulation of the old app
+using candidate assets. Do not mix PR10 assets with candidate code.
+
+To isolate presentation cost instead, run **without `--baseline`** on two
+private copies of the same display backend. For the plain arm, install only
+the production `frontend/dist` built separately at the
+[plain UI revision](live-display/qualification.md#what-was-compared); this
+client requests plain v1. For the packed arm, use the matching candidate UI.
+Run plain / packed / packed / plain serially with fresh output leaves, the
+same toolchain, viewport and observation definitions. Record the exact two
+builds; this tests a presentation change, not two entire releases. Never
+overwrite another checkout's assets or frozen receipts.
+
+The tool owns one fresh Chromium document and a private numeric-loopback
+backend, with route guards, service workers blocked and no credentials
+forwarded. Sources must positively identify as synthetic. No public provider
+requests, capture, orders, persistent preference injection or app-state patches
+belong in this procedure. `summary.json` is a private receipt of observations,
+errors and cleanup, not raw market payloads; keep output outside git. The
+temporary runtime is removed during cleanup. The
+[admission decision](live-display/admission.md) still permits zero provider
+market requests.
+
+Interpret the receipt narrowly:
+
+- Launch timing starts at backend spawn after Chromium setup and includes
+  health/source checks. The document-start visible-touch receipt and its two
+  animation-frame opportunities are distinct from native readiness.
+- Native receipts independently require a verified, valid two-sided current
+  book and a current non-history trade from the owned stream. Join these to
+  visible DOM readiness by exact instrument, session and generation; book-only
+  success, quote warmth or matching tickers are insufficient.
+- Each of four serial ETH/BTC selection timings starts immediately before the
+  actual UI click, including actionability cost, and requires the new
+  generation. Revisits reacquire native ownership; they are not shared-owner
+  warm switches. The display run also selects a previously unmonitored native
+  instrument and explicitly admits 48 quote watches without adding native
+  depth/trade ownership.
+- The idle dwell requests **3,500 ms**; the display-only 48-watch dwell requests
+  **1,000 ms**, after admission. `raf.duration_ms` is the animation-frame
+  observation window; `elapsed_ms` spans the before/after resource samples and
+  includes sampling overhead. Neither is a sustained-load or long-session
+  measurement.
+- Pair control/candidate receipts by scenario and ordinal, retaining each run's
+  own owner/generation joins. Never join unrelated owners across runs or
+  reissue a selection/watch mutation to manufacture a missing timing. Inspect
+  the completed owner evidence after interruption; incomplete joins remain
+  unavailable, not zero. Preserve the original move and report its failure.
+- HTTP bytes are CDP `encodedDataLength`; WebSocket bytes are decoded payload
+  bytes, not network wire size. CPU is sampled process CPU (Chromium deltas
+  cover surviving sampled processes), RSS and JS heap are point samples, and
+  renderer task/script/layout durations can overlap. Sampling and observer
+  delivery add overhead; two animation frames do not prove physical paint or
+  exchange-to-screen latency.
+- Read errors and cleanup before comparing results. Document retirement,
+  empty session ownership and backend join are separate cleanup obligations;
+  baseline physical readers must also drain. Emergency deletion cannot turn
+  failed natural retirement into a passing run. Reconnect timing is not
+  exercised, and short-run resource deltas do not establish leak freedom.
+
+This is a reproduction procedure, not a new receipt or a performance-improvement
+claim. Compare retained, actually observed paired results before reporting an
+improvement; authored results never qualify provider performance or rights.
+
 ### Pre-push protection
 
 After synchronizing the locked Python and frontend dependencies, enable the
@@ -169,9 +308,15 @@ permissions; there is no automatic deployment.
   succeed, downloads every `chromium-coverage-*` artifact and verifies with
   `tools/chromium-report.mjs` that the shards partition the discovered tests.
 
-The current suite collects 208 tests: 205 must pass offline, and the only skips are
-live-only tests in `recording.spec.ts`, `source-experience.spec.ts` and
-`streaming-metadata.spec.ts`. CI never enables live sources.
+Current browser discovery is **220 tests**, with a **220-test minimum floor**.
+Preserve the original three live-only skips in `recording.spec.ts`,
+`source-experience.spec.ts` and `streaming-metadata.spec.ts`, and exactly one
+attempt per discovered case (zero retries). A reconciled successful offline
+receipt therefore accounts for 217 passes and those three skips; discovery
+alone is not a passing receipt. The earlier 208-test inventory (205 passes,
+three skips) is historical, before Phase IV.6. Reconcile the candidate's actual
+discovery against all shard receipts without weakening the floor, exclusions
+or existing gates. CI never enables live sources.
 
 Shards run on isolated runners rather than as extra Playwright workers against
 one shared backend. `serve` is a single-worker process whose sessions, leases
@@ -275,8 +420,11 @@ npm --prefix frontend run dev
 ```
 
 Open `http://127.0.0.1:5173/`. Vite proxies `/api`, including WebSocket upgrades,
-and `/health` to `127.0.0.1:8000`; port 5173 is strict. Add `--network` to
-`serve` for public crypto discovery/collection. Without it, the server offers
+and `/health` to `127.0.0.1:8000`; port 5173 is strict. The ordinary
+`serve --network` option enables public crypto discovery/collection technically, but
+is not an authorized development launch; the
+[live-admission block](live-market-reliability-pr10/live-admission.md) still
+applies. Without it, the server offers
 the explicitly synthetic offline demo and configured recordings. The Python
 server serves `frontend/dist` at `http://127.0.0.1:8000/` after a production
 build. Vite alone or `vite preview` does not provide the session API.

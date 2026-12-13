@@ -43,6 +43,33 @@ a matched advancing-tail improvement before changing presentation scheduling.
 For usability, time a first-time operator without prompting them through the
 guide. No provider acquisition, PR10.1, Phase V research or execution authority.
 
+### IV.6 — Bounded display-only product integration
+
+Retain the existing price-first terminal, native precision and one document-owned
+session. The [display-only guide](live-display/README.md),
+[API contract](API.md#display-only-profile) and
+[operator controls](TERMINAL.md#display-only-desk) describe the separate volatile
+launch profile. Quote monitoring is independent of canonical analytical
+book/trade/context leases: browsing does not subscribe, watching does not select
+a primary, and a current quote does not qualify depth, tape or financial use.
+Native source/generation/metadata/clock fences and independent lane aging remain
+authoritative; `frame.monitor` and the separate `frame.budget` are not an
+alternative accounting or replay model.
+
+Keep the [research decisions](live-display/research.md) distinct from the
+[admission refusal](live-display/admission.md). Authored loopback operation and
+operator-attestation controls do not establish provider consent or access.
+The earlier PR10/PR10.1 capture, rights and storage blocks remain intact;
+a bounded volatile transport does not qualify aggregate acquisition across
+unrelated processes. No Phase V, orders, real-data publication or provider
+performance claim follows. Authorized software publication alone is in scope.
+
+The IV.1–IV.5 and Phase III receipts above/below remain historical evidence for
+their named revisions, not IV.6 qualification. Preserve their ownership,
+eligibility and two-visible-frame timing boundaries. Current test inventory,
+browser evidence, CI and performance claims require actual candidate receipts;
+do not extrapolate counts or speedups from the earlier blocks.
+
 ## Phase III — Advanced formal correctness
 
 [Coverage matrix and reproductions](FORMAL_CORRECTNESS.md#phase-iii-coverage-matrix) · [Observer-state reuse conditions](REPLAY.md#conditions-for-future-observer-state-reuse)

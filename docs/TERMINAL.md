@@ -59,6 +59,64 @@ For development, keep the Python API running on port 8000 and run
 See [development](DEVELOPMENT.md), [API](API.md), [demo/CLI](DEMO.md) and
 [replay](REPLAY.md).
 
+## Display-only desk
+
+The [Phase IV.6 operator guide](live-display/README.md) describes a separate,
+volatile profile of this same terminal, not a second application:
+
+```sh
+python -m src.workstation.cli display --authored
+```
+
+It serves built production assets at `http://127.0.0.1:8026/` by default.
+**Display only** remains visible independently of **Synthetic / authored**,
+live or recorded source provenance. Authored startup selects exactly
+`kraken:spot-v2:spot:BTC/USD`, with 12 starter quote watches across Kraken,
+Coinbase Advanced, Binance.US and Hyperliquid. Its 49 active verified catalog
+entries and suspended ADA are **authored fixtures**, not verified provider
+listings. No public provider is contacted or admitted.
+
+The **Monitored markets** ribbon and **Markets** dialog expose separate actions:
+
+- **Monitored / Discover all**, search and venue/quote/market filters browse
+  the admitted local catalog; they do not discover providers or lease depth.
+- **Monitor / Stop monitoring** explicitly replace quote watches, at most 48
+  per document. They do not change the primary, book/tape or analytical scope.
+- **Open / Select** chooses the exact native primary. **Add comparison** and
+  **Add context** independently request their named analytical scopes; merely
+  opening a chart, changing interval or monitoring quotes does not do so.
+
+Compare native legs, not a synthesized USD/USDT/USDC price. Mid, touch sizes,
+ticker Last, mark, oracle, index, funding and open interest retain their own
+meaning and units; missing values stay unavailable. Quotes, context, book and
+tape age independently. A current quote or healthy socket is not a synchronized
+book/tape guarantee. Stale/disconnected/blocked values disappear rather than
+remaining apparently live; reconnect starts a new owner and does not repair
+missing history. Timing labels describe browser paint opportunities or
+publication-to-ACK bounds, never calibrated exchange-to-screen latency.
+
+The price-first desk retains all six themes, keyboard controls and narrow
+Book/Tape access. Display preferences are tab-local and ephemeral, without
+overwriting ordinary saved preferences. **Source / workspace** switches to the
+offline demo or operator-registered immutable replay and back; the display-only
+restriction survives the switch. **Replay** retains transport controls but
+cannot record. Paper, journal, research/export and recording actions are not
+available; server enforcement is independent of hidden UI controls.
+
+Inspect transport budget/reasons and native readiness separately in **System**.
+The shared lifetime defaults to 900 seconds (`--duration-seconds`, 1–3600);
+expiry, exhaustion or denial is not resolved by refreshing the tab. Stop the
+service with Ctrl-C; source switching and document close release that document's
+leases. See [wire fields and recovery rules](API.md#display-only-profile).
+
+This profile does not authorize ordinary `serve --network`, capture, execution,
+provider-data publication or AI use of market observations. The
+[research](live-display/research.md) transfers design principles only; the
+[admission decision](live-display/admission.md) retains a zero-provider-request
+budget. Only separately authorized software publication is in scope, not a
+new live qualification. The ordinary controls described below remain unchanged
+outside this profile.
+
 ## Task navigation and shared controls
 
 Use the **Task navigation** rail or the visible **Function directory** in the
