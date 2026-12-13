@@ -291,11 +291,56 @@ PHASE3_DEEP=1 .venv/bin/python -m pytest -q "${replay[@]}" --durations=5
 interruption cannot publish a failed prefix, resurrect deletion or trust corrupt/forward/cross-stream checkpoint references.
 **Evidence:** [recording tests](../tests/test_recording.py), [sharing faults](../tests/test_recording_sharing.py) and
 [capture lifecycle](../tests/test_workstation_capture_lifecycle.py) exercise corruption, recovery, retention and owner boundaries.
-**Gap → acceptance:** inject interruption at feasible lock/marker/catalog/file boundaries; require verified committed data
-or explicit rejection/quarantine, never stale catalog resurrection.
-**Investigative probe, not confirmed bug:** recovery reader close → retention deleting commit → stale recovery catalog upsert.
-First establish feasibility under actual root/session locks and owner lifetimes; impossible schedules are not bugs.
-If feasible, retain a deterministic regression comparing catalog/files through repeated recovery.
+**Confirmed on `81b172e`:** [real lock schedules](../tests/test_recording_recovery_race.py) paused public recovery
+after the reader closed. The original marker descriptor was open but **unlocked**; no root lock or outstanding
+write transaction prevented a new Recorder from committing `deleting`. Failure before the first unlink let
+the stale upsert turn `deleting` back into `complete`, still present after two recovery passes. Successful removal
+instead left a ghost row until the next pass. Independent SQLite connections distinguish these failures.
+Transient shared-lock contention could also quarantine healthy bytes. A stale intent snapshot deleted a verified
+same-name successor. After marker unlink a second remover could enter, letting the first later remove a replacement
+even while a reader held it. Those schedules use separate synthetic roots, not an operator's archive.
+
+Recovery now reacquires the original marker exclusively, rechecks identity and current intent, and commits under
+ownership. A busy reader is not corruption. Guarded catalog mutations and a session-directory deletion lease
+cover removal even after marker loss. This assumes cooperative local POSIX owners and generation-distinguishing
+catalog creation times, not distributed coordination, hostile path replacement or a new power-loss guarantee.
+
+**Method:** a [Python explicit-state specification](../tools/publication_model.py) and
+[shortest witness tests](../tests/test_recording_publication_model.py) separate ownership, manifest seal, catalog
+commit, `C`, owner exit, reader closure, stale candidate, intent, marker unlink, removal and catalog drop.
+BFS checks safety without fairness. Two fault-free recovery passes check convergence only after owners finish and
+interruptions cease. This directly shares a refinement interface with pytest; TLC would add a second encoding
+and runtime without increasing this finite domain. Graph exhaustion does not prove Python or filesystem behavior.
+[Real publication traces](../tests/test_recording_publication_faults.py) constrain ordered observations including
+marker, file, catalog, directory and writer-lock state; hidden steps and stuttering are allowed, reordering is not.
+Check abrupt subprocess loss at four cuts, injected I/O errors before publication, all four reader modes,
+truthful incomplete publication, repeated recovery and a verified positive capture. Overlapping removers are
+concrete race tests, not an unbounded property of the single-remover graph.
+
+For **each** complete/incomplete profile the fast graph closes 132 states / 469 labelled edges, including
+16 quiescent states. Deep permits one post-delete name reuse: 451 / 1,627 with 48 quiescent states.
+Seed 81 adds 8 × 24 or 64 × 96 scheduled steps respectively, including refused/stuttering actions.
+The shortest bad-admission trace is `manifest → crash → admit` (3 edges); stale upsert violates the durable
+intent in 11 edges. These are model traces, not counts of concrete executions. Acquisition before a marker
+exists and quarantine rename versus replacement are additional concrete tests, not modeled atomic guarantees.
+
+On the same Mac **56 fast / 70 deep** cases passed in **13.51 / 21.01 s** wall. The standalone historical
+module exposed **12 failures / 2 passes**; those include missing lock/refusal controls as well as actual
+resurrection, quarantine and replacement loss. A former harness timeout was replaced by propagation of
+the actual failed directory-lock assertion; no timeout counts as a mutation kill.
+
+```sh
+pub=(tests/test_recording_{publication_model,publication_faults,recovery_race}.py)
+.venv/bin/python -m tools.publication_model
+.venv/bin/python -m tools.publication_model --deep --seed 81
+.venv/bin/python -m pytest -q "${pub[@]}" --durations=5
+PHASE3_DEEP=1 .venv/bin/python -m pytest -q "${pub[@]}" --durations=5
+# Historical negative: fresh captures in pytest's private temporary paths.
+py="$PWD/.venv/bin/python"; scratch="$(mktemp -d)"
+git archive 81b172ee9a460940324eee97353b99a94aa72ab5 src | tar -xf - -C "$scratch"
+mkdir "$scratch/tests"; cp tests/test_recording_recovery_race.py "$scratch/tests/"
+(cd "$scratch" && unset PYTHONPATH && "$py" -m pytest -q tests/test_recording_recovery_race.py --tb=short)
+```
 
 ### Resource behavior and failure fencing
 
