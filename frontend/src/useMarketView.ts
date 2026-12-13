@@ -35,6 +35,8 @@ export function useMarketView({ frame, connected, preferences: p, recenter, visu
   const latest = useRef(frame);
   latest.current = frame;
   const rangeStart = p.range?.start_ns, rangeEnd = p.range?.end_ns;
+  const restingDelivery = frame?.replay && (frame.status === 'paused' || frame.status === 'ended')
+    ? frame.replay.cursor.delivery_index : null;
   // Detailed footprint crops only the painted rows; native requests retain their 32-row floor.
   const rows = p.mode === 'footprint' || p.mode === 'profile' ? 32 : 128;
   useEffect(() => {
@@ -53,7 +55,9 @@ export function useMarketView({ frame, connected, preferences: p, recenter, visu
     setChart({ data: null, error: null, loading: false, identity });
   }, [identity]);
   useEffect(() => {
-    if (!available || !chartEnabled) return;
+    // The reset commit also lets the provider retire the old market's pinned
+    // range/step. Never issue a first request from pre-cutover preferences.
+    if (!available || !chartEnabled || chart.identity !== identity) return;
     const controller = new AbortController();
     let timer: number | undefined;
     const timeConfig = JSON.stringify([p.follow, p.followSpanNs, p.rangeSeconds, rangeStart, rangeEnd]);
@@ -146,16 +150,18 @@ export function useMarketView({ frame, connected, preferences: p, recenter, visu
         if (!controller.signal.aborted && !p.paused) timer = window.setTimeout(() => { void refresh(); }, 1000);
       }
     };
-    timer = window.setTimeout(() => { void refresh(); }, 120);
+    // Debounce edits to an existing viewport, never the first visible query.
+    if (chartRef.current && lastChartConfig.current !== config) timer = window.setTimeout(() => { void refresh(); }, 120);
+    else void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [identity, available, chartEnabled, p.paused, p.follow, p.followSpanNs, p.priceStep, p.bucket, p.priceOffset, p.rangeSeconds, rangeStart, rangeEnd, recenter, rows, visualization, clockRevision]);
+  }, [identity, chart.identity, available, chartEnabled, p.paused, p.follow, p.followSpanNs, p.priceStep, p.bucket, p.priceOffset, p.rangeSeconds, rangeStart, rangeEnd, recenter, rows, visualization, clockRevision]);
   useEffect(() => {
     domRef.current = null;
     lastDomConfig.current = '';
     setDom({ data: null, error: null, loading: false, identity });
   }, [identity]);
   useEffect(() => {
-    if (!available || !domEnabled || !p.rightOpen) return;
+    if (!available || !domEnabled || !p.rightOpen || dom.identity !== identity) return;
     const controller = new AbortController();
     let timer: number | undefined;
     const config = JSON.stringify([identity, p.domRows, p.domPriceStep]);
@@ -166,6 +172,7 @@ export function useMarketView({ frame, connected, preferences: p, recenter, visu
         return;
       }
       setDom(previous => ({ ...previous, loading: true, identity }));
+      let delay = 750;
       try {
         const evidence = latest.current;
         const data = await ladder({ rows: p.domRows, ...(p.domPriceStep ? { price_step: p.domPriceStep } : {}) }, controller.signal);
@@ -175,19 +182,21 @@ export function useMarketView({ frame, connected, preferences: p, recenter, visu
             throw new Error('Grouped depth belongs to a different native selection.');
           }
           domRef.current = data;
+          if (restingDelivery !== null) delay = 2000;
           lastDomConfig.current = config;
           setDom({ data, loading: false, error: null, identity });
         }
       } catch (cause) {
         if (!controller.signal.aborted) setDom(previous => ({ ...previous, loading: false, error: errorMessage(cause), identity }));
       } finally {
-        if (!controller.signal.aborted && !p.domFrozen) timer = window.setTimeout(() => { void refresh(); }, 750);
+        if (!controller.signal.aborted && !p.domFrozen) timer = window.setTimeout(() => { void refresh(); }, delay);
       }
     };
     // Keep an existing DOM snapshot on freeze; settings changes deliberately request a new grouped view.
-    timer = window.setTimeout(() => { void refresh(); }, 120);
+    if (domRef.current && lastDomConfig.current !== config) timer = window.setTimeout(() => { void refresh(); }, 120);
+    else void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [identity, available, domEnabled, p.rightOpen, p.domFrozen, p.domRows, p.domPriceStep, ladder]);
+  }, [identity, dom.identity, available, domEnabled, p.rightOpen, p.domFrozen, p.domRows, p.domPriceStep, ladder, restingDelivery]);
   return {
     chart: { ...chart, loading: chart.loading && available && chartEnabled,
       data: chart.identity === identity && chart.data?.generation === frame?.generation && chart.data?.instrument_id === frame?.selection.instrument_id ? chart.data : null },

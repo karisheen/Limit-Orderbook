@@ -491,19 +491,20 @@ export class NativeMarketBridge {
   }
 }
 
-/** Exclusive cursor drain: serialize every page, including pages containing only nontrade events. */
+/** Return the admitted highwater only after the last page, including nontrade events. */
 export async function drainNativeMarketData(
   bridge: NativeMarketBridge,
   request: (cursor: MarketDataCursor) => Promise<NativeMarketData>,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<string | null> {
   const scopeRevision = bridge.scopeRevision;
   while (!signal.aborted) {
     const before = bridge.cursor;
     const page = await request(before);
-    if (signal.aborted || bridge.scopeRevision !== scopeRevision || !bridge.accept(page)) return;
-    if (!page.has_more) return;
+    if (signal.aborted || bridge.scopeRevision !== scopeRevision || !bridge.accept(page)) return null;
+    if (!page.has_more) return page.cursor.delivery === page.highwater ? page.highwater : null;
     const advancement = compareCursor(bridge.cursor, before);
     if (advancement === 0 || (advancement < 0 && !page.gap)) throw new Error("Native market cursor did not advance");
   }
+  return null;
 }

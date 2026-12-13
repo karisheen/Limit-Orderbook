@@ -63,6 +63,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
   // Retain the exact selection through canvas clears and replacement draws until user navigation.
   const [landscapeInspection, setLandscapeInspection] = useState<{ identity: string; view: VisualGrid; cursor: ChartCursor } | null>(null);
   const [recenter, setRecenter] = useState(0);
+  const [plotSized, setPlotSized] = useState(false);
   const [cropReset, setCropReset] = useState(0);
   const pendingPriceReset = useRef<VisualGrid | null | undefined>(undefined);
   const host = useRef<HTMLElement>(null);
@@ -84,7 +85,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
     pendingPriceReset.current = undefined;
     onClockScopeChange();
   }, [onClockScopeChange]);
-  const views = useMarketView({ frame, connected, preferences: p, recenter, visualization, ladder, chartEnabled: active && queryEnabled, domEnabled: false, onClockScopeChange: clockScopeChanged, clockScopeRevision });
+  const views = useMarketView({ frame, connected, preferences: p, recenter, visualization, ladder, chartEnabled: active && queryEnabled && plotSized, domEnabled: false, onClockScopeChange: clockScopeChanged, clockScopeRevision });
   const view = views.chart.data;
   useEffect(() => {
     if (pendingPriceReset.current !== undefined && view && view !== pendingPriceReset.current && !views.chart.loading) {
@@ -249,7 +250,7 @@ export function ChartPane({ id, title, frame, instrument, connected, preferences
       {mode === 'footprint' ? <label title="Show every native price row. Compact representation is explicit when exact numbers do not fit; Inspector retains exact values."><input type="checkbox" checked={p.footprintOverview} onChange={event => update({ footprintOverview: event.target.checked })} />Full native-grid overview</label> : null}
     </div>}
     </div>
-    <MarketCharts view={view} receivedAtMs={views.chart.receivedAtMs ?? null} onPaint={telemetry.onPaint} onPresented={onPresented}
+    <MarketCharts view={view} receivedAtMs={views.chart.receivedAtMs ?? null} onPaint={telemetry.onPaint} onPresented={onPresented} onSized={setPlotSized}
       interactionActive={interactionActive} interactionScope={identity}
       loading={views.chart.loading} error={error} staleReason={staleReason} mode={mode} contrast={p.contrast} showTrades={p.showTrades} showQuotes={p.showQuotes} timeZone={p.timeZone}
       observedPriceOverlay={observedPriceOverlay} observedPriceAdmissionReason={observedPriceAdmission(view, frame, instrument)}

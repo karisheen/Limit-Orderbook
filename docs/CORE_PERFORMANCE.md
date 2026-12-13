@@ -8,6 +8,102 @@ below. Newer [terminal stabilization measurements](STABILITY_REVIEW.md) include
 exact-output CPU comparisons and finite full-cohort live acceptance; the older
 tables on this page retain their original release scope and are not fresh reruns.
 
+## Phase IV.2 — Production browser work
+
+[Reproduction and raw evidence fields](DEVELOPMENT.md#measuring-task-navigation-in-chromium).
+A = qualified observer main `ff589afe`; B = frontend scheduling change. Locked
+Node 22.22.0 and Playwright Chromium, production Vite assets, same Mac,
+ordinary CLI server with the same generated PR9.1 replay registered. Fresh
+browser/context per run, already-ready synthetic **demo**, Coinbase BTC-USD
+paused at D169, 500 ms dwell after each action. Three runs per build and width,
+serial A then B; a separate trace and 30-cycle document per build at 1440.
+No OS cache eviction. Figures are **not** cold server startup, live capacity,
+compositor completion or measurements of human task time.
+
+Each run starts in Market, then visits Microstructure, Capture & Replay,
+Simulation, Research, System and Market, repeating that cycle twice. Cold is
+the first visit to each non-Market task; the first return to Market is neither
+a cold visit nor a warm repetition. Warm uses 36 clicks per width per build.
+Trusted click → first rAF with the intended active task and its usable controls
+or chart → next frame. A returning pane can be showing the retained matching
+view, not a newly fetched observation. Startup is document navigation to this
+Market opportunity. HTTP counts include all page API requests, not assets,
+WebSocket messages or out-of-band setup/cleanup.
+
+| CSS viewport | Useful Market A → B, all ms | First Microstructure median ms | Warm p50 / p95 ms | API requests, all runs | Script CPU median ms |
+| --- | --- | ---: | --- | --- | ---: |
+| 1440×900 | 1222,1442,1231 → 1056,1122,1154 | 274 → 170 | 30.1 / 74.1 → 27.4 / 69.4 | 130,130,129 → 44,44,44 | 1426 → 877 |
+| 1920×1080 | 1017,1170,1450 → 1309,1124,1110 | 234 → 162 | 31.8 / 69.5 → 29.5 / 78.7 | 130,133,131 → 45,45,45 | 1460 → 956 |
+| 390×844 | 1029,1039,1114 → 1090,1021,997 | 258 → 159 | 26.5 / 62.9 → 27.5 / 64.0 | 122,122,123 → 44,44,44 | 1355 → 897 |
+
+**Retain for work avoided, not universal latency.** Paused, caught-up reads
+continue at a lower cadence with explicit wakes; no page is dropped from an
+active drain. New views do not pay a 120 ms edit debounce. Start financial
+and research delegates only on demand and preserve their real mounted drafts
+and deactivation effects. A separate React commit-hook diagnostic recorded
+230 → 142 commits, with Chromium main-thread Layout 177 → 152 calls and
+Paint 568 → 478. These trace scopes overlap; do not sum them. Peak sampled
+unforced JS heap medians fell 24.5 → 16.0 MiB (1440), 23.7 → 16.3 (1920),
+21.8 → 15.5 (390). Not retained-heap or process RSS claims.
+
+Pooled warm nearest-rank p50/p95/max **29.2/68.5/81.4 → 27.6/73.3/87.6 ms**;
+**81 → 80 of 108** below 50 ms. Genuine visualization ACK p95/max across
+27 observations per build **49.6/83.4 → 36.8/40.4 ms**. Keep reception before
+decode, successful draw, exact identities and two visible opportunities; never
+relocate the clock or acknowledge a hidden canvas to meet a target. All 19
+screens/steps completed per run. A's third 1440 run reported a cancelled ladder
+read when leaving the pane; it remains in all denominators, not a clean receipt.
+
+| Extended single-document control, 1440 | A | B |
+| --- | ---: | ---: |
+| Wall, seconds | 127.38 | 125.80 |
+| API / market-data requests | 1143 / 773 | 398 / 63 |
+| Known API response body bytes | 10,725,701 | 1,376,573 |
+| CDP ScriptDuration / TaskDuration, ms | 8101 / 20756 | 4365 / 15793 |
+| Sampled JS heap after first cycle / peak / final, MiB | 17.12 / 35.25 / 28.52 | 10.19 / 25.13 / 25.03 |
+| Warm p50 / p95 / max, 180 clicks, ms | 28.4 / 67.1 / 78.3 | 28.6 / 64.9 / 71.3 |
+| Interaction + dwell rAF gaps, p95 / max, ms | 16.7 / 83.3 | 16.7 / 66.7 |
+| Visualization ACK p95 / max, 31 each, ms | 34.9 / 35.0 | 33.4 / 39.5 |
+
+Four of 6853 vs two of 6782 interaction/dwell gaps exceeded 33.34 ms.
+The script preserves setup and screenshot gaps separately. Full heartbeat
+Frames, cursor ownership checks and chart updates remain; this is not sustained
+60 FPS or a sub-frame guarantee. The warm p95 regressed in the short cohort.
+
+**Rejected pilot:** requesting the source directory while the plot bundle
+loaded did not reliably shorten startup (1440: 1556,1308,1116 ms; 1920
+outlier 2338 ms) and could retain a loading descriptor across startup. Removed
+it. Immediate reads without a reset/intent fence could query a previous lens
+or price step; a pilot also logged a ladder cancellation on cycle 30. On the
+retained build an instrument change after manual grouping issued a fresh
+auto-centered query and a directory handoff from System to Price issued no
+old-lens visualization requests. Do not remove ongoing native checks, retain
+offscreen chart canvases or skip command/generation fences for faster returns.
+
+**Controlled live-shaped negative and correction.** Two repetitions of both
+`live-reliability.spec.ts` exact-pin and 20-switch scenarios at 1440 and 390,
+one worker, zero retries, authored loopback protocols. On the intermediate
+build, 7/8 passed: one narrow exact-pin sample took **128.1 ms** against 100;
+the document's largest rAF gap was 183.3 ms, not proof it caused that delay.
+The other narrow repetition took 22.6 ms. Its paused 30-cycle control had
+39.7 ms ACK p95, 42.1 ms max. Do not replace this failed result with a rerun.
+
+An independent 12-switch Price → Resting probe per width found just 1–5 ms of
+drawing on most views, but first draws started 91/107 ms after network response
+end at 390/1440. Network end is earlier than the app's completed-body receipt.
+Avoid racing the initial plot resize and commit a new draw before the browser
+paints that React update. Retained redraws still coalesce. The probe's click
+time did **not** uniformly improve: a later 1440 switch took 1022 ms, including
+197 ms to issue the request and 787 ms to its response end. These continuously
+advancing inputs are not matched snapshots.
+
+With that change all 8 scenarios passed; both builds completed 80/80 scheduled
+switches/restores, no stale flashes. Pooled p50/p95/max across the original
+`b8106040` and retained controlled builds respectively: **33.7/59.4/63.1 ms**
+(37 paints) and **34.9/70.8/94.3 ms** (39). The controlled tail **worsened**;
+do not generalize the paused result to advancing markets. The two-frame gate,
+admission clocks, visibility and failures were not relaxed. No external feeds.
+
 ## Phase IV.1 — Terminal observer navigation
 
 [Authority and limits](REPLAY.md#terminal-navigation-cuts) · [Independent controls](FORMAL_CORRECTNESS.md#terminal-observer-cuts)

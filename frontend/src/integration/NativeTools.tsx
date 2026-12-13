@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Destination } from '../navigation/commands';
+import type { Instrument } from '../api';
 import { ProposalRiskPanel } from '../ProposalRiskPanel';
 import { AlertsPanel, ContextPanel, ResearchPanel } from '../SignalPanels';
 import { JournalPanel, PaperPanel } from '../PaperPanels';
@@ -21,6 +22,24 @@ type WorkflowDestination = Extract<Destination, 'market' | 'microstructure' | 's
 const simulationTabs = [workflowTabs[4], workflowTabs[0], workflowTabs[5]] as const;
 const researchTabs = [workflowTabs[6], workflowTabs[7], workflowTabs[1], workflowTabs[2], workflowTabs[3]] as const;
 const standardTabs = workflowTabs.slice(0, 7);
+
+// Delay the first render of forms and tables until requested. Once visited,
+// preserve drafts and run the real deactivation cleanup. While inactive only
+// ownership, availability and metadata changes need to reach those delegates.
+interface PaneProps {
+  id: WorkflowTab;
+  active: boolean;
+  scope: string;
+  instruments: Instrument[];
+  children: ReactNode;
+}
+const WorkflowPane = memo(function WorkflowPane({ id, active, children }: PaneProps) {
+  const [visited, setVisited] = useState(active);
+  if (active && !visited) setVisited(true);
+  return <div id={`workflow-panel-${id}`} role="tabpanel" aria-labelledby={`workflow-tab-${id}`}
+    tabIndex={0} hidden={!active}>{(active || visited) && children}</div>;
+}, (previous, next) => !previous.active && !next.active && previous.id === next.id
+  && previous.scope === next.scope && previous.instruments === next.instruments);
 
 export function NativeTools({ destination, actionHost, handoff, navigate }: {
   destination: Destination;
@@ -57,6 +76,9 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
   const tabs = destination === 'simulation' ? simulationTabs : destination === 'research' ? researchTabs
     : destination === 'microstructure' ? workflowTabs : standardTabs;
   const workflow = { frame, instruments: financialInstruments, connected: usable, busy: terminal.busy, request: terminal.workflow };
+  const scope = JSON.stringify([fence, frame?.source.mode, frame?.status, frame?.selection.metadata_version,
+    frame?.selection.metadata_status, usable, terminal.busy, terminal.selectionPending]);
+  const pane = (id: WorkflowTab) => ({ id, active: visible && bottomTab === id, scope, instruments: financialInstruments });
   const setDrawerOpen = (open: boolean) => {
     if (destination === 'microstructure') setMicroOpen(open);
     else if (destination === 'market') update({ bottomOpen: open });
@@ -171,13 +193,16 @@ export function NativeTools({ destination, actionHost, handoff, navigate }: {
         {/* Keep these delegates in one subtree: navigation changes visibility, never draft or session ownership. */}
         <div className="research-scroll">
           {fullPage && handoff}
-          <div id="workflow-panel-costs" role="tabpanel" aria-labelledby="workflow-tab-costs" tabIndex={0} hidden={bottomTab !== 'costs'}><CostsPanel frame={frame} instruments={financialInstruments} connected={usable} calculate={terminal.costs} /><ProposalRiskPanel frame={frame} connected={usable} calculate={terminal.proposalRisk} /></div>
-          <div id="workflow-panel-analytics" role="tabpanel" aria-labelledby="workflow-tab-analytics" tabIndex={0} hidden={bottomTab !== 'analytics'}><AnalyticsPanel analytics={visible && bottomTab === 'analytics' && usable ? frame?.analytics ?? null : null} /></div>
-          <div id="workflow-panel-alerts" role="tabpanel" aria-labelledby="workflow-tab-alerts" tabIndex={0} hidden={bottomTab !== 'alerts'}><AlertsPanel {...workflow} active={visible && bottomTab === 'alerts'} /></div>
-          <div id="workflow-panel-context" role="tabpanel" aria-labelledby="workflow-tab-context" tabIndex={0} hidden={bottomTab !== 'context'}><ContextPanel {...workflow} active={visible && bottomTab === 'context'} selectInstrument={selectContextInstrument} /></div>
-          <div id="workflow-panel-paper" role="tabpanel" aria-labelledby="workflow-tab-paper" tabIndex={0} hidden={bottomTab !== 'paper'}><PaperPanel {...workflow} active={visible && bottomTab === 'paper'} resumeRun={terminal.resumePaper} /></div>
-          <div id="workflow-panel-journal" role="tabpanel" aria-labelledby="workflow-tab-journal" tabIndex={0} hidden={bottomTab !== 'journal'}><JournalPanel {...workflow} active={visible && bottomTab === 'journal'} /></div>
-          <div id="workflow-panel-research" role="tabpanel" aria-labelledby="workflow-tab-research" tabIndex={0} hidden={bottomTab !== 'research'}><ResearchPanel {...workflow} active={visible && bottomTab === 'research'} /></div>
+          <WorkflowPane {...pane('costs')}>
+            <CostsPanel frame={frame} instruments={financialInstruments} connected={usable} calculate={terminal.costs} />
+            <ProposalRiskPanel frame={frame} connected={usable} calculate={terminal.proposalRisk} />
+          </WorkflowPane>
+          <WorkflowPane {...pane('analytics')}><AnalyticsPanel analytics={visible && bottomTab === 'analytics' && usable ? frame?.analytics ?? null : null} /></WorkflowPane>
+          <WorkflowPane {...pane('alerts')}><AlertsPanel {...workflow} active={visible && bottomTab === 'alerts'} /></WorkflowPane>
+          <WorkflowPane {...pane('context')}><ContextPanel {...workflow} active={visible && bottomTab === 'context'} selectInstrument={selectContextInstrument} /></WorkflowPane>
+          <WorkflowPane {...pane('paper')}><PaperPanel {...workflow} active={visible && bottomTab === 'paper'} resumeRun={terminal.resumePaper} /></WorkflowPane>
+          <WorkflowPane {...pane('journal')}><JournalPanel {...workflow} active={visible && bottomTab === 'journal'} /></WorkflowPane>
+          <WorkflowPane {...pane('research')}><ResearchPanel {...workflow} active={visible && bottomTab === 'research'} /></WorkflowPane>
           {visible && bottomTab === 'intelligence' && <div ref={intelligencePanel} id="workflow-panel-intelligence" role="tabpanel"
             aria-labelledby="workflow-tab-intelligence" tabIndex={0}>
             <IntelligenceWorkbench key={`${destination}:${fence}:${intelligenceEntry.revision}`} active

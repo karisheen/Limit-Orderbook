@@ -16,6 +16,8 @@ import { traderReason } from './terminal-incident';
 import './market-charts.css';
 
 export interface MarketChartsProps {
+  /** A query may start once this plot actually has drawing space. Not evidence or an ACK. */
+  onSized: (sized: boolean) => void;
   view: VisualGrid | null;
   loading: boolean;
   /** Human-facing fatal admission reason; raw causes belong in diagnostics. */
@@ -184,6 +186,7 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     const resize = () => {
       const bounds = element.getBoundingClientRect();
       const dpr = window.devicePixelRatio;
+      latest.current.onSized(bounds.width > 1 && bounds.height > 1);
       setSize(previous => previous.width === bounds.width && previous.height === bounds.height && previous.dpr === dpr ? previous : { width: bounds.width, height: bounds.height, dpr });
     };
     const observer = new ResizeObserver(resize);
@@ -223,7 +226,10 @@ export function MarketCharts(props: MarketChartsProps): ReactNode {
     };
   }, [id, clearPresentation]);
 
-  useEffect(() => {
+  // Commit new data to the canvas before the browser paints this React
+  // update. Retained-view edits still coalesce; the two visible callbacks
+  // below begin only after a successful draw and are cancelled on cutover.
+  useLayoutEffect(() => {
     let cancelled = false;
     let drawFrame = 0;
     let paintFrame = 0;
