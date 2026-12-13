@@ -8,6 +8,11 @@ below. Newer [terminal stabilization measurements](STABILITY_REVIEW.md) include
 exact-output CPU comparisons and finite full-cohort live acceptance; the older
 tables on this page retain their original release scope and are not fresh reruns.
 
+The [Phase IV integrated results](trader-first-terminal/qualification.md#phase-iv-integrated-qualification)
+compare `b8106040` with the final qualified application, including real browser
+replay returns, renderer traces, task latency and advancing controls. The
+component comparisons below deliberately have different bases and populations.
+
 ## Phase IV.2 — Production browser work
 
 [Reproduction and raw evidence fields](DEVELOPMENT.md#measuring-task-navigation-in-chromium).
