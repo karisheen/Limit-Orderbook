@@ -1,10 +1,12 @@
 """Storage consumer contracts. All market values here are explicitly synthetic."""
 
 import asyncio
+import base64
 from dataclasses import replace
 from decimal import Decimal
 import fcntl
 import gzip
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -73,6 +75,36 @@ def fixture_message(spec, ordinal=1):
     return raw, event
 
 
+def fixture_raw_member(payload=b'{"price":"99.00","size":"1.000"}', ordinal=1):
+    frame = synthetic_frame(payload, ordinal=ordinal, mono_ns=ordinal)
+    row = (
+        json.dumps(
+            {
+                "schema_version": 1,
+                "value": {
+                    "$type": "RawFrame",
+                    "session_id": "synthetic-session",
+                    "stream_id": "synthetic-stream",
+                    "connection_id": "synthetic-connection",
+                    "connection_epoch": "0",
+                    "clock_id": "synthetic-clock",
+                    "ingest_ordinal": str(ordinal),
+                    "receive_wall_ns": str(ordinal),
+                    "receive_mono_ns": str(ordinal),
+                    "transport": "synthetic",
+                    "endpoint_id": "synthetic",
+                    "payload": {"$bytes": base64.b64encode(payload).decode("ascii")},
+                    "payload_sha256": hashlib.sha256(payload).hexdigest(),
+                },
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        + b"\n"
+    )
+    return frame, row, gzip.compress(row, compresslevel=3, mtime=0)
+
+
 def recorder_at(root, *, streams=None, **kwargs):
     return Recorder(
         root,
@@ -125,6 +157,199 @@ def test_lossless_raw_parquet_checkpoint_catalog_and_duckdb(tmp_path):
         assert reader.resolve_delivery(1) == 1
     raw_file = next(f for f in manifest.files if f.kind == "raw")
     assert gzip.decompress((path / raw_file.path).read_bytes()).endswith(b"\n")
+
+
+def test_raw_rotation_uses_exact_member_boundaries_and_keeps_oversized_singleton(
+    tmp_path,
+):
+    payloads = (
+        b'{"price":"99.00","size":"1.000"}',
+        b'{"price":"99.000000","size":"1.000000","note":"' + b"x" * 137 + b'"}',
+        b'{"price":"100.0"}',
+        b"".join(
+            hashlib.sha256(str(n).encode()).hexdigest().encode() for n in range(64)
+        ),
+        b'{"price":"101.00","size":"2.000"}',
+    )
+    fixtures = [
+        fixture_raw_member(payload, ordinal)
+        for ordinal, payload in enumerate(payloads, 1)
+    ]
+    boundary = len(fixtures[0][2]) + len(fixtures[1][2])
+    assert len(fixtures[3][2]) > boundary
+    recorder = recorder_at(tmp_path, limits=RecorderLimits(raw_rotation_bytes=boundary))
+    for frame, _, _ in fixtures:
+        recorder.append_raw(frame)
+    manifest = asyncio.run(recorder.finalize())
+    assert manifest.complete, manifest.incomplete_reasons
+    groups = (fixtures[:2], fixtures[2:3], fixtures[3:4], fixtures[4:])
+    files = sorted(
+        (file for file in manifest.files if file.kind == "raw"),
+        key=lambda file: file.path,
+    )
+    assert len(files) == len(groups)
+    expected_index = []
+    for file, group in zip(files, groups):
+        physical = (recorder.path / file.path).read_bytes()
+        assert physical == b"".join(member for _, _, member in group)
+        assert gzip.decompress(physical) == b"".join(row for _, row, _ in group)
+        assert file.size_bytes == len(physical)
+        assert file.row_count == len(group)
+        offset = 0
+        for frame, row, member in group:
+            assert gzip.decompress(physical[offset : offset + len(member)]) == row
+            expected_index.append(
+                (
+                    str(frame.ingest_ordinal),
+                    file.path,
+                    offset,
+                    len(member),
+                    hashlib.sha256(frame.payload).hexdigest(),
+                )
+            )
+            offset += len(member)
+        assert offset == len(physical)
+    assert files[0].size_bytes == boundary
+    with sqlite3.connect(recorder.path / "index.sqlite3") as db:
+        assert (
+            db.execute(
+                "SELECT ordinal,path,offset,length,payload_hash FROM raw "
+                "ORDER BY length(ordinal),ordinal"
+            ).fetchall()
+            == expected_index
+        )
+    with RecordingReader(recorder.path) as reader:
+        # Seek backwards across every rotation before iteration can warm caches.
+        for frame, _, _ in reversed(fixtures):
+            assert reader.raw_frame(frame.stream_id, frame.ingest_ordinal) == frame
+        assert list(reader.iter_raw()) == [frame for frame, _, _ in fixtures]
+
+
+@pytest.mark.parametrize("constraint", ["managed_budget", "free_floor"])
+def test_disk_refresh_cannot_forget_an_admitted_buffered_raw_member(
+    tmp_path, monkeypatch, constraint
+):
+    first, _, member = fixture_raw_member()
+    second, _, _ = fixture_raw_member(ordinal=2)
+    entered, release = threading.Event(), threading.Event()
+    original_write = Recorder._write_raw
+    original_reserve = Recorder._reserve_disk
+    original_usage = recording.shutil.disk_usage
+    usage = original_usage(tmp_path)
+    observed = {}
+
+    def physical_bytes():
+        return sum(
+            path.stat().st_size for path in tmp_path.rglob("*") if path.is_file()
+        )
+
+    def disk_usage(path):
+        if constraint != "free_floor" or "baseline" not in observed:
+            return original_usage(path)
+        free = usage.free - (physical_bytes() - observed["baseline"])
+        return type(usage)(usage.total, usage.total - free, free)
+
+    def constrain_next_reservation(self, amount):
+        if "baseline" in observed and not observed.get("limited"):
+            # Calibrate against the requested reservation, not an incidental
+            # metadata allowance. Only forgetting the first member leaves room.
+            headroom = amount + len(member) // 2
+            if constraint == "managed_budget":
+                self.limits = replace(
+                    self.limits,
+                    managed_budget_bytes=observed["baseline"] + headroom,
+                )
+            else:
+                self.limits = replace(self.limits, min_free_bytes=usage.free - headroom)
+            observed["limited"] = True
+        original_reserve(self, amount)
+
+    def refresh_after_first_write(self, frame):
+        original_write(self, frame)
+        if frame.ingest_ordinal != first.ingest_ordinal:
+            return
+        (raw_path,) = (self.path / "raw").glob("*.partial")
+        observed["before"] = raw_path.read_bytes()
+        observed["baseline"] = physical_bytes()
+        self._check_disk(force=True)
+        observed["after"] = raw_path.read_bytes()
+        entered.set()
+        if not release.wait(10):
+            raise RuntimeError("buffered raw refresh barrier was not released")
+
+    monkeypatch.setattr(recording.shutil, "disk_usage", disk_usage)
+    monkeypatch.setattr(Recorder, "_reserve_disk", constrain_next_reservation)
+    monkeypatch.setattr(Recorder, "_write_raw", refresh_after_first_write)
+    recorder = recorder_at(tmp_path)
+    try:
+        recorder.append_raw(first)
+        assert entered.wait(2)
+        recorder.append_raw(second)
+    finally:
+        release.set()
+        manifest = asyncio.run(recorder.finalize())
+    assert len(observed["before"]) < len(member)
+    assert observed["after"] == member
+    assert not manifest.complete
+    assert manifest.raw_count == 1
+    reason = (
+        "managed_disk_budget_exceeded" if constraint == "managed_budget" else "low_disk"
+    )
+    assert any(reason in item for item in manifest.incomplete_reasons)
+    assert recorder.health.terminal_failure
+    with pytest.raises(RecordingError):
+        recorder.append_raw(second)
+    with pytest.raises((FileNotFoundError, RecordingError)):
+        RecordingReader(recorder.path)
+
+
+def test_short_raw_write_is_terminal_and_cannot_publish_complete_capture(
+    tmp_path, monkeypatch
+):
+    frame, _, member = fixture_raw_member()
+    original_open = type(tmp_path).open
+    writes = []
+
+    class ShortWriter:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+        def write(self, data):
+            written = self.handle.write(data[:-1])
+            writes.append((len(data), written))
+            return written
+
+    def short_raw_open(path, mode="r", *args, **kwargs):
+        handle = original_open(path, mode, *args, **kwargs)
+        if (
+            mode == "xb"
+            and path.is_relative_to(tmp_path)
+            and path.name.endswith(".jsonl.gz.partial")
+        ):
+            return ShortWriter(handle)
+        return handle
+
+    monkeypatch.setattr(type(tmp_path), "open", short_raw_open)
+    recorder = recorder_at(tmp_path)
+    recorder.append_raw(frame)
+    manifest = asyncio.run(recorder.finalize())
+    assert writes == [(len(member), len(member) - 1)]
+    (raw_path,) = (recorder.path / "raw").iterdir()
+    assert raw_path.read_bytes() == member[:-1]
+    assert not manifest.complete
+    assert manifest.raw_count == 0
+    assert any("writer_failed:" in reason for reason in manifest.incomplete_reasons)
+    assert recorder.health.terminal_failure
+    with pytest.raises(RecordingError):
+        recorder.append_raw(frame)
+    if (recorder.path / "manifest.json").exists():
+        published = json.loads((recorder.path / "manifest.json").read_bytes())
+        assert published["complete"] is False
+    with pytest.raises((FileNotFoundError, RecordingError)):
+        RecordingReader(recorder.path)
 
 
 def test_receive_order_is_not_cross_stream_delivery_order_or_capture_gap(tmp_path):
