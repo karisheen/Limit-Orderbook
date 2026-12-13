@@ -181,8 +181,52 @@ cp tests/test_workstation_{lot_caps,funded_caps}.py "$scratch/tests/"
 cannot invent executable liquidity, erase residual exposure/debt or replenish reservations on unchanged/lost evidence.
 **Evidence:** [perpetual tests](../tests/test_workstation_paper_perpetual.py) exercise funding ordering, checkpoint idempotency,
 partial liquidation and delayed depth; [spot histories](../tests/test_workstation_paper_histories.py) exercise recovery/consumption.
-**Gap → acceptance:** independently ledger one derivative's dated funding, equity, margin, liquidation and residual debt
-at every boundary/rebuild. Detect double funding, fee-free margin and repeated partial-liquidation consumption; spot results do not transfer.
+**Reference ledgers:** synthetic isolated one-way settlement, not venue tiers, executable exchange marks or cross-margin.
+The rational profiles choose terminating reciprocals and shares. At every checked cut require
+`free + isolated − debt = initial free + gross realized − trading fees − protective fees − signed funding`.
+Separately require nonnegative free collateral: a negative balance offset by excess margin can satisfy conservation.
+
+- [Opening and entry](../tests/test_workstation_margin_model.py): long and short linear and inverse,
+  adjacent `1e-6` collateral offsets, two-level priority, arithmetic versus harmonic entry, proportional exits,
+  checkpoint continuation and a separate recurring p80 calculation. A one-order fee-reserve mutation wrongly
+  opens with only the margin funded; an empty prefix and a fully funded opening are distinct controls.
+- [Funding](../tests/test_workstation_funding_model.py): 24 fast / 144 deep eight-delivery schedules with dated
+  and periodic rates, signed exposure, mark changes before/at/after boundaries, wall skew, partial close, flat
+  interval and reopen. Check positions, payments, equity and fees on original, reset, fresh-engine command reload
+  and final-revision D3 restore plus suffix. A double posting at the first tied book turns 2.50 into 5.00.
+- [Insolvency](../tests/test_workstation_liquidation_model.py): 16 fast / 64 deep long-only profiles, both
+  settlements and funding signs, leverage two. Check the user and protective shares of depth, fee and penalty,
+  unchanged/declining/increased depth, frozen loss prefix versus terminal debt, risk refusal after flattening,
+  and checkpoint continuation with and without reopening SQLite. One unchanged refresh detects forgotten
+  consumption; corrupting a flat debt is detected even when native exposure agrees.
+
+**Confirmed on `9e8a9a9`:** [cap witnesses](../tests/test_workstation_derivative_caps.py) distinguish rational
+admission from the exact order of p80 postings. At leverage three, price 32, 1% fees and 32.96 cash, the old
+linear cap lost a funded third unit. At price 96, face 100 and 6.25 free, 18 inverse contracts fit rationally
+but left `−3e-79` free after p80 posting. A 1% fee case at 103 left `−2e-79`. Keep the declared valuation order;
+the maximal safe sizes are 17 and 20 respectively. Use exact cross-products for the mathematical constraint and
+a bounded integer search only when the posted debit would exceed the balance. The derivative native quote cap
+also lost `2e-76` at 20000. No assertion of exact real-valued conservation for recurring Decimal histories.
+
+**Price priority matters even for inverse collateral.** With face 100, leverage one, free 0.75 and no fee,
+the old engine skipped the unaffordable ask at 100, filled a worse ask at 200 and immediately liquidated.
+A price-priority IOC must stop at the first unaffordable lot. Free 1.50 funds both in order.
+
+Historical cap selection below: **9 failed / 15 passed**. Current four-module profiles on the Intel Mac:
+**196 fast / 1,804 deep** in **5.63 / 33.94 s** wall including startup. An initial test expected public marks
+at a rewound cut with future commands. The corrected oracle checks both the required public mask and the
+owner's economic marks at that cut; attempting to advance the fenced owner must fail without mutation.
+
+```sh
+derivatives=(tests/test_workstation_{margin_model,funding_model,liquidation_model,derivative_caps}.py)
+.venv/bin/python -m pytest -q "${derivatives[@]}" --durations=5
+PHASE3_DEEP=1 .venv/bin/python -m pytest -q "${derivatives[@]}" --durations=5
+# Negative control: isolated historical production and fixtures, current cap assertions.
+py="$PWD/.venv/bin/python"; scratch="$(mktemp -d)"
+git archive 9e8a9a9b00b4231d0f6df4c37476e35651663482 src tests/test_workstation_paper{,_perpetual}.py | tar -xf - -C "$scratch"
+cp tests/test_workstation_derivative_caps.py "$scratch/tests/"
+(cd "$scratch" && unset PYTHONPATH && "$py" -m pytest -q tests/test_workstation_derivative_caps.py --tb=line)
+```
 
 ### Replay, checkpoints and future exclusion
 

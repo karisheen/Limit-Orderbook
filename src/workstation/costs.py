@@ -5,7 +5,7 @@ exact lot arithmetic; native market constructors remain strict.
 No function submits orders, obtains balances, invents fees, or transfers assets.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields, is_dataclass, replace
 from decimal import Context, Decimal, Inexact, ROUND_FLOOR, localcontext
 from fractions import Fraction
@@ -369,6 +369,21 @@ def _funded_lots(
     return ctx.multiply(ctx.divide_int(remaining, ctx.multiply(unit_cost, lot)), lot)
 
 
+def _largest_postable(
+    ctx: Context, rejected: Decimal, lot: Decimal, fits: Callable[[Decimal], bool]
+) -> Decimal:
+    """Find the largest fitting lot below a rejection; zero must fit."""
+    low, high = 0, int(ctx.divide_int(rejected, lot)) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        candidate = ctx.multiply(Decimal(middle), lot)
+        if fits(candidate):
+            low = middle
+        else:
+            high = middle - 1
+    return ctx.multiply(Decimal(low), lot)
+
+
 def _valuation_reason(instrument: Instrument) -> str | None:
     if instrument.metadata_status != "verified":
         return "instrument_metadata_unverified"
@@ -629,23 +644,19 @@ def _walk(
                 # and quote fees must also fit the amounts actually posted.
                 # Search only this take's lot counts; the funded prefix fits.
                 assert ctx is not None
-                low, high = 0, int(ctx.divide_int(take, lot)) - 1
-                while low < high:
-                    middle = (low + high + 1) // 2
-                    candidate = ctx.multiply(Decimal(middle), lot)
+
+                def fits_posting(candidate: Decimal) -> bool:
                     _, candidate_cash = _amounts(instrument, level.price, candidate)
                     candidate_notional = notional + candidate_cash
-                    if (
+                    return not (
                         notional_cap is not None
                         and candidate_notional > notional_cap
                         or cash_budget is not None
                         and candidate_notional + candidate_notional * cash_rate
                         > cash_budget
-                    ):
-                        high = middle - 1
-                    else:
-                        low = middle
-                take = ctx.multiply(Decimal(low), lot)
+                    )
+
+                take = _largest_postable(ctx, take, lot, fits_posting)
                 if available is not None and over_cash:
                     reasons.append("insufficient_cash")
                 if take <= ZERO:
