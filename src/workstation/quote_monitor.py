@@ -26,6 +26,7 @@ from .transport import PublicTransportError, retry_after_seconds
 
 _MAX_PAYLOAD_BYTES = 1024 * 1024
 _MAX_ATTEMPTS = 4
+_STABLE_QUOTING_NS = 60_000_000_000
 _MAX_RETRY_AFTER_SECONDS = 120.0
 
 
@@ -64,6 +65,7 @@ class _Group:
     reason: str | None = None
     active: bool = True
     terminal: bool = False
+    failures: int = 0
     observations: dict[tuple[str, str], _Observation] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
 
@@ -73,7 +75,7 @@ class _Group:
 
 
 class QuoteMonitor:
-    """Explicit owner leases; at most four attempts per admitted venue group.
+    """Explicit owner leases; at most four consecutive unsuccessful epochs.
 
     A transient fault starts a fresh epoch after the configured delay. Policy,
     unsupported and rate refusals park until the venue's final lease is released;
@@ -175,9 +177,11 @@ class QuoteMonitor:
                 desired[venue] = previous
                 continue
             group = _Group(instruments, self._next_epoch())
-            if previous is not None and previous.terminal:
-                group.terminal = True
-                group.invalidate(previous.state, previous.reason)
+            if previous is not None:
+                group.failures = previous.failures
+                if previous.terminal:
+                    group.terminal = True
+                    group.invalidate(previous.state, previous.reason)
             desired[venue] = group
         self._owners, self._desired = owners, desired
         for venue, group in self._running.items():
@@ -334,6 +338,10 @@ class QuoteMonitor:
 
     @staticmethod
     def _fault(group: _Group, failure: _Failure) -> None:
+        if not failure.terminal:
+            group.failures += 1
+            if group.failures >= _MAX_ATTEMPTS:
+                failure = _Failure(f"retry_exhausted:{failure.reason}", "unavailable")
         group.terminal = failure.terminal
         group.invalidate(failure.state, failure.reason)
 
@@ -351,6 +359,8 @@ class QuoteMonitor:
                             await socket.send(request.body.decode("utf-8"))
                     group.state = "waiting"
                     group.reason = None
+                    healthy_since: int | None = None
+                    last_touch: int | None = None
                     async for payload in socket:
                         try:
                             self._messages += 1
@@ -369,17 +379,42 @@ class QuoteMonitor:
                                 raise ValueError("quote payload exceeds size bound")
                             received_ns = self._clock_ns()
                             received_wall_ns = time.time_ns()
-                            updates = protocol.decode(payload)
+                            updates = protocol.consume(payload)
+                            touched = withdrawn = False
                             for update in updates:
                                 key = (update.instrument_id, update.lane)
                                 if update.values:
                                     group.observations[key] = _Observation(
                                         update, received_ns, received_wall_ns
                                     )
+                                    if update.lane == "touch":
+                                        touched = True
                                 else:
                                     # An explicit empty native touch clears prior
                                     # sides; it is not fresh price evidence.
                                     group.observations.pop(key, None)
+                                    if update.lane == "touch":
+                                        withdrawn = True
+                            # Judge the whole frame before ending a failure
+                            # streak: a withdrawal breaks continuity even when
+                            # another row is usable. Independent quiet rows do
+                            # not prevent sustained venue-level touch delivery.
+                            if group.failures:
+                                if withdrawn:
+                                    healthy_since = last_touch = None
+                                elif touched:
+                                    if (
+                                        healthy_since is None
+                                        or last_touch is None
+                                        or received_ns - last_touch >= self._stale_ns
+                                    ):
+                                        healthy_since = received_ns
+                                    last_touch = received_ns
+                                    if (
+                                        received_ns - healthy_since
+                                        >= _STABLE_QUOTING_NS
+                                    ):
+                                        group.failures = 0
                         finally:
                             del payload
                         # Buffered socket iterators need not yield on every frame.
@@ -401,14 +436,9 @@ class QuoteMonitor:
         return failure or _Failure("connection_closed")
 
     async def _run(self, venue: str, group: _Group) -> None:
-        for attempt in range(_MAX_ATTEMPTS):
-            if not group.active or self._desired.get(venue) is not group:
-                return
+        while group.active and self._desired.get(venue) is group:
             failure = await self._session(venue, group)
-            if not group.active or failure.terminal:
-                return
-            if attempt + 1 == _MAX_ATTEMPTS:
-                self._fault(group, _Failure("retry_exhausted", "unavailable"))
+            if not group.active or group.terminal:
                 return
             await asyncio.sleep(max(self._reconnect_seconds, failure.retry_after))
             if not group.active or self._desired.get(venue) is not group:
