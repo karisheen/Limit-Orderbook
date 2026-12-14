@@ -2,12 +2,14 @@
 
 Callbacks are synchronous, nonblocking enqueue boundaries. Required event sinks
 must raise SinkOverflow rather than discard events; recorder/raw sink failures
-mark capture incomplete. CPU decoding/reduction is serialized off the asyncio
-loop, and cancellation joins that work before releasing ownership.
+mark capture incomplete. Bounded small frames decode/reduce inline; other CPU
+work is serialized off the asyncio loop, and cancellation joins that work before
+releasing ownership.
 """
 
 import asyncio
 from collections import OrderedDict
+from concurrent.futures import Executor
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 import random
@@ -26,6 +28,7 @@ from .adapters.base import (
     validate_public_endpoint,
     wrap_decoded,
 )
+from .adapters.hyperliquid import HyperliquidBookReducer
 from .book import Book, BookReducer, RecoveryRequest, Reduction
 from .events import (
     BookUpdate,
@@ -356,6 +359,7 @@ class FeedSupervisor:
         http_fetch=_fetch_snapshot,
         trade_dedup: OrderedDict[tuple[str, str, str, str], None] | None = None,
         retry_deadlines: dict[tuple[SubscriptionKey, str, str], float] | None = None,
+        display_book_executor: Executor | None = None,
     ):
         if (key.venue, key.api_family, key.instrument_id) != (
             instrument.venue,
@@ -369,6 +373,7 @@ class FeedSupervisor:
         self.callbacks = callbacks or FeedCallbacks()
         self.config = config or SupervisorConfig()
         self.ws_connect, self.http_fetch = ws_connect, http_fetch
+        self._display_book_executor = display_book_executor
         self.epoch = 0
         self.segment_id = SegmentId(str(uuid4()))
         self.connection_id = str(uuid4())
@@ -384,6 +389,7 @@ class FeedSupervisor:
         self.queue_highwater_bytes = 0
         self.processed_frames = 0
         self.last_processing: ProcessingObservation | None = None
+        self.last_receive_mono_ns: int | None = None
         self._fault = asyncio.Event()
         self._fault_reason = ""
         self._first_missing_ordinal: int | None = None
@@ -747,6 +753,8 @@ class FeedSupervisor:
         self.queued_bytes = 0
         self._fault.clear()
         self._fault_reason = ""
+        self.last_processing = None
+        self.last_receive_mono_ns = None
         self.last_transport = self.last_valid = time.monotonic()
         self._acked = self._valid = False
         self.lifecycle = "waiting_snapshot"
@@ -771,6 +779,7 @@ class FeedSupervisor:
         frame = self.boundary.frame(
             self.stream_id, self.connection_id, epoch, transport, endpoint, payload
         )
+        self.last_receive_mono_ns = frame.receive_mono_ns
         self.last_transport = time.monotonic()
         if self.callbacks.raw:
             try:
@@ -933,12 +942,37 @@ class FeedSupervisor:
         if inline:
             events, reduction, stages = self._decode_reduce(frame)
         else:
+            executor = None
+            if (
+                self._display_book_executor is not None
+                and len(frame.payload) <= _INLINE_FRAME_BYTES
+                and self.key.venue == "hyperliquid"
+                and self.key.channel == "book"
+                # HL rejects excess levels rather than truncating. Only this
+                # exact reducer with bounded retained state uses the display
+                # worker; ordinary ingestion and larger books remain unchanged.
+                and type(self.reducer) is HyperliquidBookReducer
+                and self.reducer.max_levels <= _INLINE_BOOK_DEPTH
+                and self.reducer.effective_depth is not None
+                and self.reducer.effective_depth <= _INLINE_BOOK_DEPTH
+                and not self.reducer.buffered_events
+                and (
+                    self.reducer.book is None
+                    or (
+                        len(self.reducer.book.bids) <= _INLINE_BOOK_DEPTH
+                        and len(self.reducer.book.asks) <= _INLINE_BOOK_DEPTH
+                    )
+                )
+            ):
+                executor = self._display_book_executor
             # Submit directly: a child Task around to_thread adds another ready
             # queue turn before dispatch and after completion for every frame.
             # Preserve to_thread's context propagation and keep the Future owned
             # through cancellation until the reducer has finished mutating.
+            # Each serial consumer awaits its sole submission, bounding display
+            # worker requests by the transport's admitted owners.
             work = asyncio.get_running_loop().run_in_executor(
-                None, copy_context().run, self._decode_reduce, frame
+                executor, copy_context().run, self._decode_reduce, frame
             )
             try:
                 events, reduction, stages = await asyncio.shield(work)

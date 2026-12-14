@@ -370,6 +370,82 @@ test('price sort compares exact compatible native markets rather than converting
   }
 });
 
+test('System Channels separates inbound and accepted-book ages at the authored frame publication', async ({ display }) => {
+  const { page, api } = display;
+  await selectedNative(api, kraken);
+  const before = await frame(api);
+  expect(before.source).toMatchObject({ id: 'live', mode: 'live', synthetic: true, display_only: true });
+  const receipts: Frame[] = [];
+  const cdp = await page.context().newCDPSession(page);
+  // Observe the authored offline socket, without routing frames or changing app state.
+  cdp.on('Network.webSocketFrameReceived', ({ response }) => {
+    if (response.opcode !== 1) return;
+    const current = JSON.parse(response.payloadData) as Frame;
+    if (current.type !== 'frame' || current.session_id !== before.session_id
+      || current.source.id !== 'live' || !current.source.synthetic || !current.source.display_only) return;
+    receipts.push(current);
+    if (receipts.length > 128) receipts.shift();
+  });
+  try {
+    await cdp.send('Network.enable');
+    await page.getByRole('navigation', { name: 'Task navigation', exact: true }).getByRole('button', { name: 'System', exact: true }).click();
+    const system = page.getByRole('region', { name: 'System', exact: true });
+    await system.getByRole('button', { name: 'Channels', exact: true }).click();
+    const detail = system.getByRole('region', { name: 'Channel evidence', exact: true });
+    const operational = detail.getByRole('region', { name: 'Operational time evidence', exact: true });
+    await expect(operational).toBeVisible();
+    await expect(operational).toContainText('Neither clock nor an empty backlog grants market validity, freshness, or recovery credit.');
+    await expect(detail.getByRole('region', { name: 'Raw frame processing', exact: true })).toBeVisible();
+    type RenderedTiming = {
+      session: string | null; generation: string | null; frame: string | null;
+      stream: string | null | undefined; epoch: string | null | undefined;
+      facts: Record<string, string>;
+    };
+    const sample = (): Promise<RenderedTiming> => detail.evaluate(node => {
+      const registry = node.querySelector('.sys-channel-registry');
+      return {
+        session: node.getAttribute('data-session-id'), generation: node.getAttribute('data-generation'), frame: node.getAttribute('data-frame-id'),
+        stream: registry?.getAttribute('data-stream-id'), epoch: registry?.getAttribute('data-connection-epoch'),
+        facts: Object.fromEntries(Array.from(node.querySelectorAll('dd[data-field]'), field =>
+          [field.getAttribute('data-field')!, field.textContent?.trim() ?? ''])),
+      };
+    });
+    let witness: { rendered: RenderedTiming; receipt: Frame } | undefined;
+    await expect.poll(async () => {
+      const rendered = await sample();
+      const receipt = receipts.find(item => item.session_id === rendered.session && item.generation === rendered.generation && item.frame_id === rendered.frame);
+      if (!receipt) return false;
+      witness = { rendered, receipt };
+      return true;
+    }, { message: 'Operational time evidence identifies one observed authored frame, not a later API cut' }).toBe(true);
+    const { rendered, receipt } = witness!;
+    const native = receipt.telemetry.ingestion.find(item => item.stream_id === rendered.stream)!;
+    expect(native).toBeDefined();
+    expect(native.key.instrument_id).toBe(kraken);
+    expect(native.key.channel).toBe('book');
+    expect(rendered.epoch).toBe(native.connection_epoch);
+    expect(rendered.facts.published_mono_ns).toBe(receipt.telemetry.published_mono_ns);
+    expect(native.last_receive_mono_ns).toMatch(/^\d+$/);
+    expect(native.last_book_observation_mono_ns).toMatch(/^\d+$/);
+    expect(native.analytical_queue_depth).toMatch(/^\d+$/);
+    expect(rendered.facts.last_receive_mono_ns).toBe(native.last_receive_mono_ns);
+    expect(rendered.facts.last_book_observation_mono_ns).toBe(native.last_book_observation_mono_ns);
+    expect(rendered.facts.analytical_queue_depth).toBe(native.analytical_queue_depth);
+    const published = BigInt(receipt.telemetry.published_mono_ns);
+    const inboundAge = published - BigInt(native.last_receive_mono_ns!);
+    const bookAge = published - BigInt(native.last_book_observation_mono_ns!);
+    expect(inboundAge >= 0n && bookAge >= 0n).toBe(true);
+    expect(rendered.facts.last_receive_age_ns).toBe(inboundAge.toString());
+    expect(rendered.facts.last_book_observation_age_ns).toBe(bookAge.toString());
+    const after = await frame(api);
+    expect(after.session_id).toBe(before.session_id);
+    expect(after.generation).toBe(before.generation);
+    expect(after.selection.instrument_id).toBe(kraken);
+  } finally {
+    await cdp.detach();
+  }
+});
+
 test('exact primary switches supersede generation, book, actual trades and visible native touch', async ({ display }) => {
   const { page, api } = display;
   let previous = await frame(api);

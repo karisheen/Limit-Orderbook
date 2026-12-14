@@ -1398,15 +1398,32 @@ class ClientSession:
                     row.update(
                         state="unavailable", reason=reason, touch=None, context=None
                     )
-        ingestion = (
-            dto(tuple(self.readiness_statuses.values()))
-            if self.mode == "live" and self.runtime.registry is not None
-            else []
-        )
-        if self.runtime.display is not None:
-            for status in ingestion:
-                if status["reason"] not in _DISPLAY_STATUS_REASONS:
-                    status["reason"] = "feed_unavailable"
+        ingestion = []
+        if self.mode == "live" and self.runtime.registry is not None:
+            # Sample operational clocks on the loop, independently of the
+            # analytical lock and its last completed view. Readiness still uses
+            # its own causal cut; these counters never qualify retained depth.
+            for status in self.runtime.registry.snapshot():
+                if self.live_stream_keys.get(status.stream_id) != status.key:
+                    continue
+                if (
+                    display is not None
+                    and self.runtime._display_denial(
+                        self.mode, str(status.key.instrument_id), budget=budget
+                    )
+                    is not None
+                ):
+                    continue
+                item = dto(status)
+                item["analytical_queue_depth"] = str(
+                    self.live_counts.get(status.key, 0)
+                )
+                if (
+                    display is not None
+                    and item["reason"] not in _DISPLAY_STATUS_REASONS
+                ):
+                    item["reason"] = "feed_unavailable"
+                ingestion.append(item)
         return {
             "version": "1",
             "type": "frame",

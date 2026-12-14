@@ -70,6 +70,9 @@ class SubscriptionStatus:
     provider_http_status: int | None = None
     retry_after_mono_ns: int | None = None
     retry_remaining_ns: int | None = None
+    # Local operational clocks, not evidence that an analytical owner is current.
+    last_receive_mono_ns: int | None = None
+    last_book_observation_mono_ns: int | None = None
 
 
 @dataclass(frozen=True)
@@ -685,26 +688,47 @@ class SubscriptionRegistry:
 
     def snapshot(self) -> tuple[SubscriptionStatus, ...]:
         now = time.monotonic()
-        return tuple(
-            SubscriptionStatus(
-                key,
-                entry.supervisor.stream_id,
-                len(entry.leases),
-                entry.supervisor.lifecycle,
-                entry.supervisor.epoch,
-                entry.supervisor.queue.qsize(),
-                entry.supervisor.queued_bytes,
-                entry.supervisor.reason,
-                entry.supervisor.capture_complete,
-                entry.supervisor.last_processing,
-                entry.supervisor.processed_frames,
-                entry.supervisor.queue_highwater_count,
-                entry.supervisor.queue_highwater_bytes,
-                entry.supervisor.provider_http_status,
-                *entry.supervisor.retry_status(now),
+        statuses = []
+        for key, entry in self._entries.items():
+            supervisor = entry.supervisor
+            book = self._books.get(key)
+            owner_book: Book | None = getattr(supervisor, "book", None)
+            # EventEnvelopeRef has no stream identity. Only the current keyed
+            # supervisor's exact book can qualify this epoch; a retained book
+            # from a replaced owner or an invalidated presentation cannot.
+            observed = (
+                book.quality.last_book_observation_mono_ns
+                if book is owner_book
+                and book is not None
+                and book.connection_epoch == supervisor.epoch
+                and book.quality.clock_id == self.clock_id
+                and book.quality.integrity == "valid"
+                else None
             )
-            for key, entry in self._entries.items()
-        )
+            statuses.append(
+                SubscriptionStatus(
+                    key,
+                    supervisor.stream_id,
+                    len(entry.leases),
+                    supervisor.lifecycle,
+                    supervisor.epoch,
+                    supervisor.queue.qsize(),
+                    supervisor.queued_bytes,
+                    supervisor.reason,
+                    supervisor.capture_complete,
+                    supervisor.last_processing,
+                    supervisor.processed_frames,
+                    supervisor.queue_highwater_count,
+                    supervisor.queue_highwater_bytes,
+                    supervisor.provider_http_status,
+                    *supervisor.retry_status(now),
+                    last_receive_mono_ns=getattr(
+                        supervisor, "last_receive_mono_ns", None
+                    ),
+                    last_book_observation_mono_ns=observed,
+                )
+            )
+        return tuple(statuses)
 
     async def _close(self) -> None:
         async with self._lock:

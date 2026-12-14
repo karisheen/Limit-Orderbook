@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from pathlib import Path
@@ -169,6 +170,7 @@ class DisplayProfile:
         self._started = False
         self._closing = False
         self._close_task: asyncio.Task[None] | None = None
+        self._display_book_executor: ThreadPoolExecutor | None = None
         self._eligible: dict[str, Instrument] = {}
         self.starter_ids: tuple[str, ...] = ()
         if duration_seconds is None:
@@ -210,11 +212,22 @@ class DisplayProfile:
             raise ValueError("display instrument metadata mismatch")
         if adapter is not self.registry.catalog.adapter(instrument.venue):
             raise ValueError("display adapter mismatch")
+        if (
+            key.venue == "hyperliquid"
+            and key.channel == "book"
+            and self._display_book_executor is None
+        ):
+            # Construction starts no thread. Only an eligible bounded book frame
+            # submits work, shared by this profile's admitted serial consumers.
+            self._display_book_executor = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="display-hyperliquid-book"
+            )
         return _DisplaySupervisor(
             adapter,
             instrument,
             key,
             authority=self.transport,
+            display_book_executor=self._display_book_executor,
             ws_connect=self.transport.connect,
             http_fetch=_deny_http,
             **kwargs,
@@ -423,11 +436,18 @@ class DisplayProfile:
                         if self._fixture is not None:
                             await self._fixture.close()
                     finally:
-                        if self._temporary is not None:
-                            self._temporary.cleanup()
-                            self._temporary = None
-                        self._eligible.clear()
-                        self.starter_ids = ()
+                        try:
+                            if self._display_book_executor is not None:
+                                # Registry retirement has joined every decode;
+                                # shutdown only joins the now-idle private worker.
+                                self._display_book_executor.shutdown(wait=True)
+                                self._display_book_executor = None
+                        finally:
+                            if self._temporary is not None:
+                                self._temporary.cleanup()
+                                self._temporary = None
+                            self._eligible.clear()
+                            self.starter_ids = ()
 
     async def close(self) -> None:
         self._closing = True

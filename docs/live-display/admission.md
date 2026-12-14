@@ -1,4 +1,61 @@
-# Personal display admission: no provider admitted
+# Personal display admission: current scope and historical record
+
+## Phase IV.8: bounded personal-display judgment
+
+The owner is in **Texas, United States**, using an independent public API client
+for personal, noncommercial, read-only viewing and transient analytics. The
+Phase IV.6 admission below is **historical**, including its no-provider decision,
+then-unknown state, proposed two-request scope and references to a “current”
+zero-request budget. Those statements are not a new blanket prohibition on all
+US public-market viewing. Its evidence and qualification remain frozen.
+This documentation-only update authorizes no assistant market requests or new
+qualification; an operator attestation is not provider approval.
+
+For Hyperliquid, the supplied official-source assessment is:
+
+- [Historical-data documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/historical-data.md)
+  encourages using the API to record additional datasets. This is affirmative
+  guidance relevant to independent API use, not an unrestricted reuse license.
+- [Public API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api.md)
+  and [WebSocket documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket.md)
+  describe independent public clients.
+- [Interface Terms, 15 June 2026](https://app.hyperliquid.xyz/terms) §§1.1/1.6
+  exclude US users, including Texas, from the site/Interface but distinguish it
+  from nonexclusive chain access. This citation does not invite opening the app
+  or establish that the same restriction covers an independent hosted API client.
+- [Hyperliquid Labs' 21 May 2025 CFTC comment, id 35635](https://comments.cftc.gov/Handlers/PdfHandler.ashx?id=35635)
+  supports public verification of on-chain activity, not a hosted API/data license.
+- [Foundation Terms](https://hyperfoundation.org/termsOfService) §§1.1(e)/2.4(g)
+  restrict US use and automated monitoring of Foundation services; §2.1 excludes
+  the L1. No authoritative evidence reviewed establishes that independent public
+  market endpoints are included in those services. Excluding the L1 does not
+  itself exempt a hosted endpoint.
+
+**[INFERENCE] Personal independent public-market display is reasonable for this
+scope, with unresolved hosted-service attribution and contract applicability.**
+This is neither blanket US clearance nor a finding that prior written approval
+is mandatory for this exact scope. Public accessibility and on-chain verification
+alone establish neither. Do not infer rights to trading, research, persistence,
+public media, redistribution or AI use from personal viewing; assess each
+separately. Keep Coinbase's data/AI restrictions and Kraken's applicable terms
+distinct; no cross-venue permission or geographic workaround follows.
+
+The existing owner session observed **nine simultaneous current quotes**:
+Hyperliquid BTC/ETH/SOL default perpetuals, Coinbase Advanced BTC/ETH/SOL USD
+spots and Kraken BTC/ETH/SOL USD spots. It also showed Hyperliquid BTC native
+book/individual prints and all three Hyperliquid quote contexts, with **five
+sockets**, no reported refusals, no capture and no credentials. These observations
+are not live qualification, continuity proof or permission. The Hyperliquid book
+intermittently exceeded the unchanged **five-second** freshness boundary and
+recovered on the same connection; the actual cause is unknown. Trades, BBO,
+context, book readiness and owner/presentation health remain independent.
+
+See the [exact one-hour Hyperliquid BTC operator launch on port 8028](README.md#exact-three-venue-operator-launch-hyperliquid-btc-one-hour).
+No new acquisition, gate run or app visit was performed for this update.
+The following original assessment is retained as historical evidence, not a
+current expansion or revocation of the separately described personal scope.
+
+## Frozen Phase IV.6 admission: no provider admitted
 
 **Review date: 13 December 2026. Current authorized market-request budget: zero.**
 This is a documentation-based scope decision, not legal advice, endpoint verification,
