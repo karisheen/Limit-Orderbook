@@ -94,6 +94,7 @@ def validate_quote_instrument(instrument: Instrument) -> bool:
         ("kraken", "spot-v2", "spot"),
         ("coinbase", "advanced-trade", "spot"),
         ("binance-us", "spot-v3", "spot"),
+        ("gemini", "ws-v1", "spot"),
         ("hyperliquid", "info", "perpetual"),
         ("hyperliquid", "info", "spot"),
     ):
@@ -120,9 +121,22 @@ def validate_quote_instrument(instrument: Instrument) -> bool:
             "kraken": r"[A-Z0-9]+/[A-Z0-9]+",
             "coinbase": r"[A-Z0-9]+-[A-Z0-9]+",
             "binance-us": r"[A-Z0-9]+",
+            "gemini": r"[A-Z0-9]{1,32}",
         }[instrument.venue]
         if re.fullmatch(pattern, symbol, re.ASCII) is None:
             raise ValueError("invalid native quote symbol")
+    if instrument.venue == "gemini":
+        base, quote = instrument.base.ticker, instrument.quote.ticker
+        if (
+            symbol != base + quote
+            or re.fullmatch(r"[A-Z0-9]+", base, re.ASCII) is None
+            or re.fullmatch(r"[A-Z0-9]+", quote, re.ASCII) is None
+            or instrument.native_asset_id != symbol
+            or instrument.base.native_token_id not in (None, base)
+            or instrument.quote.native_token_id not in (None, quote)
+            or instrument.dex_namespace is not None
+        ):
+            raise ValueError("invalid Gemini native metadata identity")
     if instrument.venue == "coinbase":
         base, quote = symbol.split("-")
         if (
@@ -200,13 +214,20 @@ class QuoteProtocol:
                 {"type": "subscribe", "channel": channel, "product_ids": symbols}
                 for channel in ("ticker", "heartbeats")
             ]
-        elif self._venue == "binance-us":
-            self.endpoint = "wss://stream.binance.us:9443/stream"
+        elif self._venue in ("binance-us", "gemini"):
+            gemini = self._venue == "gemini"
+            if gemini and len(symbols) > 64:
+                raise ValueError("Gemini quote capacity exceeded")
+            self.endpoint = (
+                "wss://ws.gemini.com"
+                if gemini
+                else "wss://stream.binance.us:9443/stream"
+            )
             bodies = [
                 {
                     "method": "SUBSCRIBE",
                     "params": [f"{symbol.lower()}@bookTicker" for symbol in symbols],
-                    "id": 1,
+                    "id": "1" if gemini else 1,
                 }
             ]
         else:
@@ -288,8 +309,12 @@ class QuoteProtocol:
                 if sequence != expected:
                     raise ValueError("quote sequence gap")
                 updates = self._coinbase(message, sequence)
-            elif self._venue == "binance-us":
-                updates, update_id = self._binance(message)
+            elif self._venue in ("binance-us", "gemini"):
+                updates, update_id = (
+                    self._gemini(message)
+                    if self._venue == "gemini"
+                    else self._binance(message)
+                )
                 if update_id is not None:
                     previous = self._updates.get(update_id[0])
                     if previous is not None and update_id[1] <= previous:
@@ -432,6 +457,39 @@ class QuoteProtocol:
             },
         )
         return [update], (instrument.native_symbol, update_id)
+
+    def _gemini(
+        self, message: dict[str, Any]
+    ) -> tuple[list[QuoteUpdate], tuple[str, int] | None]:
+        if "id" in message or "status" in message:
+            if message.get("id") != "1" or type(message.get("status")) is not int:
+                raise ValueError("wrong quote acknowledgement")
+            if message["status"] != 200:
+                raise PublicTransportError("blocked")
+            if set(message) != {"id", "status"}:
+                raise ValueError("invalid quote acknowledgement")
+            return [], None
+        symbol = message["s"]
+        if not isinstance(symbol, str):
+            raise ValueError("invalid Gemini quote symbol")
+        instrument = self._instrument(symbol.upper())
+        if symbol != instrument.native_symbol.lower():
+            raise ValueError("wrong Gemini quote symbol")
+        update_id = nonnegative_int(message["u"], "quote update")
+        stamp = nonnegative_int(message["E"], "quote time")
+        fields = {
+            "bid": message["b"],
+            "ask": message["a"],
+            "bid_size": message["B"],
+            "ask_size": message["A"],
+        }
+        for source, target in (("c", "last"), ("C", "last_size")):
+            if source in message:
+                fields[target] = message[source]
+        return (
+            [_touch(instrument, "bookTicker", stamp, fields)],
+            (instrument.native_symbol, update_id),
+        )
 
     def _hyperliquid(self, message: dict[str, Any]) -> list[QuoteUpdate]:
         channel = message.get("channel")

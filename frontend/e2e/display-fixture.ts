@@ -88,6 +88,14 @@ export const test = base.extend<{ display: Display } & DisplayOptions>({
           return;
         }
         const method = request.method();
+        // Legacy --authored remains four venues: even otherwise permitted
+        // workflow routes must not silently admit or subscribe Gemini.
+        if (url.pathname.startsWith('/api/') &&
+          /gemini/i.test(`${url.pathname}${url.search}${request.postData() ?? ''}`)) {
+          violations.push(`Gemini request outside authored scope: ${method} ${url.pathname}`);
+          await route.abort();
+          return;
+        }
         const session = /^\/api\/v1\/sessions\/[a-f0-9]{1,64}$/.test(url.pathname);
         const allowed = method === 'GET' && (/^\/api\/v1\/(?:sources|instruments|sessions|discovery)$/.test(url.pathname) || session)
           || method === 'DELETE' && session

@@ -21,6 +21,7 @@ from .instruments import Instrument
 from .precision import decimal
 from .ownership import join_owned
 from .runtime import RuntimeFailure, TerminalRuntime
+from .transport import PublicTransportError
 
 
 class StrictInput(BaseModel):
@@ -40,6 +41,10 @@ class SessionAction(StrictInput):
 
 class DisplayListings(StrictInput):
     venue: str = Field(min_length=1, max_length=32)
+
+
+class GeminiProduct(SessionAction):
+    symbol: str = Field(min_length=1, max_length=64, pattern=r"^[A-Z0-9]+$")
 
 
 class DisplayWatch(SessionAction):
@@ -565,6 +570,11 @@ def create_app(
             return {
                 "enabled": False,
                 "reason": "provider_discovery_disabled",
+                **(
+                    {"gemini_symbols": list(display.gemini_symbols)}
+                    if "gemini" in display.venues
+                    else {}
+                ),
                 "venues": [
                     {
                         "venue": venue,
@@ -779,6 +789,50 @@ def create_app(
                 return await runtime.watch(
                     session, request.generation, request.instrument_ids
                 )
+
+        if "gemini" in display.venues:
+
+            @app.post("/api/v1/display/gemini-product")
+            async def display_gemini_product(request: GeminiProduct):
+                session = runtime.get(request.session_id)
+                async with session.activity(), session.actions:
+                    if session.mode != "live":
+                        raise RuntimeFailure(403, "display operation not allowed")
+                    session.check(request.generation)
+                    runtime._require_display_live(
+                        "live", (f"gemini:ws-v1:spot:{request.symbol}",)
+                    )
+                    try:
+                        display.transport.check("gemini")
+                        instrument = await display.verify_gemini_product(request.symbol)
+                        display.transport.check("gemini")
+                    except PublicTransportError as exc:
+                        if exc.reason == "rate_limited":
+                            raise RuntimeFailure(
+                                429, "display listings throttled"
+                            ) from None
+                        if exc.reason == "discovery_in_progress":
+                            raise RuntimeFailure(
+                                409, "display listings refresh in progress"
+                            ) from None
+                        raise RuntimeFailure(
+                            403
+                            if exc.reason
+                            in ("blocked", "expired", "exhausted", "closed")
+                            or exc.status in (401, 403, 451)
+                            else 503,
+                            "display listings authority unavailable",
+                        ) from None
+                    session.check(request.generation)
+                    runtime._require_display_live(
+                        "live", (str(instrument.instrument_id),)
+                    )
+                    runtime._publish_live_catalog()
+                    return {
+                        "venue": "gemini",
+                        "symbol": request.symbol,
+                        "status": instrument.status,
+                    }
 
     @app.post("/api/v1/replay")
     async def replay(request: ReplayAction):

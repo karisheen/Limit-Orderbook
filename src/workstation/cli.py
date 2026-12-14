@@ -109,7 +109,7 @@ def parser() -> argparse.ArgumentParser:
     )
     display_mode.add_argument(
         "--authorized-venue",
-        choices=("kraken", "coinbase", "binance-us", "hyperliquid"),
+        choices=("kraken", "coinbase", "binance-us", "hyperliquid", "gemini"),
         action="append",
         default=[],
         help="venue independently authorized by you; repeat for each named venue",

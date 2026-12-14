@@ -29,6 +29,7 @@ _WS = {
     "wss://advanced-trade-ws.coinbase.com": "coinbase",
     "wss://stream.binance.us:9443/stream": "binance-us",
     "wss://api.hyperliquid.xyz/ws": "hyperliquid",
+    "wss://ws.gemini.com": "gemini",
 }
 _HTTP = {
     ("api.kraken.com", "/0/public/AssetPairs"): "kraken",
@@ -37,7 +38,13 @@ _HTTP = {
     ("api.binance.us", "/api/v3/exchangeInfo"): "binance-us",
     ("api.binance.us", "/api/v3/klines"): "binance-us",
     ("api.hyperliquid.xyz", "/info"): "hyperliquid",
+    ("api.gemini.com", "/v1/symbols"): "gemini",
 }
+_GEMINI_HTTP_PATH = re.compile(
+    r"/(?:v1/symbols/details/[A-Z0-9]{1,32}"
+    r"|v2/candles/[A-Z0-9]{1,32}/(?:1m|5m|15m|30m|1h|6h))"
+)
+_GEMINI_TOPIC = re.compile(r"[a-z0-9]{1,32}@(?:bookTicker|depth20|trade)")
 _LOGGER = logging.Logger("workstation.display.transport", level=logging.CRITICAL + 1)
 _LOGGER.addHandler(logging.NullHandler())
 _LOGGER.propagate = False
@@ -97,6 +104,15 @@ def _payload_rejection(
     message = json.loads(payload)
     if not isinstance(message, dict if stream else (dict, list)):
         return "invalid_payload"
+    if venue == "gemini" and isinstance(message, dict):
+        if message.get("result") == "error":
+            return "blocked"
+        if (
+            stream
+            and "status" in message
+            and (type(message["status"]) is not int or message["status"] != 200)
+        ):
+            return "rate_limited" if message["status"] == 429 else "blocked"
     if _refused(message) or (
         stream
         and venue == "binance-us"
@@ -359,7 +375,18 @@ class DisplayTransport:
                 )
             ):
                 venue = "coinbase"
+            if (
+                venue is None
+                and parsed.netloc == "api.gemini.com"
+                and _GEMINI_HTTP_PATH.fullmatch(parsed.path)
+            ):
+                venue = "gemini"
             if venue is None:
+                raise ValueError
+            if venue == "gemini" and (
+                not request.endpoint_id.startswith("https://api.gemini.com/")
+                or "?" in request.endpoint_id
+            ):
                 raise ValueError
             if venue == "hyperliquid":
                 if (
@@ -642,9 +669,24 @@ class _Socket:
                 raise ValueError
             TransportRequest("WS", self.endpoint, body)
             message = json.loads(body)
-            operation = message.get("method", message.get("type", "")).lower()
-            if operation not in ("subscribe", "unsubscribe", "ping", "pong"):
-                raise ValueError
+            if self.venue == "gemini":
+                if (
+                    set(message) != {"id", "method", "params"}
+                    or message["id"] != "1"
+                    or message["method"] != "SUBSCRIBE"
+                    or not isinstance(message["params"], list)
+                    or not message["params"]
+                    or any(
+                        not isinstance(topic, str)
+                        or _GEMINI_TOPIC.fullmatch(topic) is None
+                        for topic in message["params"]
+                    )
+                ):
+                    raise ValueError
+            else:
+                operation = message.get("method", message.get("type", "")).lower()
+                if operation not in ("subscribe", "unsubscribe", "ping", "pong"):
+                    raise ValueError
         except (ValueError, AttributeError, TypeError, UnicodeError, RecursionError):
             raise PublicTransportError("blocked") from None
         await self.owner._pace(self.venue, "send")
