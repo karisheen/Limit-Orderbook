@@ -67,16 +67,26 @@ def connection_sequence(
 
 
 class CoinbaseReducer(BookReducer):
+    # Connection sequence continuity is not evidence of a new L2 observation.
+    _heartbeat_is_book_observation = False
+
     def apply(
         self, events: tuple[EventEnvelope, ...], *, synchronized: bool = True
     ) -> Reduction:
         result = super().apply(events, synchronized=synchronized)
-        if result.book is not None and result.recovery is None and self.synchronized:
-            # WS level2 is a full book. The capacity is a safety bound, not display depth.
+        if (
+            result.book is not None
+            and result.recovery is None
+            and self.synchronized
+            and self.quality.source_mode == "ws_delta"
+            and not self.quality.coverage.full_depth
+        ):
+            # WS level2 is a full book. Accepted updates retain this coverage;
+            # changing quality must not revalidate the already checked depth.
             self.quality = replace(
                 self.quality, coverage=replace(self.quality.coverage, full_depth=True)
             )
-            self.book = replace(result.book, quality=self.quality)
+            self.book = result.book._with_quality(self.quality)
             return replace(result, book=self.book)
         return result
 

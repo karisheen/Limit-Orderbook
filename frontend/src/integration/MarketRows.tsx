@@ -34,7 +34,8 @@ export function MarketRow({ item, row, watched, primary, compared, context, expa
   const contextSupported = item.venue === 'hyperliquid' && item.api_family === 'info' &&
     (item.market_type === 'perpetual' && item.dex_namespace === 'default' || item.market_type === 'spot' && item.dex_namespace === 'spot');
   return <Fragment>
-    <tr data-market-row={id} data-quote-state={state} data-market-role={primary ? 'current' : compared ? 'comparison' : context ? 'context' : 'candidate'} data-comparison={compared} data-context={context} className={groupStart ? 'live-group-start' : undefined}>
+    <tr data-market-row={id} data-quote-state={state} data-quote-epoch={row?.epoch} data-quote-received-ns={touch?.received_wall_ns}
+      data-market-role={primary ? 'current' : compared ? 'comparison' : context ? 'context' : 'candidate'} data-comparison={compared} data-context={context} className={groupStart ? 'live-group-start' : undefined}>
       <th scope="row" className="live-identity">
         <button className="live-open" data-row-action="open" data-instrument-id={id} aria-label={`Open ${id}`} aria-pressed={primary} disabled={disabled || !!refusal} onClick={onOpen} title={id}>
           <strong><AssetLogo symbol={item.base.ticker} size={16} /><span className="live-symbol">{item.native_symbol}</span>{primary && <span className="live-role">Primary</span>}{compared && <span className="live-role">Compare</span>}{context && <span className="live-role">Context</span>}</strong>

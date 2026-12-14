@@ -226,6 +226,9 @@ budget:{
 `epoch` and counters are numbers. Monitor counters describe the shared quote
 owner, not just this row or session; budget counters cover the shared display
 transport, including analytical, metadata and candle traffic, not just quotes.
+`budget.subscriptions` is cumulative admitted subscription-message accounting,
+including heartbeat subscriptions and reconnect resubscriptions, not an active
+logical-subscription count or the remaining rolling allowance.
 Budget `state` is `open`, `expired`, `exhausted` or `closed`;
 `remaining_seconds` is a rounded-up sampled duration, not an extension on read.
 `blocked` is a venue-to-reason map. A non-open/missing budget or blocked venue
@@ -273,10 +276,20 @@ source changes release the previous owner's leases. Neither restores missing
 history nor resets the service-wide budget. Interrupted watch mutations must
 be inspected through the current Frame, never automatically retried.
 
-The default display lifetime is 900 seconds, configurable from 1–3600, starting
-with transport admission. Shared transport bounds are 10 connections, 120 dial
-attempts, 240 HTTP requests and 256 MiB accounted payload; individual transport
-messages are bounded to 8 MiB and quote messages to 1 MiB. These are local
+The CLI defaults to 3600 seconds for operator-authorized public display and
+900 seconds for authored feeds. Set `--duration-seconds` from 1–28800. The
+deadline starts at first transport admission. At most 10 in-flight plus active
+WebSocket connections can coexist. Across all owners, the trailing 900 seconds
+admit at most 120 WebSocket dial attempts, 960 subscription messages, 240 HTTP
+request starts and 256 MiB charged application payload. The shared authority
+charges subscription messages before send, including heartbeat subscriptions
+and reconnect resubscriptions. This is separate from active logical subscriptions:
+960 = 120 dials × eight mean subscription messages for multi-topic subscribers,
+not a per-dial allowance or exemption from protocol pacing.
+Charges age out only after the whole second in which they occurred is outside
+that window; the full allowance never resets at a window boundary. Reported
+traffic counters remain cumulative, not remaining allowances. Individual
+transport messages are bounded to 8 MiB and quote messages to 1 MiB. These are local
 ceilings, not provider quotas, RSS bounds or sustainable-rate claims. Expiry or
 exhaustion closes transport; venue denial is retained for that service lifetime.
 Once the shared budget ends, new live sessions, live subscription changes and
@@ -284,17 +297,32 @@ analytical reads (including previously cached candles) return **403**. Status
 and teardown remain available; a live Frame no longer qualifies the book,
 tape, studies or monitored values. A separate demo or registered replay does
 not use a live grant.
-Transient quote recovery is bounded to four attempts per admitted group, with
-new epochs; policy/rate/unsupported refusals are not automatic retry invitations.
+Four consecutive unsuccessful quote connections park their venue group with
+`retry_exhausted:<reason>`. Each retry starts a new epoch. A full minute of
+touch delivery without a stale interval ends a failure streak; acknowledgements
+and heartbeats do not. This never resets transport limits or a venue refusal.
+Coinbase/Kraken heartbeats attest transport, not fresh checked depth or genuine
+trades. Native book and trade readiness remain independent of quote recovery;
+`owner_busy; last_completed_presentation` is a held diagnostic snapshot, not
+fresh evidence or proof of a transport interruption.
+An in-sequence Coinbase ticker batch with unusable values withdraws **all**
+touches named in the batch without publishing any of them. Only a fresh,
+valid absolute ticker can restore a withdrawn touch. Sequence gaps, structural
+errors and unknown products still invalidate the group. This does not change
+book or trade sequence handling.
 Changing watches, reconnecting a tab or choosing another host must not bypass
 a denial. Latest admitted venue candles share this budget; older venue-history
 paging is refused. Demo/replay cannot request provider candles.
 
-The [admission decision](live-display/admission.md) still authorizes **zero
-provider market requests**. An operator-attested CLI path is not approval or
-permission supplied by the software. See the [operator guide](live-display/README.md)
-for offline launch, shutdown and separate rights prerequisites; authored software
-publication does not publish or qualify provider data.
+The earlier [authored admission decision](live-display/admission.md) authorized
+zero provider requests for that qualification; it is not a statement of the
+current independently permitted personal-display scope. Operator attestation
+does not supply provider approval. Public personal display and authenticated
+account/trading permissions are distinct; applicable data-use restrictions still
+apply. See the [operator guide](live-display/README.md#human-public-use-only-with-independent-permission)
+for the eligible four-hour example, rights prerequisites and limited personal
+observation. Neither that observation nor authored QA authorizes new unattended
+access or qualifies provider availability.
 
 ### Market-intelligence research view
 

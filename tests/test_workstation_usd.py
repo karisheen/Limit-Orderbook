@@ -9,9 +9,9 @@ import zlib
 import pytest
 
 from src.workstation.adapters.base import parse_rfc3339_ns, wrap_decoded
-from src.workstation.adapters.coinbase import CoinbaseAdapter
+from src.workstation.adapters.coinbase import CoinbaseAdapter, CoinbaseReducer
 from src.workstation.adapters.kraken import KrakenAdapter, kraken_checksum
-from src.workstation.book import BookReducer, Level
+from src.workstation.book import BookCheckpoint, BookReducer, Level
 from src.workstation.events import (
     BookUpdate,
     ChecksumInfo,
@@ -32,6 +32,8 @@ from src.workstation.instruments import (
     InstrumentId,
 )
 from src.workstation.precision import exact_json_loads
+from src.workstation.quality import ClockReading, evaluate
+from src.workstation.wire import dumps, loads
 
 
 def instrument(adapter):
@@ -81,8 +83,12 @@ def frame(payload, ordinal=0, transport="ws", epoch=0):
     )
 
 
-def apply(adapter, item, key, reducer, payload, ordinal=0, epoch=0):
+def apply(
+    adapter, item, key, reducer, payload, ordinal=0, epoch=0, *, receive_mono_ns=None
+):
     raw = frame(payload, ordinal, epoch=epoch)
+    if receive_mono_ns is not None:
+        raw = replace(raw, receive_mono_ns=receive_mono_ns)
     result = adapter.decode(raw, item, key)
     assert result.error is None, result.error
     envelopes = wrap_decoded(raw, item, key, result, SegmentId("initial"), "ws_delta")
@@ -937,7 +943,8 @@ def test_coinbase_multi_event_transient_cross_validates_only_final_transaction()
     assert reducer.sequence.last == "2"
 
 
-def test_coinbase_native_rest_snapshot_is_not_ws_bootstrap():
+@pytest.mark.parametrize("native_policy", [False, True])
+def test_coinbase_native_rest_snapshot_is_not_ws_bootstrap(native_policy):
     adapter = CoinbaseAdapter()
     item, key, _ = setup(adapter)
     payload = {
@@ -951,7 +958,13 @@ def test_coinbase_native_rest_snapshot_is_not_ws_bootstrap():
     raw = frame(payload, transport="rest")
     decoded = adapter.decode(raw, item, key)
     assert decoded.error is None and decoded.events[0].sequence is None
-    reducer = BookReducer(item, key)
+    # Exercise the real REST fallback and the native coverage policy without a
+    # WS sequence validator: neither may turn bounded REST depth into full depth.
+    reducer = (
+        CoinbaseReducer(item, key)
+        if native_policy
+        else make_snapshot_reducer(adapter, item, key)
+    )
     events = wrap_decoded(
         raw, item, key, decoded, SegmentId("initial"), "rest_snapshot"
     )
@@ -1444,7 +1457,7 @@ def test_kraken_checksum_recovery_requires_fresh_snapshot():
 def test_coinbase_heartbeat_gap_invalidates_and_heartbeat_cannot_repair():
     adapter = CoinbaseAdapter()
     item, key, reducer = setup(adapter)
-    apply(adapter, item, key, reducer, coinbase_message(0))
+    initial = apply(adapter, item, key, reducer, coinbase_message(0)).book
     result = apply(
         adapter,
         item,
@@ -1452,17 +1465,287 @@ def test_coinbase_heartbeat_gap_invalidates_and_heartbeat_cannot_repair():
         reducer,
         {"channel": "heartbeats", "sequence_num": 2, "events": [{}]},
         1,
+        receive_mono_ns=6_000_000_100,
     )
     assert (
         result.recovery.reason == "sequence_gap"
         and reducer.quality.integrity == "invalid"
     )
-    apply(
+    assert reducer.quality.continuous_since_ordinal is None
+    heartbeat = apply(
         adapter,
         item,
         key,
         reducer,
         {"channel": "heartbeats", "sequence_num": 1, "events": [{}]},
         2,
+        receive_mono_ns=7_000_000_100,
     )
+    assert heartbeat.recovery is None and heartbeat.book is None
+    assert heartbeat.events[0].payload == Control("heartbeat")
+    assert reducer.sequence.last == "1"
     assert reducer.quality.integrity == "invalid" and not reducer.synchronized
+    assert reducer.quality.last_transport_mono_ns == 7_000_000_100
+    assert reducer.quality.last_healthy_observation_mono_ns == 100
+    assert reducer.quality.last_book_observation_mono_ns == 100
+    assert reducer.quality.reason_codes == ("sequence_gap",)
+    assert reducer.book.bids is initial.bids and reducer.book.asks is initial.asks
+    assert initial.quality.integrity == "valid"
+    delta = apply(
+        adapter,
+        item,
+        key,
+        reducer,
+        coinbase_message(2, "update"),
+        3,
+        receive_mono_ns=8_000_000_100,
+    )
+    assert delta.recovery.reason == "snapshot_required"
+    assert reducer.quality.last_healthy_observation_mono_ns == 100
+
+
+@pytest.mark.parametrize(
+    "updates,changed",
+    [
+        ([], False),
+        (
+            [{"side": "bid", "price_level": "100.0", "new_quantity": "1.00000000"}],
+            False,
+        ),
+        ([{"side": "bid", "price_level": "99.0", "new_quantity": "0"}], False),
+        ([{"side": "bid", "price_level": "100.0", "new_quantity": "3"}], True),
+    ],
+)
+def test_coinbase_heartbeats_leave_depth_stale_until_an_accepted_l2_update(
+    updates, changed
+):
+    adapter = CoinbaseAdapter()
+    item, key, reducer = setup(adapter)
+    initial = apply(adapter, item, key, reducer, coinbase_message(0)).book
+    for sequence in range(1, 4):
+        now = 100 + sequence * 2_000_000_000
+        result = apply(
+            adapter,
+            item,
+            key,
+            reducer,
+            {"channel": "heartbeats", "sequence_num": sequence, "events": [{}]},
+            sequence,
+            receive_mono_ns=now,
+        )
+        assert result.recovery is None and not result.changed
+        assert result.events[0].payload == Control("heartbeat")
+        assert reducer.sequence.last == str(sequence)
+        assert result.book.revision == initial.revision
+        assert result.book.asof == initial.asof
+        assert result.book.bids is initial.bids and result.book.asks is initial.asks
+        quality = result.book.quality
+        assert quality is reducer.quality
+        assert quality.coverage is initial.quality.coverage
+        assert quality.coverage.full_depth
+        assert quality.integrity == "valid" and quality.transport_alive
+        assert quality.last_transport_mono_ns == now
+        assert quality.last_book_observation_mono_ns == 100
+        assert quality.last_book_change_mono_ns == 100
+        assert quality.last_healthy_observation_mono_ns == 100
+        assert quality.continuous_since_ordinal == 0
+        eligibility = evaluate(result.book, item, "display", ClockReading("clock", now))
+        assert eligibility.reasons == (("stale",) if sequence == 3 else ())
+    observed = now + 1
+    result = apply(
+        adapter,
+        item,
+        key,
+        reducer,
+        coinbase_message(4, "update", updates),
+        4,
+        receive_mono_ns=observed,
+    )
+    assert result.recovery is None and result.changed == changed
+    assert result.book.revision == initial.revision + 1
+    assert result.book.quality.coverage.full_depth
+    assert result.book.quality.last_healthy_observation_mono_ns == observed
+    assert result.book.quality.last_book_observation_mono_ns == observed
+    assert result.book.quality.last_book_change_mono_ns == (
+        observed if changed else 100
+    )
+    assert result.book.quality.continuous_since_ordinal == 0
+    assert evaluate(
+        result.book, item, "display", ClockReading("clock", observed)
+    ).eligible
+    assert initial.quality.last_transport_mono_ns == 100
+    assert initial.quality.last_healthy_observation_mono_ns == 100
+
+
+def test_explicit_generic_continuous_feed_heartbeat_still_attests_unchanged_depth():
+    adapter = CoinbaseAdapter()
+    item, key, native = setup(adapter)
+    reducer = BookReducer(
+        item,
+        key,
+        capabilities=native.capabilities,
+        sequence_validator=native.sequence_validator,
+    )
+    initial = apply(adapter, item, key, reducer, coinbase_message(0)).book
+    now = 6_000_000_100
+    result = apply(
+        adapter,
+        item,
+        key,
+        reducer,
+        {"channel": "heartbeats", "sequence_num": 1, "events": [{}]},
+        1,
+        receive_mono_ns=now,
+    )
+    assert result.recovery is None and not result.changed
+    assert result.book.bids is initial.bids and result.book.asks is initial.asks
+    assert result.book.quality.last_book_observation_mono_ns == 100
+    assert result.book.quality.last_book_change_mono_ns == 100
+    assert result.book.quality.last_healthy_observation_mono_ns == now
+    assert evaluate(result.book, item, "display", ClockReading("clock", now)).eligible
+
+
+def test_coinbase_full_depth_snapshot_and_sparse_revisions_are_immutable():
+    adapter = CoinbaseAdapter()
+    item, key, reducer = setup(adapter)
+    updates = [
+        {"side": side, "price_level": f"{price}.0", "new_quantity": "1.00000000"}
+        for side, prices in (
+            ("bid", range(1000, 872, -1)),
+            ("offer", range(1001, 1129)),
+        )
+        for price in prices
+    ]
+    snapshot = apply(
+        adapter, item, key, reducer, coinbase_message(0, updates=updates)
+    ).book
+    assert snapshot.quality.coverage.full_depth
+    assert snapshot.quality.coverage.retained_bid_levels == 128
+    assert snapshot.quality.coverage.retained_ask_levels == 128
+    previous = snapshot
+    for sequence in range(1, 6):
+        result = apply(
+            adapter,
+            item,
+            key,
+            reducer,
+            coinbase_message(
+                sequence,
+                "update",
+                [
+                    {
+                        "side": "bid",
+                        "price_level": f"{1001 - sequence}.00",
+                        "new_quantity": f"{sequence + 1}.00000000",
+                    }
+                ],
+            ),
+            sequence,
+        )
+        book = result.book
+        assert result.recovery is None and result.changed
+        assert book.quality is reducer.quality and book.quality.coverage.full_depth
+        assert book.revision == previous.revision + 1
+        assert book.asks is snapshot.asks
+        assert book.bids is not previous.bids
+        assert book.bids[-1] is snapshot.bids[-1]
+        assert previous.bids[sequence - 1].quantity == 1
+        assert book.bids[sequence - 1].quantity == sequence + 1
+        assert str(book.bids[sequence - 1].price) == f"{1001 - sequence}.00"
+        previous = book
+    assert all(level.quantity == 1 for level in snapshot.bids)
+    with pytest.raises(AttributeError):
+        snapshot.bids[0].quantity = Decimal("9")
+    heartbeat = apply(
+        adapter,
+        item,
+        key,
+        reducer,
+        {"channel": "heartbeats", "sequence_num": 6, "events": [{}]},
+        6,
+    ).book
+    assert heartbeat.bids is previous.bids and heartbeat.asks is previous.asks
+    assert heartbeat.quality.coverage is previous.quality.coverage
+    replacement = apply(adapter, item, key, reducer, coinbase_message(7), 7).book
+    assert replacement.quality.coverage.full_depth
+    assert replacement.quality.coverage.retained_bid_levels == 1
+    assert replacement.quality.coverage.retained_ask_levels == 1
+    assert snapshot.quality.coverage.retained_bid_levels == 128
+    assert snapshot.bids[0] == Level(Decimal("1000.0"), Decimal("1.00000000"))
+
+
+def test_coinbase_stale_heartbeat_checkpoint_replays_exact_depth_and_evidence():
+    adapter = CoinbaseAdapter()
+    item, key, reducer = setup(adapter)
+    apply(adapter, item, key, reducer, coinbase_message(0))
+    apply(
+        adapter,
+        item,
+        key,
+        reducer,
+        coinbase_message(
+            1,
+            "update",
+            [{"side": "bid", "price_level": "100.00", "new_quantity": "3.00000000"}],
+        ),
+        1,
+    )
+    stale_time = 6_000_000_101
+    stale = apply(
+        adapter,
+        item,
+        key,
+        reducer,
+        {"channel": "heartbeats", "sequence_num": 2, "events": [{}]},
+        2,
+        receive_mono_ns=stale_time,
+    ).book
+    checkpoint = reducer.checkpoint()
+    restored = adapter.new_reducer(item, key)
+    restored.restore(loads(dumps(checkpoint), BookCheckpoint))
+    assert restored.checkpoint() == checkpoint
+    assert restored.book.quality.coverage.full_depth
+    assert restored.sequence.last == "2"
+    assert str(restored.book.bids[0].price) == "100.00"
+    assert str(restored.book.bids[0].quantity) == "3.00000000"
+    assert restored.quality.last_transport_mono_ns == stale_time
+    assert restored.quality.last_healthy_observation_mono_ns == 101
+    assert evaluate(
+        restored.book, item, "display", ClockReading("clock", stale_time)
+    ).reasons == ("stale",)
+    for sequence, payload in (
+        (3, {"channel": "heartbeats", "sequence_num": 3, "events": [{}]}),
+        (4, coinbase_message(4, "update", [])),
+        (
+            5,
+            coinbase_message(
+                5,
+                "update",
+                [
+                    {
+                        "side": "offer",
+                        "price_level": "102.00",
+                        "new_quantity": "4.00000000",
+                    }
+                ],
+            ),
+        ),
+    ):
+        now = stale_time + sequence
+        live = apply(
+            adapter, item, key, reducer, payload, sequence, receive_mono_ns=now
+        )
+        replay = apply(
+            adapter, item, key, restored, payload, sequence, receive_mono_ns=now
+        )
+        assert live == replay
+        assert restored.checkpoint() == reducer.checkpoint()
+        assert replay.book.quality.coverage.full_depth
+        assert evaluate(
+            replay.book, item, "display", ClockReading("clock", now)
+        ).reasons == (("stale",) if sequence == 3 else ())
+    assert checkpoint.book == stale
+    assert checkpoint.book.quality.last_healthy_observation_mono_ns == 101
+    assert stale.bids[0].quantity == 3 and stale.asks[0].quantity == 2
+    assert restored.book.asks[0].quantity == 4
+    assert restored.quality.continuous_since_ordinal == 0

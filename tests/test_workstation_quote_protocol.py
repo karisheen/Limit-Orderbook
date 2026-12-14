@@ -593,6 +593,87 @@ def test_coinbase_multi_product_failure_is_atomic_including_sequence_state():
     ]
 
 
+@pytest.mark.parametrize(
+    "bad_fields",
+    [
+        {"best_ask": None},
+        {"best_bid": "not-a-price"},
+        {"best_ask_quantity": "0"},
+        {"best_bid": "100.001"},
+        {"price": "0"},
+        {"best_bid": "102"},
+    ],
+)
+def test_coinbase_discard_requires_intact_scope_and_sequence(bad_fields):
+    item = _instrument("coinbase")
+    protocol = QuoteProtocol((item,))
+    invalid = _message("coinbase", **bad_fields)
+    invalid["sequence_num"] = 1
+    with pytest.raises(ValueError, match="sequence gap"):
+        protocol.consume(json.dumps(invalid))
+    invalid["sequence_num"] = 0
+    tickers = invalid["events"][0]["tickers"]
+    tickers.append({**tickers[0], "product_id": "BTC-USDC"})
+    with pytest.raises(ValueError, match="outside scope"):
+        protocol.consume(json.dumps(invalid))
+    tickers.pop()
+    (withdrawal,) = protocol.consume(json.dumps(invalid))
+    assert withdrawal.instrument_id == item.instrument_id
+    assert withdrawal.values == {}
+    assert protocol.consume(json.dumps(_message("coinbase"))) == ()
+    following = _message("coinbase")
+    following["sequence_num"] = 1
+    (fresh,) = protocol.consume(json.dumps(following))
+    assert fresh.values["mid"] == "101"
+
+
+def test_coinbase_consume_withdraws_whole_invalid_batch_and_recovers_atomically():
+    btc, eth = _instrument("coinbase"), _instrument("coinbase", "ETH")
+    protocol = QuoteProtocol((btc, eth))
+    batch = _message("coinbase")
+    batch["events"].append(
+        {
+            "type": "update",
+            "tickers": [
+                {
+                    "product_id": eth.native_symbol,
+                    "best_bid": "103",
+                    "best_ask": "102",
+                }
+            ],
+        }
+    )
+    withdrawn = protocol.consume(json.dumps(batch))
+    assert [(update.instrument_id, update.values) for update in withdrawn] == [
+        (btc.instrument_id, {}),
+        (eth.instrument_id, {}),
+    ]
+    assert all(update.lane == "touch" for update in withdrawn)
+    batch["events"][1]["tickers"][0]["best_bid"] = "99"
+    assert protocol.consume(json.dumps(batch)) == ()
+    batch["sequence_num"] = 2
+    with pytest.raises(ValueError, match="sequence gap"):
+        protocol.consume(json.dumps(batch))
+    batch["sequence_num"] = 1
+    recovered = protocol.consume(json.dumps(batch))
+    assert [(update.instrument_id, update.values["bid"]) for update in recovered] == [
+        (btc.instrument_id, "100"),
+        (eth.instrument_id, "99"),
+    ]
+
+
+@pytest.mark.parametrize("sequence", [0, 1, 3])
+def test_coinbase_refusal_is_not_discarded_as_duplicate_or_unusable_ticker(sequence):
+    protocol = QuoteProtocol((_instrument("coinbase"),))
+    protocol.consume(json.dumps(_message("coinbase", best_bid="103")))
+    refusal = _message("coinbase", best_bid="103")
+    refusal["sequence_num"] = sequence
+    refusal["error"] = "authored policy refusal"
+    with pytest.raises(PublicTransportError) as failure:
+        protocol.consume(json.dumps(refusal))
+    assert failure.value.reason == "blocked"
+
+
 def test_coinbase_ticker_price_is_published_last_not_a_trade_or_maker_side_quote():
     message = _message("coinbase", price="98", side="BUY")
     (update,) = _decode(QuoteProtocol((_instrument("coinbase"),)), message)

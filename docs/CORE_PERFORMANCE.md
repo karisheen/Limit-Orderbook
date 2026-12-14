@@ -13,6 +13,90 @@ compare `b8106040` with the final qualified application, including real browser
 replay returns, renderer traces, task latency and advancing controls. The
 component comparisons below deliberately have different bases and populations.
 
+## Phase IV.7 — Synthetic stabilization boundaries
+
+Prior source: main `37219e4ed58841e719e39764adc67856e3fb34fe` **plus local
+rolling/quote amendments before stabilization**, not that clean commit alone.
+Candidate sequence: `fad95d6` / `2279551` / `2a81ab1`. These retained authored
+synthetic receipts are neither provider observations nor current-head reruns.
+The microscopic, pressure and browser populations below are separate.
+
+**Microscopic recipe.** One Coinbase Advanced Trade synthetic BTC-USD reducer
+per depth, reset at epoch 0; tick 1, lot 0.01. Snapshot quantity is Decimal 1
+at bids `50000-d`, asks `50000+d`, `d=1..depth`, for 250, 4000 and 16000
+levels **per side**. Snapshot sequence is 0; source mode is `ws_delta`,
+connection sequence `last=str(n)`, ordinal and synthetic monotonic ns `n+1`.
+Then `n=1..36`: odd n is a heartbeat, even n sets bid 49999 to Decimal n
+(18 controls and 18 single-row absolute deltas; no inserts or deletes).
+`perf_counter_ns` brackets each apply; retain the returned book before releasing
+the previous one, 36 samples each, with the snapshot retained before the loop.
+The recorded retain interval also includes the post-apply sample append and
+recovery/full-depth assertion; it is not an isolated allocator benchmark.
+Final release asserts zero charged bytes. Snapshot/event setup is untimed.
+
+| Depth/side | Control p50 ms, prior → candidate | Delta p50 ms | Retain p50 ms | Release p50 ms |
+| --- | --- | --- | --- | --- |
+| 250 | 0.1929 → 0.0379 | 0.2602 → 0.1248 | 0.0652 → 0.0597 | 0.0718 → 0.0703 |
+| 4000 | 2.1890 → 0.0584 | 2.4798 → 0.3203 | 0.7668 → 0.7466 | 0.9777 → 0.9779 |
+| 16000 | 9.3361 → 0.0905 | 11.1206 → 1.1077 | 4.1892 → 3.6300 | 4.7088 → 4.6117 |
+
+At 16000/side, a separate cProfile region constructs/applies five ask-50001
+quantity updates, `n=37..41`, without reservation timing. Prior: 323166 calls,
+0.214 s total; five `Book.__post_init__` calls consumed 0.200 s cumulative,
+through dataclass replacement revalidating already-validated immutable sides.
+Candidate: 2406 calls, 0.010 s total; constructor revalidation is absent from
+the reported top eight. Public-constructor validation is not a bypass target.
+Exact object-identity reservation remains depth-sensitive: retain/release still
+cost milliseconds at 16000/side. This is not constant-time or a general speedup.
+A final heartbeat (`n=42`) and display evaluation at synthetic 7000000000 ns,
+after the last real update at 42 ns, reported stale **false → true**.
+The freshness threshold remains **5 s**; transport activity cannot refresh it.
+
+**Finite pressure.** Five requested seconds, 6000/side Coinbase input alongside
+Kraken's depth-25 native subscription, with six BTC/ETH/SOL quote watches
+across both venues on, then off. Do not read 6000 as Kraken retained depth.
+Authored rates: Coinbase books 20 Hz × four delta rows, Kraken books 4 Hz,
+trades 10 Hz, quotes 2 Hz, heartbeats 1 Hz. Serial request lanes use registry
+1 s, frames/ladder 0.25 s, market data 0.15 s, consumers 2 s and price 5 s.
+All completed native frames are observed; full-depth oracle/market joins run
+after load. Encode/send shares the event loop; setup includes snapshot work.
+ASGI request pressure is not browser paint or WebSocket serialization.
+
+The prior watches-on control **failed** `readiness_clock_not_joined_to_market_evidence`
+for Coinbase book freshness; pure Kraken heartbeats were separately identified
+as historical readiness stamps (two on, three off). Watches-off was explicitly
+`diagnostic_only_not_validation`, not a passing candidate. Both retained cases
+passed with no failures, zero sampled owner overflows and clean transport/task
+cleanup. Readiness must join actual book updates or admitted non-history prints
+within the same instrument, channel, clock, epoch and stream, not heartbeats.
+Coinbase native reduce p50 was 4.300 → 1.284 ms (on), 4.387 → 1.192 ms (off);
+tails and other lanes were mixed, not a whole-application latency improvement.
+
+Natural `owner_busy` remained: candidate on had one Kraken busy frame; off had
+two Coinbase busy frames. A **50 ms frame-acquisition guard** is not a response
+deadline: cancelled lock waits exceeded it. Last-completed presentation is
+unavailable/ineligible while busy, not newly current evidence. A separate
+scripted **2.2 s held-owner-lock** showed “presentation busy · retained view”
+for both lanes; **10 s quiet tape** then showed stale actual prints beside an
+eligible native book and current quote, before both native lanes resumed current.
+The owner was unchanged. These fixed status labels describe independent evidence,
+not substitute freshness; the scripted durations are not measured latency bounds.
+Sequence correction is a correctness boundary, not permission to skip continuity.
+Diagnose native receive/queue/decode/reduce → owner wait/observer → publication
+→ browser receipt/ACK separately; this diagnostic ladder is not one shared clock.
+
+**Illustrative Chromium window, not a matched A/B.** Eight requested seconds
+after UI selection, before versus source-accepted: 36 frames each, 33 → 36 ACKs,
+3 → 0 pending at stop. CDP same-clock receive-to-ACK p50/p95:
+243.05/526.96 → 114.49/216.05 ms. rAF mean/max: 38.91/233.3 → 20.39/133.3 ms;
+gaps over 50 ms: 46/206 → 6/394. Candidate rAF percentiles retain only the
+first 256 gaps (138 omitted); these are paint opportunities, not GPU completion.
+Both report zero browser errors and **native_readiness_certified=false**;
+the source-accepted window includes one noncurrent trade-readiness sample.
+Different advancing populations/setup make this illustrative, not apples-to-apples
+or causal evidence. The later operator **budget-label-only correction** is
+outside this window; these observations neither measure nor certify that fix.
+
 ## Phase IV.2 — Production browser work
 
 [Reproduction and raw evidence fields](DEVELOPMENT.md#measuring-task-navigation-in-chromium).

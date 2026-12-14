@@ -126,7 +126,8 @@ export function LiveDirectory({ active, searchRef, onSelect }: { active: boolean
   };
   const heading = (field: Sort['field'], name: string) => <button aria-label={`Sort by ${name}`} onClick={() => sortBy(field)}>{name}{sort.field === field && <span aria-hidden="true"> {sort.descending ? '↓' : '↑'}</span>}</button>;
   const sorted = (field: Sort['field']) => sort.field === field ? sort.descending ? 'descending' as const : 'ascending' as const : 'none' as const;
-  return <section className="live-directory" aria-label="Live market monitor">
+  return <section className="live-directory" aria-label="Live market monitor"
+    data-frame-id={frame?.frame_id} data-session-id={frame?.session_id} data-generation={frame?.generation}>
     <div className="live-directory-toolbar">
       <div className="live-directory-views"><div className="live-view-segments" role="group" aria-label="Market directory views"><button aria-pressed={view === 'monitored'} onClick={() => setView('monitored')}>Monitored</button><button aria-pressed={view === 'all'} onClick={() => setView('all')}>Discover all</button></div><span>{watched.size} / {monitor?.limit ?? '—'} watches</span></div>
       <label className="live-search"><Icon.Search /><input ref={searchRef} type="search" aria-label="Search instruments" placeholder="Symbol, exact asset, venue…" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); table.current?.querySelector<HTMLButtonElement>('[data-row-action="open"]:not(:disabled)')?.focus(); } }} /></label>

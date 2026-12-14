@@ -182,7 +182,7 @@ def test_venue_scope_is_validated_before_io(venues):
     assert connector.calls == []
 
 
-@pytest.mark.parametrize("duration", [0, -1, 3601])
+@pytest.mark.parametrize("duration", [0, -1, 28801])
 def test_duration_cannot_disable_or_extend_the_window(duration):
     with pytest.raises(ValueError):
         DisplayTransport(("kraken",), duration_seconds=duration, connector=Connector())
@@ -193,6 +193,9 @@ def test_duration_cannot_disable_or_extend_the_window(duration):
     [
         {"max_connections": 11},
         {"max_attempts": 121},
+        {"max_subscriptions": 961},
+        {"max_subscriptions": 0},
+        {"max_subscriptions": True},
         {"max_http_requests": 241},
         {"max_payload_bytes": 268435457},
         {"max_message_bytes": 8388609},
@@ -428,7 +431,8 @@ async def test_failed_concurrent_dials_are_charged_without_refund_or_fallback():
 
 
 @pytest.mark.asyncio
-async def test_http_count_exhaustion_is_shared_with_websocket_authority():
+@pytest.mark.parametrize("rejected_venue", ["coinbase", "hyperliquid"])
+async def test_http_count_exhaustion_is_shared_with_websocket_authority(rejected_venue):
     calls = []
 
     def respond(request):
@@ -442,13 +446,15 @@ async def test_http_count_exhaustion_is_shared_with_websocket_authority():
         with policy.http_scope():
             assert await fetch_public(METADATA["kraken"], client=client) == b"{}"
             with pytest.raises(PublicTransportError):
-                await fetch_public(METADATA["coinbase"], client=client)
+                await fetch_public(METADATA[rejected_venue], client=client)
         with pytest.raises(PublicTransportError):
             async with policy.connect(WS["hyperliquid"]):
                 pytest.fail("exhausted authority opened a socket")
         assert len(calls) == policy.status()["http_requests"] == 1
         assert connector.calls == []
         assert policy.status()["state"] == "exhausted"
+        assert policy.status()["payload_bytes"] == 2
+        assert policy.status()["attempts"] == policy.status()["subscriptions"] == 0
 
 
 @pytest.mark.asyncio
@@ -601,6 +607,105 @@ async def test_http_stream_overrun_is_bounded_without_trusting_content_length():
         assert policy.status()["payload_bytes"] <= 6
         assert policy.status()["http_requests"] == 1
         assert not client.is_closed
+
+
+@pytest.mark.asyncio
+async def test_hour_of_five_second_candle_polls_keeps_native_socket_until_deadline():
+    async with authority(duration_seconds=3600) as (policy, connector, clock):
+        async with policy.connect(WS["coinbase"]):
+            await clock.deadlines([3700])
+            candles = TransportRequest(
+                "GET",
+                METADATA["coinbase"].endpoint_id.split("?")[0] + "/BTC-USD/candles",
+            )
+            for tick in range(100, 3700, 5):
+                clock.advance(tick)
+                await policy.before_http(candles)
+                policy.http_chunk(candles, 4096, 0)
+            status = policy.status()
+            assert status["http_requests"] == 720
+            assert status["connections"] == 1
+            assert status["remaining_seconds"] == 5
+            clock.advance(3700)
+            await asyncio.wait_for(connector.sockets[0].closed.wait(), 1)
+            assert policy.status()["state"] == "expired"
+
+
+@pytest.mark.asyncio
+async def test_long_display_releases_old_traffic_not_deadline_or_denials():
+    charge = len(SUBSCRIBE.encode()) + 2
+    async with (
+        authority(
+            duration_seconds=28800,
+            max_http_requests=1,
+            max_attempts=1,
+            max_subscriptions=1,
+            max_payload_bytes=charge,
+        ) as (policy, connector, clock),
+        client_for(lambda request: httpx.Response(200, content=b"{}")) as client,
+    ):
+        with pytest.raises(PublicTransportError, match="blocked"):
+            policy.http_status(METADATA["coinbase"], 403)
+        with policy.http_scope():
+            for start in (100, 1001, 1902, 28899):
+                clock.advance(start)
+                async with policy.connect(WS["kraken"]) as ws:
+                    await ws.send(SUBSCRIBE)
+                    assert (
+                        await fetch_public(METADATA["kraken"], client=client) == b"{}"
+                    )
+                with pytest.raises(PublicTransportError, match="blocked"):
+                    await policy.before_http(METADATA["coinbase"])
+        status = policy.status()
+        assert status["attempts"] == status["http_requests"] == 4
+        assert status["subscriptions"] == 4
+        assert status["payload_bytes"] == charge * 4
+        assert status["remaining_seconds"] == 1
+        clock.advance(28900)
+        with pytest.raises(PublicTransportError, match="expired"):
+            async with policy.connect(WS["kraken"]):
+                pytest.fail("a traffic window renewed the operator deadline")
+        assert len(connector.calls) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", ["http", "dial", "bytes", "subscriptions"])
+async def test_rolling_limits_do_not_reset_on_a_window_boundary(lane):
+    async with authority(
+        duration_seconds=3600,
+        max_attempts=2,
+        max_http_requests=2,
+        max_subscriptions=2 if lane == "subscriptions" else 960,
+        max_payload_bytes=(3 if lane == "subscriptions" else 2)
+        * len(SUBSCRIBE.encode()),
+    ) as (policy, connector, clock):
+        async with policy.connect(WS["kraken"]) as ws:
+            for when in (999.5, 1000.5):
+                clock.advance(when)
+                await policy.before_http(METADATA["coinbase"])
+                await ws.send(SUBSCRIBE)
+            async with policy.connect(WS["coinbase"]):
+                pass
+            # The original dial ages out; the two recent HTTP and WS charges do not.
+            clock.advance(1001)
+            async with policy.connect(WS["kraken"]):
+                pass
+            with pytest.raises(PublicTransportError, match="exhausted"):
+                if lane == "http":
+                    await policy.before_http(METADATA["kraken"])
+                elif lane == "dial":
+                    async with policy.connect(WS["kraken"]):
+                        pytest.fail("extra dial")
+                else:
+                    await ws.send(SUBSCRIBE)
+            assert len(connector.calls) == 3
+            assert len(connector.sockets[0].sent) == 2
+            assert policy.status()["http_requests"] == 2
+            assert policy.status()["subscriptions"] == 2
+            assert policy.status()["payload_bytes"] == 2 * len(SUBSCRIBE.encode())
+            clock.advance(2100)
+            with pytest.raises(PublicTransportError, match="exhausted"):
+                await policy.before_http(METADATA["coinbase"])
 
 
 @pytest.mark.asyncio
@@ -1004,6 +1109,117 @@ async def test_outgoing_subscription_bytes_are_charged_before_send():
         assert policy.status()["payload_bytes"] == 0
         assert policy.status()["subscriptions"] == 0
         assert policy.status()["state"] == "exhausted"
+        assert policy.status()["attempts"] == len(connector.calls) == 1
+        assert policy.status()["http_requests"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [2, 960])
+async def test_outgoing_message_cap_is_shared_and_rejects_without_charges(limit):
+    messages = (
+        SUBSCRIBE,
+        SUBSCRIBE.replace('"subscribe"', '"unsubscribe"'),
+        '{"method":"ping"}',
+        '{"method":"pong"}',
+    )
+    async with authority(max_subscriptions=limit) as (policy, connector, clock):
+        async with (
+            policy.connect(WS["kraken"]) as book,
+            policy.connect(WS["coinbase"]) as quote,
+        ):
+            owners = (book, quote)
+            expected_bytes = 0
+            for index in range(limit):
+                payload = messages[index % len(messages)]
+                await owners[index % len(owners)].send(payload)
+                expected_bytes += len(payload.encode())
+            before = policy.status()
+            assert before["state"] == "open"
+            assert before["subscriptions"] == limit
+            assert before["payload_bytes"] == expected_bytes
+            with pytest.raises(PublicTransportError, match="^exhausted$"):
+                await quote.send(SUBSCRIBE)
+            after = policy.status()
+            assert after["state"] == "exhausted"
+            for key in ("attempts", "subscriptions", "http_requests", "payload_bytes"):
+                assert after[key] == before[key]
+            assert sum(len(raw.sent) for raw in connector.sockets) == limit
+            assert len(connector.calls) == after["attempts"] == 2
+            for raw in connector.sockets:
+                await asyncio.wait_for(raw.closed.wait(), 1)
+            assert policy.status()["connections"] == 0
+            with pytest.raises(PublicTransportError, match="^exhausted$"):
+                await policy.before_http(METADATA["hyperliquid"])
+            with pytest.raises(PublicTransportError, match="^exhausted$"):
+                async with policy.connect(WS["binance-us"]):
+                    pytest.fail("subscription exhaustion admitted another dial")
+            clock.advance(1001)
+            with pytest.raises(PublicTransportError, match="^exhausted$"):
+                await book.send(SUBSCRIBE)
+            for key in ("attempts", "subscriptions", "http_requests", "payload_bytes"):
+                assert policy.status()[key] == before[key]
+
+
+@pytest.mark.asyncio
+async def test_failed_subscription_write_stays_charged_across_reconnect():
+    class FailedSend(Socket):
+        async def send(self, payload):
+            await super().send(payload)
+            raise OSError("authored write failure")
+
+    first = FailedSend()
+    second = Socket()
+    heartbeat = '{"method":"ping"}'
+    async with authority(connector=Connector(first, second), max_subscriptions=2) as (
+        policy,
+        connector,
+        _,
+    ):
+        async with policy.connect(WS["kraken"]) as ws:
+            with pytest.raises(PublicTransportError, match="^network_error$"):
+                await ws.send(SUBSCRIBE)
+            assert policy.status()["subscriptions"] == 1
+            assert policy.status()["payload_bytes"] == len(SUBSCRIBE.encode())
+            assert policy.status()["state"] == "open"
+        assert first.closed.is_set()
+        async with policy.connect(WS["kraken"]) as ws:
+            await ws.send(heartbeat)
+            assert policy.status()["subscriptions"] == 2
+            with pytest.raises(PublicTransportError, match="^exhausted$"):
+                await ws.send(SUBSCRIBE)
+            assert policy.status()["subscriptions"] == 2
+            assert policy.status()["payload_bytes"] == len(SUBSCRIBE.encode()) + len(
+                heartbeat.encode()
+            )
+            assert policy.status()["attempts"] == len(connector.calls) == 2
+            assert policy.status()["http_requests"] == 0
+        assert first.sent == [SUBSCRIBE]
+        assert second.sent == [heartbeat]
+        assert second.closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_http_body_over_budget_does_not_charge_a_request_or_write():
+    calls = []
+    request = METADATA["hyperliquid"]
+
+    def respond(incoming):
+        calls.append(incoming)
+        return httpx.Response(200, content=b"{}")
+
+    async with (
+        authority(max_payload_bytes=len(request.body) - 1) as (policy, connector, _),
+        client_for(respond) as client,
+    ):
+        with (
+            policy.http_scope(),
+            pytest.raises(PublicTransportError, match="^exhausted$"),
+        ):
+            await fetch_public(request, client=client)
+        assert calls == connector.calls == []
+        assert policy.status()["state"] == "exhausted"
+        assert policy.status()["http_requests"] == policy.status()["payload_bytes"] == 0
+        assert policy.status()["subscriptions"] == policy.status()["attempts"] == 0
 
 
 @pytest.mark.asyncio

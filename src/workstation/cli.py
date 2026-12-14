@@ -96,7 +96,7 @@ def parser() -> argparse.ArgumentParser:
         description=(
             "Display-only, without credentials, recording, orders, or raw export. "
             "Public use requires your own current personal API/display rights, "
-            "regional eligibility, derivatives and transient-analytics rights, "
+            "regional eligibility, applicable product and transient-analytics rights, "
             "and any required prior written provider consent. "
             "Operator attestation is not provider or institutional approval."
         ),
@@ -123,12 +123,20 @@ def parser() -> argparse.ArgumentParser:
         "--confirm-personal-display",
         action="store_true",
         help=(
-            "I affirm current personal API/display, derivatives and transient-analytics "
+            "I affirm current personal API/display, applicable product and transient-analytics "
             "rights, current regional eligibility, and all required prior written consents "
             "for every named venue; this flag grants no rights or provider approval"
         ),
     )
-    display.add_argument("--duration-seconds", type=int, default=900)
+    display.add_argument(
+        "--duration-seconds",
+        type=int,
+        help=(
+            "time limit from first acquisition, 1..28800 seconds; "
+            "default 3600 for personal display, 900 for authored. "
+            "Ctrl-C stops early; traffic limits apply over rolling 15-minute windows"
+        ),
+    )
     display.add_argument("--port", type=int, default=8026)
     display.add_argument(
         "--replay",
@@ -875,19 +883,12 @@ async def _serve(args) -> int:
     return COMPLETE
 
 
-async def _display(args) -> int:
-    import logging
-
-    import uvicorn
-
-    from .api import create_app
+def _display_profile(args):
+    """Resolve CLI authority to a configured profile without starting any I/O."""
     from .display_profile import DISPLAY_VENUES, DisplayProfile
-    from .runtime import TerminalRuntime
 
     if not 1 <= args.port <= 65535:
         raise ValueError("display port must be 1..65535")
-    if not 1 <= args.duration_seconds <= 3600:
-        raise ValueError("display duration must be 1..3600 seconds")
     if args.authored:
         if args.primary is not None or args.confirm_personal_display:
             raise ValueError(
@@ -906,25 +907,40 @@ async def _display(args) -> int:
             )
         venues = tuple(args.authorized_venue)
         primary = args.primary
-    if any(not path.is_dir() for path in args.replay):
-        raise ValueError("display replay requires an existing recording directory")
-    if args.replay:
-        _dependencies()
     fixture = None
     if args.authored:
         from tools.display_fixture import AuthoredMarkets
-        from tools.loopback import deny_network
 
-        deny_network()
         fixture = AuthoredMarkets()
-    profile = DisplayProfile(
+    return DisplayProfile(
         venues, primary, duration_seconds=args.duration_seconds, fixture=fixture
     )
+
+
+async def _display(args) -> int:
+    import logging
+
+    profile = _display_profile(args)
     runtime = None
     previous_logging = logging.root.manager.disable
     # Native transport failures are bounded status DTOs, never payload logs.
     logging.disable(logging.CRITICAL)
     try:
+        if any(not path.is_dir() for path in args.replay):
+            raise ValueError("display replay requires an existing recording directory")
+        if args.replay:
+            _dependencies()
+
+        import uvicorn
+
+        from .api import create_app
+        from .runtime import TerminalRuntime
+
+        if profile.synthetic:
+            from tools.loopback import deny_network
+
+            deny_network()
+
         runtime = TerminalRuntime(display=profile, captures=args.replay, max_sessions=4)
         app = create_app(runtime, allowed_origins=(f"http://127.0.0.1:{args.port}",))
         config = uvicorn.Config(

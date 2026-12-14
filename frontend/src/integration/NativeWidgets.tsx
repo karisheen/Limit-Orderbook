@@ -6,6 +6,9 @@ import { exact, formatDisplayDecimal, label, timestamp, venueLabel } from '../fo
 import { useAnalyticalPrecision } from './AnalyticalPrecision';
 import { metadataVerified } from '../instrument-metadata';
 import { displayOnly } from '../display-mode';
+import { channelPresentation, displayedChannel } from '../market-watchlist';
+import { useQuoteTime } from '../useQuoteTime';
+import { useNativeTerminal } from './NativeContext';
 import type { ChartCursor } from '../MarketCharts';
 import { Freshness } from '../Freshness';
 import type { WorkspacePreferences } from '../workspace';
@@ -77,6 +80,9 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
   onCrosshair: (value: ChartCursor | null) => void; maximized: boolean; onMaximize?: () => void;
 }) {
   const precision = useAnalyticalPrecision();
+  const { terminal } = useNativeTerminal();
+  const liveUnfrozen = frame?.source.mode === 'live' && !p.tapeFrozen;
+  const now = useQuoteTime(active && liveUnfrozen);
   const [snapshot, setSnapshot] = useState<Analytics['tape'] | null>(null);
   const [localCursor, setLocalCursor] = useState<ChartCursor | null>(null);
   const [inspected, setInspected] = useState<{ print: Analytics['tape'][number]; source: Frame['source']; trigger: HTMLButtonElement } | null>(null);
@@ -187,8 +193,12 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
   const prints = useMemo(() => filtered.slice(-p.tapeRows).reverse(), [filtered, p.tapeRows]);
   const latest = prints[0];
   const displayLive = displayOnly && frame?.source.mode === 'live';
-  const latestPrint = latest && <div className="tape-latest" aria-label="Latest shown native print">
-    <span className="muted">Latest {timestamp(latest.asof.receive_wall_ns).replace(/\.\d{3}$/, '')} UTC</span>
+  const readiness = frame?.market_readiness?.find(row => row.instrument_id === frame.selection.instrument_id && row.role === 'primary');
+  const trades = displayedChannel(readiness?.trades, liveUnfrozen, terminal.frameReceivedAt, now);
+  const presentation = channelPresentation(trades, 'trades', { connected, unavailable: !available, healthReasons: frame?.health.reasons });
+  const retainedLive = liveUnfrozen && presentation.retained;
+  const latestPrint = latest && <div className="tape-latest" aria-label={retainedLive ? 'Latest retained native print; not current evidence' : 'Latest shown native print'}>
+    <span className="muted">Latest {retainedLive ? 'retained ' : ''}{timestamp(latest.asof.receive_wall_ns).replace(/\.\d{3}$/, '')} UTC</span>
     <strong className="number" title={latest.trade.price}>{formatDisplayDecimal(latest.trade.price, precision.price)}</strong><span>{instrument?.quote.ticker ?? 'quote unit unknown'}</span>
     <span className="number" title={exact(latest.base_quantity)}>{formatDisplayDecimal(latest.base_quantity, precision.quantity)}</span><span>{instrument?.base.ticker ?? 'base unit unknown'}</span>
     <span className={latest.trade.taker_side === 'buy' ? 'bid' : latest.trade.taker_side === 'sell' ? 'ask' : 'muted'} title={latest.trade.side_provenance}>{latest.trade.taker_side}</span>
@@ -219,6 +229,9 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
     </div></details>
   </>}>
     <Freshness frame={frame} reference={prints[0]?.asof ?? null} connected={connected} label="Trades" frozen={p.tapeFrozen} />
+    {liveUnfrozen && (!displayLive || retainedLive) && <p className={`tape-counts${retainedLive ? ' warning' : ''}`} data-state={presentation.state} data-retained={retainedLive} title={presentation.detail}>
+      {displayLive && prints.length > 0 && presentation.state === 'busy' ? 'Presentation busy' : `Trades ${presentation.summary}`}{retainedLive && (displayLive ? prints.length : tape.length) > 0 ? ' · retained prints, not current evidence' : ''}
+    </p>}
     {displayLive ? <details className="tape-coverage">
       <summary>Bounded · Shown {prints.length} · filtered out {tape.length - filtered.length} · retained {tape.length}</summary>
       <p className="tape-counts">Bounded native prints · not complete market history. Counts reflect the selected side filter and displayed row limit.</p>
@@ -227,7 +240,7 @@ export function Tape({ frame, connected, active = true, instrument, preferences:
       {latestPrint}
       <p className="tape-counts">Shown {prints.length} · filtered out {tape.length - filtered.length} · retained {tape.length}<span>Bounded native prints · not complete market history</span></p>
     </>}
-    <div className="scroll tape-scroll" role="region" tabIndex={0} aria-label="Native trades; scroll for retained prints">{!prints.length ? <Empty>{available ? filtered.length ? 'No prints in this displayed row limit.' : tape.length ? 'No retained native prints match this side filter.' : 'No public trades observed at this cursor. No past prints are invented.' : 'Stream evidence unavailable.'}</Empty> : <table>
+    <div className="scroll tape-scroll" role="region" tabIndex={0} aria-label="Native trades; scroll for retained prints">{!prints.length ? <Empty>{available ? filtered.length ? 'No prints in this displayed row limit.' : tape.length ? 'No retained native prints match this side filter.' : liveUnfrozen ? `${presentation.detail}. No retained prints to display.` : 'No public trades observed at this cursor. No past prints are invented.' : liveUnfrozen ? presentation.detail : 'Stream evidence unavailable.'}</Empty> : <table>
       <thead><tr><th scope="col">TIME <span className="muted">UTC</span></th><th scope="col">PRICE <span className="muted">{instrument?.quote.ticker}</span></th><th scope="col">SIZE <span className="muted">{instrument?.base.ticker ?? 'base'}</span></th><th scope="col">SIDE</th></tr></thead>
       <tbody>{prints.map(item => <tr key={JSON.stringify([item.stream_id, item.trade.dedup_key])} className={tapeCursor?.price === item.trade.price ? 'cursor-linked' : ''}
         onFocusCapture={event => { focusedPrint.current = event.target as HTMLElement; }}

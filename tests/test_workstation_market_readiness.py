@@ -147,6 +147,244 @@ class Desk:
         }
 
 
+@pytest.mark.parametrize("quiet_channel", ["heartbeats", "market_trades"])
+def test_coinbase_wire_pair_requires_independent_native_book_and_actual_print(
+    monkeypatch, quiet_channel
+):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    import src.workstation.ingestion as ingestion
+    from src.workstation.adapters.coinbase import CoinbaseAdapter
+
+    now = [SECOND]
+    monkeypatch.setattr(
+        ingestion,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: now[0] / SECOND,
+            monotonic_ns=lambda: now[0],
+            time_ns=lambda: now[0],
+        ),
+    )
+
+    async def scenario():
+        instrument = synthetic_instrument(
+            venue="coinbase",
+            api_family="advanced-trade",
+            instrument_id="coinbase:advanced-trade:spot:BTC-USD",
+            native_symbol="BTC-USD",
+            status="active",
+        )
+        streams = tuple(
+            StreamSpec(
+                channel,
+                instrument,
+                SubscriptionKey.for_instrument(instrument, channel=channel),
+                "coinbase-v1",
+                "authored-coinbase-wire",
+            )
+            for channel in ("book", "trades")
+        )
+        engine = AnalyticsEngine(streams)
+        clock = ReplayClock()
+        boundary = ingestion.ReceiveBoundary()
+        books, delivered = {}, []
+
+        def processed(events, book):
+            delivered.extend(events)
+            if book is not None:
+                books[book.key] = book
+            clock.advance(events[-1])
+            engine.on_batch(
+                RecordedBatch(engine.delivery_index + 1, events),
+                tuple(books.values()),
+                clock,
+            )
+
+        feeds = {
+            spec.key.channel: ingestion.FeedSupervisor(
+                CoinbaseAdapter(),
+                instrument,
+                spec.key,
+                stream_id=spec.stream_id,
+                boundary=boundary,
+                callbacks=ingestion.FeedCallbacks(processed=processed),
+            )
+            for spec in streams
+        }
+        for feed in feeds.values():
+            feed._start_epoch(False)
+
+        async def receive(owner, channel, sequence, events, at):
+            now[0] = at
+            feed = feeds[owner]
+            payload = json.dumps(
+                {
+                    "channel": channel,
+                    "timestamp": "2025-01-01T00:00:00Z",
+                    "sequence_num": sequence,
+                    "events": events,
+                }
+            ).encode()
+            await feed._process(
+                boundary.frame(
+                    feed.stream_id,
+                    feed.connection_id,
+                    feed.epoch,
+                    "ws",
+                    feed.adapter.websocket_url,
+                    payload,
+                )
+            )
+
+        def trade(identity, kind="update"):
+            return [
+                {
+                    "type": kind,
+                    "trades": [
+                        {
+                            "product_id": "BTC-USD",
+                            "trade_id": identity,
+                            "time": "2025-01-01T00:00:00Z",
+                            "price": "100",
+                            "size": "1",
+                            "side": "SELL",
+                        }
+                    ],
+                }
+            ]
+
+        def row(at, extra=()):
+            return market_readiness(
+                instrument.instrument_id,
+                streams,
+                (*books.values(), *extra),
+                engine,
+                ClockReading(boundary.clock_id, at),
+            )[0]
+
+        for owner, native in (("book", "level2"), ("trades", "market_trades")):
+            await receive(
+                owner,
+                "subscriptions",
+                0,
+                [
+                    {
+                        "subscriptions": {
+                            native: ["BTC-USD"],
+                            "heartbeats": ["heartbeats"],
+                        }
+                    }
+                ],
+                SECOND,
+            )
+        await receive(
+            "trades", "market_trades", 1, trade("history", "snapshot"), SECOND
+        )
+        await receive(
+            "trades", "market_trades", 2, [{"type": "update", "trades": []}], SECOND
+        )
+        await receive("trades", "heartbeats", 3, [{}], SECOND)
+        assert not feeds["trades"]._valid
+        before_print = row(SECOND)["trades"]
+        assert not before_print["eligible"]
+        assert before_print["state"] != "current"
+        assert "waiting_for_first_trade" in before_print["reasons"]
+        assert before_print["last_observed_mono_ns"] is None
+        assert before_print["age_ns"] is None
+
+        snapshot = [
+            {
+                "type": "snapshot",
+                "product_id": "BTC-USD",
+                "updates": [
+                    {"side": "bid", "price_level": "99", "new_quantity": "1"},
+                    {"side": "offer", "price_level": "101", "new_quantity": "2"},
+                ],
+            }
+        ]
+        await receive("book", "l2_data", 1, snapshot, 2 * SECOND)
+        assert row(2 * SECOND)["book"]["eligible"]
+        assert not row(2 * SECOND)["trades"]["eligible"]
+        await receive("trades", "market_trades", 4, trade("first"), 2 * SECOND)
+        for channel in ("book", "trades"):
+            assert row(7 * SECOND)[channel]["eligible"]
+        quiet = (
+            [{"current_time": "2025-01-01T00:00:00Z", "heartbeat_counter": "1"}]
+            if quiet_channel == "heartbeats"
+            else [{"type": "update", "trades": []}]
+        )
+        await receive("trades", quiet_channel, 5, quiet, 7 * SECOND + 1)
+        stale = row(7 * SECOND + 1)
+        for channel in ("book", "trades"):
+            assert stale[channel]["state"] == "stale"
+            assert not stale[channel]["eligible"]
+            assert stale[channel]["last_observed_mono_ns"] == str(2 * SECOND)
+            assert stale[channel]["age_ns"] == str(5 * SECOND + 1)
+        assert "waiting_for_first_trade" not in stale["trades"]["reasons"]
+
+        # A fresh display quote under a different key cannot replace either owner.
+        native = feeds["book"].book
+        quote = replace(
+            native,
+            key=replace(native.key, channel="ticker"),
+            quality=replace(
+                native.quality,
+                last_book_observation_mono_ns=7 * SECOND + 1,
+                last_healthy_observation_mono_ns=7 * SECOND + 1,
+            ),
+        )
+        assert row(7 * SECOND + 1, (quote,)) == stale
+
+        await receive("book", "heartbeats", 2, [{}], 8 * SECOND)
+        await receive("trades", "market_trades", 6, trade("first"), 8 * SECOND)
+        after_heartbeat = row(8 * SECOND)
+        assert after_heartbeat["book"]["state"] == "stale"
+        assert not after_heartbeat["book"]["eligible"]
+        assert after_heartbeat["book"]["last_observed_mono_ns"] == str(2 * SECOND)
+        assert not after_heartbeat["trades"]["eligible"]
+        assert after_heartbeat["trades"]["last_observed_mono_ns"] == str(2 * SECOND)
+        await receive("trades", "market_trades", 7, trade("later"), 14 * SECOND)
+        # An ignored book heartbeat cannot borrow the fresh print's evidence.
+        await receive("book", "heartbeats", 2, [{}], 14 * SECOND)
+        later = row(14 * SECOND)
+        assert later["trades"]["eligible"]
+        assert later["trades"]["last_observed_mono_ns"] == str(14 * SECOND)
+        assert later["book"]["state"] == "stale"
+        assert not later["book"]["eligible"]
+        assert later["book"]["last_observed_mono_ns"] == str(2 * SECOND)
+
+        await receive(
+            "book",
+            "l2_data",
+            3,
+            [
+                {
+                    "type": "update",
+                    "product_id": "BTC-USD",
+                    "updates": [
+                        {"side": "bid", "price_level": "99", "new_quantity": "3"}
+                    ],
+                }
+            ],
+            14 * SECOND,
+        )
+        recovered = row(14 * SECOND)
+        assert recovered["book"]["eligible"]
+        assert recovered["book"]["last_observed_mono_ns"] == str(14 * SECOND)
+        assert recovered["trades"]["eligible"]
+        assert [
+            event.payload.trade_id
+            for event in delivered
+            if isinstance(event.payload, Trade)
+            and not event.payload.is_subscription_history
+        ] == ["first", "later"]
+
+    asyncio.run(scenario())
+
+
 def test_empty_warm_and_exact_five_second_deadline():
     desk = Desk()
     empty = desk.row()

@@ -5,6 +5,7 @@ import { PriceChart } from '../PriceChart';
 import type { ChartCursor } from '../MarketCharts';
 import { Freshness } from '../Freshness';
 import { DepthLadder } from '../DepthLadder';
+import { displayOnly } from '../display-mode';
 import { useMarketView } from '../useMarketView';
 import { chartSettings, navigateChartTime } from '../workspace';
 import type { ChartTimeIntent, PaneId, WorkspacePreferences } from '../workspace';
@@ -36,6 +37,7 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
 }) {
   const { terminal, preferences: p, updatePreferences: update, workspace: { setPreferences }, instrument: selectedMetadata, connected, usable, fence } = useNativeTerminal();
   const frame = terminal.selectionPending ? null : terminal.frame;
+  const displayLive = displayOnly && (frame?.source.mode ?? p.source?.mode) === 'live';
   const selected = terminal.selectionPending ? undefined : selectedMetadata;
   const displayStatus = useSessionStore(state => state.displayStatus);
   const cohortMatches = !!selected && displayStatus.primaryInstrumentId === selected.instrument_id
@@ -311,7 +313,7 @@ export function NativeChartArea({ footprint, active, chartVisible, presentationV
       </aside>
       <PlacedSurface target={localSides ? localBookTarget : bookTarget}>
         <section id="market-panel-dom" role={narrow ? 'tabpanel' : undefined} aria-labelledby={narrow ? 'market-tab-dom' : undefined} className="dom-pane" data-pane="dom" data-native-session={frame?.session_id} data-interaction-pane="dom" data-interaction-active={interactionPane === 'dom'} hidden={!paneVisible('dom')}>
-          <DepthLadder key={`${fence}:${clockScopeRevision}`} active={paneVisible('dom')} extra={<PaneActions pane="DOM" linked={p.links.dom} onLinked={() => toggleLink('dom')} maximized={maximized === 'dom'} onMaximize={chartVisible ? () => toggleMaximize('dom') : undefined} />} data={usable ? views.dom.data : null} loading={views.dom.loading} error={!usable ? 'Stream evidence unavailable' : views.dom.error} frozen={p.domFrozen} viewPaused={false} rows={p.domRows} onRows={domRows => update({ domRows })} onFreeze={() => update({ domFrozen: !p.domFrozen })} crosshair={p.links.dom ? crosshair?.price ?? null : (domCursor?.fence === fence ? domCursor.price : null) ?? pin?.price ?? null} onPrice={linkPrice} pinned={pin?.price ?? null} onPin={pinPrice} priceStep={p.domPriceStep} onPriceStep={domPriceStep => update({ domPriceStep })} unit={p.domUnit} onUnit={domUnit => update({ domUnit })} cumulative={p.domCumulative} onCumulative={domCumulative => update({ domCumulative })} sourceMode={frame?.source.mode ?? 'demo'} />
+          <DepthLadder key={`${fence}:${clockScopeRevision}`} active={paneVisible('dom')} extra={<PaneActions pane="DOM" linked={p.links.dom} onLinked={() => toggleLink('dom')} maximized={maximized === 'dom'} onMaximize={chartVisible ? () => toggleMaximize('dom') : undefined} />} data={displayLive || usable ? views.dom.data : null} loading={views.dom.loading} error={!displayLive && !usable ? 'Stream evidence unavailable' : views.dom.error} frozen={p.domFrozen} viewPaused={false} rows={p.domRows} onRows={domRows => update({ domRows })} onFreeze={() => update({ domFrozen: !p.domFrozen })} crosshair={p.links.dom ? crosshair?.price ?? null : (domCursor?.fence === fence ? domCursor.price : null) ?? pin?.price ?? null} onPrice={linkPrice} pinned={pin?.price ?? null} onPin={pinPrice} priceStep={p.domPriceStep} onPriceStep={domPriceStep => update({ domPriceStep })} unit={p.domUnit} onUnit={domUnit => update({ domUnit })} cumulative={p.domCumulative} onCumulative={domCumulative => update({ domCumulative })} sourceMode={frame?.source.mode ?? (displayLive ? 'live' : 'demo')} frame={frame} frameReceivedAt={terminal.frameReceivedAt} connected={connected} busy={terminal.busy} />
           <Freshness frame={frame} reference={usable ? views.dom.data?.asof ?? null : null} connected={connected} label="Book" frozen={p.domFrozen} />
         </section>
       </PlacedSurface>

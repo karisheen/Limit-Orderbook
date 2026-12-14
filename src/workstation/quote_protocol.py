@@ -22,6 +22,15 @@ class QuoteUpdate:
     values: dict[str, str]
 
 
+class _RejectedTicker(ValueError):
+    """The envelope and identities are valid, but not the quoted values."""
+
+    def __init__(self, sequence: int, updates: list[QuoteUpdate]):
+        super().__init__("unusable ticker batch")
+        self.sequence = sequence
+        self.instruments = tuple(update.instrument_id for update in updates)
+
+
 def _object(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("expected quote object")
@@ -209,6 +218,22 @@ class QuoteProtocol:
             raise ValueError("quote symbol outside scope")
         return self._instruments[symbol]
 
+    def consume(self, payload: str | bytes) -> tuple[QuoteUpdate, ...]:
+        """Apply a frame to a latest-only monitor, including explicit withdrawals.
+
+        Coinbase ticker rows are absolute, not deltas. A structurally valid
+        but unusable batch withdraws every affected touch atomically. Consume
+        its wire ordinal only; never advance an analytical book or trade stream.
+        """
+        try:
+            return self.decode(payload)
+        except _RejectedTicker as rejected:
+            self._sequence = rejected.sequence
+            return tuple(
+                QuoteUpdate(identity, "touch", "ticker", None, {})
+                for identity in rejected.instruments
+            )
+
     def decode(self, payload: str | bytes) -> tuple[QuoteUpdate, ...]:
         """Decode atomically; rejected frames never advance sequence or observations."""
         # exact_json_loads bounds characters too; enforce UTF-8 wire bytes for text.
@@ -239,15 +264,12 @@ class QuoteProtocol:
                 updates = self._kraken(message)
             elif self._venue == "coinbase":
                 sequence = nonnegative_int(message["sequence_num"], "quote sequence")
-                updates = self._coinbase(message)
-                if self._sequence is None:
-                    if sequence != 0:
-                        raise ValueError("quote sequence gap")
-                else:
-                    if sequence <= self._sequence:
-                        return ()
-                    if sequence != self._sequence + 1:
-                        raise ValueError("quote sequence gap")
+                if self._sequence is not None and sequence <= self._sequence:
+                    return ()
+                expected = 0 if self._sequence is None else self._sequence + 1
+                if sequence != expected:
+                    raise ValueError("quote sequence gap")
+                updates = self._coinbase(message, sequence)
             elif self._venue == "binance-us":
                 updates, update_id = self._binance(message)
                 if update_id is not None:
@@ -315,11 +337,12 @@ class QuoteProtocol:
             raise ValueError("empty quote data")
         return updates
 
-    def _coinbase(self, message: dict[str, Any]) -> list[QuoteUpdate]:
+    def _coinbase(self, message: dict[str, Any], sequence: int) -> list[QuoteUpdate]:
         channel = message["channel"]
         stamp = _timestamp(message.get("timestamp"))
         events = _array(message["events"])
         updates = []
+        rejected = False
         for raw_event in events:
             event = _object(raw_event)
             if channel == "subscriptions":
@@ -337,7 +360,7 @@ class QuoteProtocol:
                 for raw in _array(event["tickers"]):
                     row = _object(raw)
                     instrument = self._instrument(row["product_id"])
-                    fields = {"bid": row["best_bid"], "ask": row["best_ask"]}
+                    fields = {"bid": row.get("best_bid"), "ask": row.get("best_ask")}
                     for source, target in (
                         ("best_bid_quantity", "bid_size"),
                         ("best_ask_quantity", "ask_size"),
@@ -345,13 +368,24 @@ class QuoteProtocol:
                     ):
                         if source in row:
                             fields[target] = row[source]
-                    updates.append(_touch(instrument, "ticker", stamp, fields))
+                    try:
+                        update = _touch(instrument, "ticker", stamp, fields)
+                    except (ValueError, ArithmeticError):
+                        # Finish checking membership and structure even after a
+                        # bad touch. An unknown product must fail the connection.
+                        rejected = True
+                        update = QuoteUpdate(
+                            str(instrument.instrument_id), "touch", "ticker", None, {}
+                        )
+                    updates.append(update)
             else:
                 raise ValueError("unexpected Coinbase quote channel")
         if channel not in ("ticker", "subscriptions", "heartbeats"):
             raise ValueError("unexpected Coinbase quote channel")
         if channel == "ticker" and not updates:
             raise ValueError("empty quote data")
+        if rejected:
+            raise _RejectedTicker(sequence, updates)
         return updates
 
     def _binance(

@@ -26,7 +26,7 @@ env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
 
 ### Display-only controls and boundaries
 
-- Startup is exact **Kraken BTC/USD spot**, with **12 starter quote watches**.
+- Authored startup is exact **Kraken BTC/USD spot**, with **12 starter quote watches**.
   **Open market monitor / Watchlist / Browse markets** opens **Markets**;
   **Monitored** and **Discover all** separate watched rows from the admitted catalog.
   Search exact ID, asset/symbol or venue and filter venue, quote and product.
@@ -43,10 +43,16 @@ env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
   Touch/context expire independently after five seconds; stale/blocked values are
   unavailable, not zero. A moving price candle does not establish book/tape health.
   Exchange time, receive time and browser update duration are not a verified
-  exchange-to-screen latency measurement.
-- Default acquisition expires after **900 seconds** (`--duration-seconds` accepts
-  1–3600). Up to four owners share the service; each has at most 48 watches, with
-  64 distinct watches across owners. Transport caps and exhaustion behavior are in
+  exchange-to-screen latency measurement. Coinbase/Kraken heartbeats attest
+  transport, not fresh depth or genuine trades. An `owner_busy` held snapshot is
+  diagnostic; terminal recovery still needs independent native readiness.
+- Personal display defaults to **one hour**, authored feeds to **15 minutes**.
+  `--duration-seconds` accepts 1–28800; Ctrl-C stops early. Traffic limits apply
+  over the trailing 15 minutes. Up to four owners share the service; each has
+  at most 48 watches, with 64 distinct watches across owners. The shared cap of
+  **960 subscription messages per trailing 900 seconds** includes heartbeat
+  subscriptions and reconnects, not active logical subscriptions.
+  Other transport caps and exhaustion behavior are in
   the [owner guide](live-display/README.md#bounds-expiry-and-unavailable-markets).
   Reconnect or demo switching does not renew the budget.
 - **Data source** switches to paused offline demo, an eligible registered
@@ -61,15 +67,19 @@ env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
   execution are unavailable—even in demo/replay. Do not use provider observations
   as model inputs, screenshots, logs or exports.
 
-**No provider is admitted by these instructions.** Public mode requires a human's
-independent current rights/eligibility/consents for the actual streaming,
-metadata and transient-analytics scope, then explicit `--authorized-venue`,
-`--primary` and `--confirm-personal-display`. Attestation grants no approval;
-ordinary `serve --network` is not a substitute.
-See [terms and admission](live-display/admission.md),
-[design research](live-display/research.md) and
-[authored qualification record](live-display/qualification.md); qualification
-does not grant provider permission.
+**These instructions grant no provider permission.** Public mode requires a
+human's independent current rights/eligibility/consents for streaming, metadata
+and transient analytics, then explicit `--authorized-venue`, `--primary` and
+`--confirm-personal-display`. Personal public display is distinct from authenticated
+account/trading permissions; no-key access is not blanket approval.
+The [eligible four-hour Coinbase/Kraken example](live-display/README.md#human-public-use-only-with-independent-permission)
+also distinguishes limited personal quote observation and intermittent Coinbase
+BTC-USD book/tape eligibility from Kraken native analytics and earlier authored QA.
+It authorizes no new unattended access; ordinary `serve --network` is not a
+substitute. See [terms and earlier admission](live-display/admission.md),
+[design research](live-display/research.md) and the
+[authored qualification record](live-display/qualification.md); their historical
+zero-request scope is not a current personal-display budget or a permission grant.
 
 The numbered sections below retain the **ordinary terminal** operator paths.
 Their recording, paper, journal, research and persistence instructions do not

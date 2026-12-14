@@ -1,6 +1,7 @@
-"""One short-lived, fail-closed authority for human display network I/O."""
+"""One time-bounded, fail-closed authority for human display network I/O."""
 
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager, contextmanager
 import json
 import logging
@@ -19,6 +20,9 @@ from .adapters.base import TransportRequest, validate_public_endpoint
 from .ownership import join_owned
 from .transport import PublicTransportError, _DISPLAY_POLICY, _display_ssl_context
 
+
+MAX_DISPLAY_SECONDS = 8 * 60 * 60
+_TRAFFIC_WINDOW_SECONDS = 15 * 60
 
 _WS = {
     "wss://ws.kraken.com/v2": "kraken",
@@ -127,6 +131,7 @@ class DisplayTransport:
         connector=None,
         max_connections: int = 10,
         max_attempts: int = 120,
+        max_subscriptions: int = 960,
         max_http_requests: int = 240,
         max_payload_bytes: int = 256 * 1024 * 1024,
         max_message_bytes: int = 8 * 1024 * 1024,
@@ -141,11 +146,15 @@ class DisplayTransport:
             or set(venues) - set(_WS.values())
         ):
             raise ValueError("unsupported display venues")
-        if type(duration_seconds) is not int or not 1 <= duration_seconds <= 3600:
+        if (
+            type(duration_seconds) is not int
+            or not 1 <= duration_seconds <= MAX_DISPLAY_SECONDS
+        ):
             raise ValueError("invalid display duration")
         for value, ceiling in (
             (max_connections, 10),
             (max_attempts, 120),
+            (max_subscriptions, 960),
             (max_http_requests, 240),
             (max_payload_bytes, 256 * 1024 * 1024),
             (max_message_bytes, 8 * 1024 * 1024),
@@ -165,6 +174,7 @@ class DisplayTransport:
         self._clock, self._sleep = clock, sleep
         self._close_timeout = close_timeout
         self._max_connections, self._max_attempts = max_connections, max_attempts
+        self._max_subscriptions = max_subscriptions
         self._max_http_requests = max_http_requests
         self._max_payload_bytes, self._max_message_bytes = (
             max_payload_bytes,
@@ -177,9 +187,12 @@ class DisplayTransport:
         self._sockets: set[_Socket] = set()
         self._dials: set[asyncio.Task] = set()
         self._opening = 0
-        self._attempts = self._http_requests = self._subscriptions = (
-            self._payload_bytes
-        ) = 0
+        self._attempts = self._http_requests = self._subscriptions = 0
+        self._payload_bytes = 0
+        self._usage_second: int | None = None
+        self._checkpoints: deque[tuple[int, int, int, int, int]] = deque()
+        self._past_attempts = self._past_requests = self._past_bytes = 0
+        self._past_subscriptions = 0
         self._blocked: dict[str, str] = {}
         self._next: dict[tuple[str, str], float] = {}
 
@@ -242,12 +255,54 @@ class DisplayTransport:
                 socket.start_close()
         raise PublicTransportError(reason) from None
 
-    def _charge(self, count: int) -> None:
+    def _advance_window(self) -> None:
+        """Deduct only whole seconds older than the rolling 15-minute window.
+
+        One cumulative checkpoint per active second, never per message. Rounding
+        charges outwards keeps at most 900 checkpoints and grants no early credit.
+        The lifetime totals, deadline, pacing and venue refusals never reset.
+        """
+        if self.duration_seconds <= _TRAFFIC_WINDOW_SECONDS:
+            return
+        second = int(self._clock())
+        if second == self._usage_second:
+            return
+        if self._usage_second is not None:
+            self._checkpoints.append(
+                (
+                    self._usage_second,
+                    self._attempts,
+                    self._http_requests,
+                    self._payload_bytes,
+                    self._subscriptions,
+                )
+            )
+        self._usage_second = second
+        cutoff = second - _TRAFFIC_WINDOW_SECONDS
+        while self._checkpoints and self._checkpoints[0][0] < cutoff:
+            (
+                _,
+                self._past_attempts,
+                self._past_requests,
+                self._past_bytes,
+                self._past_subscriptions,
+            ) = self._checkpoints.popleft()
+
+    def _charge(self, count: int, *, subscription: bool = False) -> None:
         self.check()
-        if count > self._max_payload_bytes - self._payload_bytes:
+        self._advance_window()
+        if (
+            self._payload_bytes - self._past_bytes + count > self._max_payload_bytes
+            or subscription
+            and self._subscriptions - self._past_subscriptions
+            >= self._max_subscriptions
+        ):
             self._terminate("exhausted")
             raise PublicTransportError("exhausted")
+        # Reserve both budgets without yielding; failed writes retain their charge.
         self._payload_bytes += count
+        if subscription:
+            self._subscriptions += 1
 
     async def _pace(self, venue: str, lane: str) -> None:
         self._start()
@@ -343,11 +398,12 @@ class DisplayTransport:
     async def before_http(self, request: TransportRequest) -> None:
         venue = self.validate_http(request)
         await self._pace(venue, "http")
-        if self._http_requests >= self._max_http_requests:
+        self._advance_window()
+        if self._http_requests - self._past_requests >= self._max_http_requests:
             self._terminate("exhausted")
             raise PublicTransportError("exhausted")
-        self._http_requests += 1
         self._charge(len(request.body or b""))
+        self._http_requests += 1
 
     def http_status(self, request: TransportRequest, status: int) -> None:
         venue = self.validate_http(request)
@@ -387,7 +443,8 @@ class DisplayTransport:
         self._charge(count)
 
     def _check_connect_budget(self) -> None:
-        if self._attempts >= self._max_attempts:
+        self._advance_window()
+        if self._attempts - self._past_attempts >= self._max_attempts:
             self._terminate("exhausted")
             raise PublicTransportError("exhausted")
         if self._opening + len(self._sockets) >= self._max_connections:
@@ -592,9 +649,9 @@ class _Socket:
             raise PublicTransportError("blocked") from None
         await self.owner._pace(self.venue, "send")
         self._check_open()
-        self.owner._charge(len(body))
-        if operation == "subscribe":
-            self.owner._subscriptions += 1
+        # Every outgoing application message spends the shared subscription budget,
+        # including heartbeats, unsubscriptions and messages after reconnecting.
+        self.owner._charge(len(body), subscription=True)
         try:
             async with asyncio.timeout(self.owner.remaining_time()):
                 await self.raw.send(payload)

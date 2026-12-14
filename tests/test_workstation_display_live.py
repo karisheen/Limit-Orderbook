@@ -15,6 +15,7 @@ from src.workstation.api import create_app
 from src.workstation.display_profile import DISPLAY_VENUES, DisplayProfile
 from src.workstation.events import RawFrame
 from src.workstation.instruments import Instrument, MetadataSnapshot, OrderConstraints
+from src.workstation.ownership import join_owned
 from src.workstation.runtime import TerminalRuntime
 from tools.display_fixture import AuthoredMarkets
 
@@ -617,6 +618,215 @@ async def test_watch_replacement_shared_owners_and_atomic_invalid_metadata_rejec
             status.reference_count == 1 for status in profile.registry.snapshot()
         )
         assert profile.monitor.snapshot(left["session_id"])["rows"] == []
+
+
+@pytest.mark.asyncio
+async def test_coinbase_busy_owner_fences_both_native_lanes_without_disturbing_shared_quotes():
+    identity = PRODUCTS["coinbase"][0]
+    watches = PRODUCTS["kraken"] + PRODUCTS["coinbase"]
+    raw_frames: list[RawFrame] = []
+    async with display(identity, raw_frames=raw_frames) as (
+        _,
+        profile,
+        runtime,
+        client,
+    ):
+        left = await create(client, identity)
+        left = await post(
+            client,
+            "display/watch",
+            {**action(left), "instrument_ids": list(watches)},
+        )
+        right = await create(client, identity)
+        right = await post(
+            client,
+            "display/watch",
+            {**action(right), "instrument_ids": list(watches)},
+        )
+        for owner in (left, right):
+            await observed(
+                client,
+                owner,
+                lambda item: current_quotes(item, watches) and ready(item),
+            )
+        instruments = profile.resolve(list(watches))
+        (instrument,) = profile.resolve([identity])
+        assert instrument.native_symbol == "BTC-USD"
+        left = await frame_for(client, left)
+        assert_native(left, instrument)
+        await assert_tape(client, left, instrument, raw_frames)
+        assert scopes(profile) == market_scope(identity)
+        leases = {
+            status.key: (
+                status.stream_id,
+                status.connection_epoch,
+                status.reference_count,
+            )
+            for status in profile.registry.snapshot()
+        }
+        assert len(leases) == 2
+        assert {lease[2] for lease in leases.values()} == {2}
+        sockets = frozenset(profile.transport._sockets)
+        assert len(sockets) == 4
+        epochs = quote_epochs(left)
+        assert set(epochs) == set(watches)
+        assert left["monitor"]["connections"] == 2
+        assert left["monitor"]["subscriptions"] == 6
+        attempts = profile.transport.status()["attempts"]
+        quote_attempts = left["monitor"]["attempts"]
+        metadata = {
+            str(item.instrument_id): item.metadata_version for item in instruments
+        }
+        generation = left["generation"]
+        session = runtime.sessions[left["session_id"]]
+        busy_read = None
+        try:
+            async with session.lock:
+                # No new presentation for this owner can replace this completed
+                # cut. Native and quote sockets continue delivering independently.
+                completed_book = left["book"]
+                completed_analytics = left["analytics"]
+                quote_receipts = {
+                    key: int(row["touch"]["received_wall_ns"])
+                    for key, row in quotes(left).items()
+                }
+                busy_read = asyncio.create_task(
+                    observed(
+                        client,
+                        left,
+                        lambda item: (
+                            current_quotes(item, watches)
+                            and all(
+                                int(quotes(item)[key]["touch"]["received_wall_ns"])
+                                > quote_receipts[key]
+                                for key in watches
+                            )
+                        ),
+                    )
+                )
+                # Exercise the real 50 ms owner acquisition deadline, without
+                # asserting wall-clock duration or waiting for a fixed ticker.
+                async with asyncio.timeout(4):
+                    busy = await asyncio.shield(busy_read)
+                assert busy["generation"] == generation
+                assert busy["selection"] == left["selection"]
+                assert busy["book"] == completed_book
+                assert busy["analytics"] == completed_analytics
+                assert not busy["health"]["ready"]
+                assert set(busy["health"]["reasons"]) == {
+                    "owner_busy",
+                    "last_completed_presentation",
+                }
+                (readiness,) = busy["market_readiness"]
+                assert readiness["instrument_id"] == identity
+                for channel in ("book", "trades"):
+                    assert readiness[channel]["state"] == "unavailable"
+                    assert not readiness[channel]["eligible"]
+                    assert "owner_busy" in readiness[channel]["reasons"]
+                    assert (
+                        "last_completed_presentation" in readiness[channel]["reasons"]
+                    )
+                assert current_quotes(busy, watches)
+                assert quote_epochs(busy) == epochs
+                assert {
+                    key: row["metadata_version"] for key, row in quotes(busy).items()
+                } == metadata
+                right = await observed(
+                    client,
+                    right,
+                    lambda item: current_quotes(item, watches) and ready(item),
+                )
+                assert_native(right, instrument)
+                assert quote_epochs(right) == epochs
+                assert profile.resolve(list(watches)) == instruments
+                assert {
+                    status.key: (
+                        status.stream_id,
+                        status.connection_epoch,
+                        status.reference_count,
+                    )
+                    for status in profile.registry.snapshot()
+                } == leases
+                assert frozenset(profile.transport._sockets) == sockets
+                assert profile.transport.status()["attempts"] == attempts
+                assert busy["monitor"]["attempts"] == quote_attempts
+        finally:
+            # Release the owner before joining a failed/cancelled observation.
+            if busy_read is not None:
+                if not busy_read.done():
+                    busy_read.cancel()
+                await join_owned(asyncio.gather(busy_read, return_exceptions=True))
+
+        released_at = time.monotonic_ns()
+        resumed = await observed(
+            client,
+            left,
+            lambda item: (
+                current_quotes(item, watches)
+                and ready(item)
+                and all(
+                    int(row[channel]["last_observed_mono_ns"]) >= released_at
+                    for row in item["market_readiness"]
+                    for channel in ("book", "trades")
+                )
+            ),
+        )
+        assert resumed["generation"] == generation
+        assert resumed["selection"] == left["selection"]
+        assert resumed["health"]["ready"]
+        assert "owner_busy" not in resumed["health"]["reasons"]
+        assert "last_completed_presentation" not in resumed["health"]["reasons"]
+        assert int(resumed["book"]["revision"]) > int(completed_book["revision"])
+        assert resumed["book"]["connection_epoch"] == completed_book["connection_epoch"]
+        assert_native(resumed, instrument)
+        market = await assert_tape(client, resumed, instrument, raw_frames)
+        assert any(
+            not row["trade"]["is_subscription_history"]
+            and int(row["asof"]["receive_mono_ns"]) >= released_at
+            for row in market["trades"]
+        )
+        assert quote_epochs(resumed) == epochs
+        assert frozenset(profile.transport._sockets) == sockets
+        assert {
+            status.key: (
+                status.stream_id,
+                status.connection_epoch,
+                status.reference_count,
+            )
+            for status in profile.registry.snapshot()
+        } == leases
+
+        response = await client.delete("/api/v1/sessions/" + left["session_id"])
+        assert response.status_code == 200
+        assert session.closed and left["session_id"] not in runtime.sessions
+        assert profile.monitor.snapshot(left["session_id"])["rows"] == []
+        right = await observed(
+            client,
+            right,
+            lambda item: current_quotes(item, watches) and ready(item),
+        )
+        assert right["generation"] == generation
+        assert quote_epochs(right) == epochs
+        assert set(quotes(right)) == set(watches)
+        assert {
+            status.key: (
+                status.stream_id,
+                status.connection_epoch,
+                status.reference_count,
+            )
+            for status in profile.registry.snapshot()
+        } == {key: (*lease[:2], 1) for key, lease in leases.items()}
+        assert frozenset(profile.transport._sockets) == sockets
+        assert profile.transport.status()["attempts"] == attempts
+        assert right["monitor"]["attempts"] == quote_attempts
+        response = await client.delete("/api/v1/sessions/" + right["session_id"])
+        assert response.status_code == 200
+        assert right["session_id"] not in runtime.sessions
+        assert profile.registry.snapshot() == ()
+        assert profile.monitor.snapshot(right["session_id"])["rows"] == []
+        assert profile.monitor.snapshot(right["session_id"])["connections"] == 0
+        assert profile.transport.status()["connections"] == 0
+        assert profile.transport.status()["attempts"] == attempts
 
 
 @pytest.mark.asyncio

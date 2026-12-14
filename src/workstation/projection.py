@@ -185,6 +185,7 @@ class RecordingProjection:
             reduction.events,
             self.dedup,
             self.dedup_capacity,
+            recovery=reduction.recovery,
             recorded_events=recorded_events if decoded else events,
         )
 

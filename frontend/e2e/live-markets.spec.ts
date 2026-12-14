@@ -246,66 +246,128 @@ test('discovery filters preserve exact settlement, disabled listings and non-inv
 
 test('price sort compares exact compatible native markets rather than converting settlement units', async ({ display }) => {
   const { page } = display;
-  await openMarkets(page);
-  const directory = markets(page);
-  await directory.getByRole('button', { name: 'Discover all' }).click();
-  await directory.getByLabel('Search instruments').fill('BTC');
-  await directory.getByLabel('Filter quote').selectOption('');
-  await directory.getByRole('button', { name: 'Monitored', exact: true }).click();
-  const usd = [kraken, coinbase];
-  await expect.poll(() => page.locator('tr[data-market-row]').evaluateAll((nodes, ids) =>
-    ids.every(id => {
-      const node = nodes.find(candidate => candidate.getAttribute('data-market-row') === id);
-      return node?.getAttribute('data-quote-state') === 'current'
-        && /^\d+(?:\.\d+)?$/.test(node.querySelector('[data-field="mid"] > strong')?.textContent?.trim() ?? '');
-    }), usd)).toBe(true);
-  const sort = directory.getByRole('button', { name: 'Sort by Mid', exact: true });
-  // Observe the real click before React's delegated handler. Ordering deliberately
-  // holds this cut while later prices move; comparing against a later cut is wrong.
-  const [sortCut] = await Promise.all([
-    sort.evaluate(node => {
-      const cut = Promise.withResolvers<{ id: string; mid: string }[]>();
-      node.addEventListener('click', () => cut.resolve(Array.from(document.querySelectorAll('tr[data-market-row]'), row => ({
-        id: row.getAttribute('data-market-row') ?? '',
-        mid: row.querySelector('[data-field="mid"] > strong')?.textContent?.trim() ?? '',
-      }))), { once: true });
-      return cut.promise;
-    }),
-    sort.click(),
-  ]);
-  const usdRows = sortCut.filter(item => usd.includes(item.id));
-  expect(usdRows).toHaveLength(2);
-  for (const item of usdRows) expect(item.mid).toMatch(/^\d+(?:\.\d+)?$/);
-  const expected = [...usdRows].sort((a, b) => comparePrices(a.mid, b.mid) || a.id.localeCompare(b.id)).map(item => item.id);
-  await expect(directory.getByRole('columnheader').filter({
-    has: page.getByRole('button', { name: 'Sort by Mid', exact: true }),
-  })).toHaveAttribute('aria-sort', 'ascending');
-  await expect.poll(() => page.locator('tr[data-market-row]').evaluateAll((nodes, ids) =>
-    nodes.map(node => node.getAttribute('data-market-row')).filter(id => id !== null && ids.includes(id)), usd)).toEqual(expected);
-  await expect.poll(async () => {
-    const before = await frame(display.api);
-    const native = before.monitor?.rows.find(item => item.instrument_id === kraken);
+  const before = await frame(display.api);
+  expect(before.source).toMatchObject({ id: 'live', mode: 'live', synthetic: true, display_only: true });
+  expect(before.selection.instrument_id).toBe(kraken);
+  type Receipt = Readonly<{
+    session_id: string; generation: string; frame_id: string;
+    instrument_id: string; state: string; epoch: string; received_wall_ns: string;
+    bid: string; ask: string; mid: string; spread: string;
+  }>;
+  const receipts: Receipt[] = [];
+  const cdp = await page.context().newCDPSession(page);
+  // This authored fixture permits only its display socket. Observe Chromium's
+  // receipts without replacing handlers, routing messages or touching app state.
+  cdp.on('Network.webSocketFrameReceived', ({ response }) => {
+    if (response.opcode !== 1) return;
+    // references-v1 interns analytical evidence, not these native monitor fields.
+    const current = JSON.parse(response.payloadData) as Frame & { reference_table?: unknown[] };
+    if (current.version !== '1' || current.type !== 'frame' || !Array.isArray(current.reference_table)
+      || current.session_id !== before.session_id || current.source.id !== 'live'
+      || current.source.mode !== 'live' || !current.source.synthetic || !current.source.display_only) return;
+    const native = current.monitor?.rows.find(item => item.instrument_id === kraken);
     const quote = native?.touch;
-    if (native?.state !== 'current' || !quote?.mid || !quote.bid || !quote.ask || !quote.spread) return false;
-    const rendered = await row(page, kraken).evaluate(node => ({
-      state: node.getAttribute('data-quote-state'),
-      mid: node.querySelector('[data-field="mid"] > strong')?.textContent?.trim(),
-      bid: node.querySelector('[data-field="bid"] > span')?.textContent?.trim(),
-      ask: node.querySelector('[data-field="ask"] > span')?.textContent?.trim(),
-      spread: node.querySelector('[data-field="spread"]')?.textContent?.trim(),
+    if (native?.state !== 'current' || !quote?.mid || !quote.bid || !quote.ask || !quote.spread) return;
+    receipts.push(Object.freeze({
+      session_id: current.session_id, generation: current.generation, frame_id: current.frame_id,
+      instrument_id: native.instrument_id, state: native.state, epoch: String(native.epoch),
+      received_wall_ns: quote.received_wall_ns,
+      bid: quote.bid, ask: quote.ask, mid: quote.mid, spread: quote.spread,
     }));
+    if (receipts.length > 128) receipts.shift();
+  });
+  try {
+    await cdp.send('Network.enable');
+    await openMarkets(page);
+    const directory = markets(page);
+    await directory.getByRole('button', { name: 'Discover all' }).click();
+    await directory.getByLabel('Search instruments').fill('BTC');
+    await directory.getByLabel('Filter quote').selectOption('');
+    await directory.getByRole('button', { name: 'Monitored', exact: true }).click();
+    const usd = [kraken, coinbase];
+    await expect.poll(() => page.locator('tr[data-market-row]').evaluateAll((nodes, ids) =>
+      ids.every(id => {
+        const node = nodes.find(candidate => candidate.getAttribute('data-market-row') === id);
+        return node?.getAttribute('data-quote-state') === 'current'
+          && /^\d+(?:\.\d+)?$/.test(node.querySelector('[data-field="mid"] > strong')?.textContent?.trim() ?? '');
+      }), usd)).toBe(true);
+    const sort = directory.getByRole('button', { name: 'Sort by Mid', exact: true });
+    // Observe the real click before React's delegated handler. Ordering deliberately
+    // holds this cut while later prices move; comparing against a later cut is wrong.
+    const [sortCut] = await Promise.all([
+      sort.evaluate(node => {
+        const cut = Promise.withResolvers<{ id: string; mid: string }[]>();
+        node.addEventListener('click', () => cut.resolve(Array.from(document.querySelectorAll('tr[data-market-row]'), row => ({
+          id: row.getAttribute('data-market-row') ?? '',
+          mid: row.querySelector('[data-field="mid"] > strong')?.textContent?.trim() ?? '',
+        }))), { once: true });
+        return cut.promise;
+      }),
+      sort.click(),
+    ]);
+    const usdRows = sortCut.filter(item => usd.includes(item.id));
+    expect(usdRows).toHaveLength(2);
+    for (const item of usdRows) expect(item.mid).toMatch(/^\d+(?:\.\d+)?$/);
+    const expected = [...usdRows].sort((a, b) => comparePrices(a.mid, b.mid) || a.id.localeCompare(b.id)).map(item => item.id);
+    await expect(directory.getByRole('columnheader').filter({
+      has: page.getByRole('button', { name: 'Sort by Mid', exact: true }),
+    })).toHaveAttribute('aria-sort', 'ascending');
+    await expect.poll(() => page.locator('tr[data-market-row]').evaluateAll((nodes, ids) =>
+      nodes.map(node => node.getAttribute('data-market-row')).filter(id => id !== null && ids.includes(id)), usd)).toEqual(expected);
+    type RenderedQuote = {
+      receipt: { [Field in keyof Receipt]: string | null | undefined };
+      instrument: string | null | undefined; symbol: string | undefined; quote: string | undefined;
+      bidUnit: string | undefined; askUnit: string | undefined;
+    };
+    const sample = (): Promise<RenderedQuote> => row(page, kraken).evaluate(node => {
+      const owner = node.closest('section.live-directory');
+      return {
+        receipt: {
+          session_id: owner?.getAttribute('data-session-id'),
+          generation: owner?.getAttribute('data-generation'),
+          frame_id: owner?.getAttribute('data-frame-id'),
+          instrument_id: node.getAttribute('data-market-row'),
+          state: node.getAttribute('data-quote-state'),
+          epoch: node.getAttribute('data-quote-epoch'),
+          received_wall_ns: node.getAttribute('data-quote-received-ns'),
+          mid: node.querySelector('[data-field="mid"] > strong')?.textContent?.trim(),
+          bid: node.querySelector('[data-field="bid"] > span')?.textContent?.trim(),
+          ask: node.querySelector('[data-field="ask"] > span')?.textContent?.trim(),
+          spread: node.querySelector('[data-field="spread"]')?.textContent?.trim(),
+        },
+        instrument: node.querySelector('[data-instrument-id]')?.getAttribute('data-instrument-id'),
+        symbol: node.querySelector('.live-symbol')?.textContent?.trim(),
+        quote: node.querySelector('[data-field="mid"] > small')?.textContent?.trim(),
+        bidUnit: node.querySelector('[data-field="bid_size"] > span')?.textContent?.trim(),
+        askUnit: node.querySelector('[data-field="ask_size"] > span')?.textContent?.trim(),
+      };
+    });
+    let witness: { rendered: RenderedQuote; receipt: Receipt } | undefined;
+    await expect.poll(async () => {
+      const rendered = await sample();
+      const receipt = receipts.find(item => item.session_id === rendered.receipt.session_id
+        && item.generation === rendered.receipt.generation && item.frame_id === rendered.receipt.frame_id);
+      if (!receipt) return false;
+      witness = { rendered, receipt };
+      return true;
+    }, { message: 'The visible native quote identifies an observed completed display frame' }).toBe(true);
+    // Poll only for an observed frame, never for agreeing values. Once matched,
+    // a wrong epoch, receipt, state or decimal must fail this very DOM cut.
+    expect(witness!.receipt.session_id).toBe(before.session_id);
+    expect(witness!.receipt.generation).toBe(before.generation);
+    expect(witness!.rendered.receipt).toEqual(witness!.receipt);
+    expect(witness!.rendered).toMatchObject({
+      instrument: kraken, symbol: 'BTC/USD', quote: 'USD', bidUnit: 'BTC', askUnit: 'BTC',
+    });
     const after = await frame(display.api);
-    const completed = after.monitor?.rows.find(item => item.instrument_id === kraken);
-    // Bracket the DOM cut with the same completed native quote, not two racing
-    // provider/UI reads. A new receipt or a partial side simply needs a new cut.
-    return before.session_id === after.session_id && before.generation === after.generation
-      && completed?.state === 'current' && completed.epoch === native.epoch
-      && completed.touch?.received_wall_ns === quote.received_wall_ns && rendered.state === 'current'
-      && (['mid', 'bid', 'ask', 'spread'] as const).every(field =>
-        rendered[field] === quote[field] && completed.touch?.[field] === quote[field]);
-  }, { message: 'All four exact visible prices match one completed native quote cut' }).toBe(true);
-  await expect(row(page, binance).locator('[data-field="last"]')).toContainText('—');
-  await expect(row(page, binance).locator('[data-field="mid"]')).toContainText('USDT');
+    expect(after.session_id).toBe(before.session_id);
+    expect(after.generation).toBe(before.generation);
+    expect(after.selection.instrument_id).toBe(kraken);
+    await expect(row(page, binance).locator('[data-field="last"]')).toContainText('—');
+    await expect(row(page, binance).locator('[data-field="mid"]')).toContainText('USDT');
+  } finally {
+    await cdp.detach();
+  }
 });
 
 test('exact primary switches supersede generation, book, actual trades and visible native touch', async ({ display }) => {
@@ -320,6 +382,38 @@ test('exact primary switches supersede generation, book, actual trades and visib
     const native = page.getByRole('group', { name: /^Native primary touch:/ });
     await expect(native).toContainText(id === perpetual ? 'USDT' : id === binance ? 'USDT' : 'USD');
     await expect(page.getByRole('group', { name: 'Native last actual trade', exact: true }).locator('.hero-price-value')).not.toContainText('—');
+    const depth = page.locator('.depth-ladder');
+    await expect(depth.getByTestId('grouped-ladder')).toBeVisible();
+    await expect(depth.getByLabel('Ungrouped native best prices')).toBeVisible();
+    // The grouped cut has its own frontier; require its displayed identity and
+    // valid native touch, not atomic price/as-of equality with the primary frame.
+    await expect.poll(async () => {
+      const shown = await depth.evaluate(node => {
+        const ladder = node.querySelector('[data-testid="grouped-ladder"]');
+        const touch = node.querySelector('.dom-touch-strip');
+        const bid = touch?.querySelector('.bid strong');
+        const ask = touch?.querySelector('.ask strong');
+        return {
+          instrument: ladder?.getAttribute('data-presented-instrument'),
+          generation: ladder?.getAttribute('data-presented-generation'),
+          diagnostic: ladder?.classList.contains('dom-diagnostic') ?? true,
+          bid: bid?.getAttribute('title') ?? '',
+          ask: ask?.getAttribute('title') ?? '',
+          bidText: bid?.textContent?.trim().replaceAll(',', '') ?? '',
+          askText: ask?.textContent?.trim().replaceAll(',', '') ?? '',
+        };
+      });
+      const prices = [shown.bid, shown.ask, shown.bidText, shown.askText];
+      return {
+        instrument: shown.instrument,
+        generation: shown.generation,
+        diagnostic: shown.diagnostic,
+        validTouch: prices.every(price => /^\d+(?:\.\d+)?$/.test(price) && comparePrices(price, '0') > 0)
+          && comparePrices(shown.bid, shown.ask) < 0,
+      };
+    }, { message: `${id} renders current grouped depth and ungrouped native bid/ask` }).toEqual({
+      instrument: id, generation: previous.generation, diagnostic: false, validTouch: true,
+    });
   }
 });
 

@@ -6,9 +6,12 @@ selection, a bounded quote monitor, native book/tape and read-only studies.
 **SYNTHETIC / AUTHORED** means generated inputs, including realistic-looking venue
 names, prices, candles and timestamps—not downloaded or observed market evidence.
 
-Start offline below. The [admission review](admission.md) admits **no provider**;
-its market-request budget remains zero. Software availability, public/no-key APIs
-and operator attestation do not grant provider approval or data-use rights.
+The [offline qualification's admission review](admission.md) admitted **no provider**
+for automated acquisition. It is not a finding that personal viewing requires
+an exchange account. For separately authorized use see
+[human public display](#human-public-use-only-with-independent-permission).
+Software availability, public/no-key APIs and operator attestation do not grant
+provider approval or data-use rights.
 See [design research and source credits](research.md) and the
 [qualification record](qualification.md) for measured costs, recovery and
 tested limits. Neither is permission to connect.
@@ -112,8 +115,15 @@ Freshness is lane-specific: touch and derivative context age independently and
 expire after **five seconds** without qualifying observations. Browser residence
 also ages displayed quotes. Connecting, waiting, stale, recovering, blocked and
 unavailable states withhold unusable prices; an ACK or open socket is not freshness.
-Read the reason and epoch, not just color. Reconnection cannot repair missing tape
-or depth history.
+Coinbase and Kraken heartbeats attest transport, not a fresh quote, checked depth
+or genuine trade. `owner_busy; last_completed_presentation` means a held diagnostic
+snapshot, not fresh evidence or proof of a feed gap. Terminal recovery requires
+fresh native book/trade readiness independently of quote recovery.
+Read the reason and epoch, not just color. The quote monitor stops after four
+consecutive failures; a minute of uninterrupted fresh quotes clears that streak,
+not a venue refusal. An unusable Coinbase ticker batch withdraws its affected
+quotes until valid replacements arrive; it does not qualify or invalidate the
+independent native book. Reconnection cannot repair missing tape or depth history.
 
 The display starts with a **1m** price interval. **Auto / Ticker history** is
 exact-primary exchange-time OHLCV for the live source (authored candles in this
@@ -132,14 +142,26 @@ a second tab is another owner, not a second allowance. A rejected watch replacem
 does not silently trim or replace the accepted scope.
 
 The transport budget is shared by metadata, quotes, primary analytics and candle
-requests within this service: **10 concurrent connections, 120 connection attempts,
-240 HTTP requests and 256 MiB charged payload**, with an **8 MiB transport-message
-ceiling** (quote payloads have a stricter 1 MiB ceiling). These are local ceilings,
-not provider-granted quotas, a capacity target or an allowance for other processes.
-Provider rules may be stricter. More analytical comparisons consume the same budget.
+requests within this service: **10 in-flight plus active WebSocket connections**
+and, over the trailing **900 seconds**, **120 WebSocket dial attempts, 960
+subscription messages, 240 HTTP request starts and 256 MiB charged application
+payload**. Subscription messages include heartbeat subscriptions and reconnect
+resubscriptions, charged before send—not active logical subscriptions. The 960
+ceiling is 120 dials × an eight-message mean allowance for multi-topic subscribers,
+not eight messages guaranteed per dial; provider pacing still applies.
+Individual transport messages are limited to **8 MiB**, quote payloads to **1 MiB**.
+These are local ceilings, not provider-granted quotas, a capacity target or an
+allowance for other processes. More analytical comparisons consume the same budget.
 
-Default acquisition lifetime is **900 seconds**; `--duration-seconds` accepts
-**1–3600**. Expiry/exhaustion closes acquisition and withdraws live quotes,
+Personal display defaults to **one hour**; authored feeds default to **15 minutes**.
+Choose `--duration-seconds 14400` for a four-hour watch or another value from
+**1–28800** (eight hours maximum). The clock starts with the first acquisition,
+including public metadata. Close the last live tab to release its feeds; Ctrl-C
+stops the service early. Traffic counters, including `budget.subscriptions`, are
+cumulative, but only the last 15 minutes count toward the traffic caps, rounded
+conservatively to whole seconds; there is no periodic reset of the full allowance.
+No traffic credit restores a denial, renews the clock or reopens an
+exhausted session. Expiry/exhaustion closes acquisition and withdraws live quotes,
 charts and studies; the page may remain open. Use **Data source** to continue
 in offline demo or a registered replay. Switching tabs, reconnecting, selecting a
 market or returning from demo does not renew that service budget. Do not repeatedly
@@ -185,8 +207,9 @@ state is not a forensic guarantee against OS/browser artifacts.
 ## Human public use: only with independent permission
 
 **Do not run a public launch under this guide's authority.** First resolve current
-personal API/display rights, location/account eligibility, derivative and transient
-analytics rights, and any prior written consent for **every named venue**. Review
+personal API/display rights, location and any applicable account requirements,
+product-specific and transient analytics rights, and any required prior written
+consent for **every named venue**. Review
 [admission](admission.md), including its Coinbase AI-use restriction and unresolved
 provider terms. Its proposed two-request snapshot scope is **not** permission for
 this streaming/analytics service. No credential, no-key access or confirmation flag
@@ -204,11 +227,53 @@ Only a human independently allowed to run this actual scope may replace
 This is an argument template, not a standalone command or permission grant.
 `VENUE` must be `kraken`, `coinbase`, `binance-us` or `hyperliquid`; repeat
 `--authorized-venue` only for separately permitted venues. `EXACT_ID` is the full
-native identity, never a base-symbol alias. The chosen venues authorize service
+native identity, never a base-symbol alias. The chosen venues constrain local service
 scope including metadata discovery, eligible BTC/ETH/SOL starter quote watches,
 the primary book/trades and requested candles—not just a single price snapshot.
 Do not combine these public options with `--authored`. The UI and startup label
 identify operator-attested personal display, **not provider approval**.
+
+For an eligible private operator with independent permission for **both Coinbase
+Advanced and Kraken spot USD** and this scope, the four-hour example below starts
+on Coinbase BTC-USD from a prebuilt checkout. Open **http://127.0.0.1:8027/** in a
+private window. The starter quote scope is BTC, ETH and SOL on those two venues;
+primary book/tape readiness remains separate. No keys, account operations or
+derivatives subscriptions are involved. This is an attended operator example,
+not authorization for an assistant, unattended acquisition or a new qualification.
+
+```sh
+env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
+  "$PWD/.venv/bin/python" -B -m src.workstation.cli display \
+  --authorized-venue coinbase --authorized-venue kraken \
+  --primary coinbase:advanced-trade:spot:BTC-USD \
+  --confirm-personal-display --duration-seconds 14400 --port 8027
+```
+
+Coinbase documents [public ticker, level2 and individual trade channels](https://docs.cdp.coinbase.com/coinbase-business/advanced-trade-apis/websocket/websocket-channels).
+Its [Market Data Terms](https://www.coinbase.com/legal/market_data) §2 describe
+conditional personal use, not a blanket grant. Keep the display and all derived charts
+private. Do not use the data for AI or automated-system development or validation,
+benchmarks, generic or fair-value prices, or financial valuations. A native
+bid/ask midpoint is a description of that book, not a valuation. Account-based
+services have separate conditions; other agreements and local restrictions
+can still apply. This example grants no permission to redistribute data,
+capture a dataset, or provide a service for other users.
+
+Kraken's [own-code examples](https://docs.kraken.com/exchange/guides/general/examples)
+document writing API clients; they must be read alongside
+[Global Terms §§8–9](https://www.kraken.com/legal/global-terms), not as approval
+of this application or a resolution of applicable consent requirements.
+Authenticated/account and trading restrictions are distinct from personal public
+display: neither assume account eligibility is required for every public quote
+nor infer that no-key access removes data-use, location or application restrictions.
+
+The separate personal observation was limited to simultaneous **Coinbase Advanced
+and Kraken BTC/ETH/SOL spot USD quotes**. Coinbase BTC-USD primary book/tape was
+observed eligible intermittently; this is neither a continuing guarantee nor
+evidence of Kraken native analytical readiness. Earlier authored QA and its frozen
+qualification remain synthetic software evidence, not this personal observation
+or provider qualification. No new unattended access, probes or acquisition are
+authorized by documenting either.
 
 No ordinary `serve --network` workaround is suggested or authorized. PR10.1,
 Phase V, capture/retention and live qualification remain separately gated. Existing

@@ -1,4 +1,36 @@
-import type { GroupedLevel } from './api';
+import type { Frame, GroupedLadder, GroupedLevel } from './api';
+import { displayedChannel } from './market-watchlist';
+
+type DepthFrame = Pick<Frame, 'session_id' | 'generation' | 'selection' | 'status' | 'health' | 'book' | 'market_readiness'>;
+
+/** A grouped query cannot qualify a retained presentation or borrow ticker/trade freshness. */
+export function liveDepthStatus(data: GroupedLadder | null, frame: DepthFrame | null, connected: boolean, receivedAt: number | null, now: number, busy = false): string | null {
+  if (!connected) return 'Disconnected';
+  if (busy || frame?.health.reasons.some(reason => reason === 'owner_busy' || reason === 'last_completed_presentation')) return 'Presentation busy';
+  if (!frame || receivedAt === null) return 'Waiting for live frame';
+  const readiness = frame.market_readiness?.find(row => row.instrument_id === frame.selection.instrument_id && row.role === 'primary');
+  const book = displayedChannel(readiness?.book, true, receivedAt, now);
+  if (book?.state === 'stale') return 'Book stale';
+  if (!book || book.last_observed_mono_ns === null) return 'Waiting for book';
+  if (!frame.health.ready || ['loading', 'seeking', 'unavailable', 'error'].includes(frame.status)
+    || !book.eligible || book.state !== 'current' || book.reasons.includes('rest_snapshot_fallback')
+    || !frame.book || frame.book.instrument_id !== frame.selection.instrument_id
+    || !frame.book.asof.session_id
+    || frame.book.metadata_version && frame.book.metadata_version !== frame.selection.metadata_version
+    || book.age_ns === null || !/^\d+$/.test(book.age_ns) || !/^\d+$/.test(book.last_observed_mono_ns)) return 'Book unqualified';
+  if (!data) return 'Waiting for grouped depth';
+  if (!data.eligible || !data.asof) return 'Ladder unqualified';
+  // Native book identity is shared across document owners; owner fencing stays
+  // in useMarketView while grouped depth must match this frame's native source.
+  if (data.generation !== frame.generation || data.instrument_id !== frame.selection.instrument_id
+    || data.asof.session_id !== frame.book.asof.session_id) return 'Different selection';
+  if (!book.clock_id || data.asof.clock_id !== book.clock_id || frame.book.asof.clock_id !== book.clock_id) return 'Different clock';
+  if (!/^\d+$/.test(data.asof.receive_mono_ns)) return 'Ladder time unavailable';
+  // Newer independent queries must not rejuvenate frame evidence; older cuts
+  // add their same-clock lag to the book age, already aged by browser residence.
+  const lag = BigInt(book.last_observed_mono_ns) - BigInt(data.asof.receive_mono_ns);
+  return BigInt(book.age_ns) + (lag > 0n ? lag : 0n) >= 5_000_000_000n ? 'Ladder stale' : null;
+}
 
 // Bounded decimal projection, like the chart's local-origin projector. Economic
 // strings remain native; Number is used only after a bounded pixel ratio exists.

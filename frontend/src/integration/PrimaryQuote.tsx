@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import type { Metric, Reference } from '../api';
 import { venueLabel } from '../format';
-import { displayedChannel, observationAge } from '../market-watchlist';
+import { channelPresentation, displayedChannel, observationAge } from '../market-watchlist';
 import { compareDecimal, quoteAt, quoteAge, quoteConnected } from '../quote-model';
 import { useQuoteTime } from '../useQuoteTime';
 import { useNativeTerminal } from './NativeContext';
@@ -65,15 +65,16 @@ export function PrimaryQuote({ children }: { children: ReactNode }) {
   const hasContext = instrument?.market_type === 'perpetual' || context?.mark !== undefined
     || context?.oracle !== undefined || context?.index !== undefined;
   const quote = instrument?.quote.ticker ?? 'Unknown unit';
-  const state = !connected ? 'disconnected' : !available ? 'unavailable' : trades?.state ?? 'waiting';
-  const touchState = !connected ? 'disconnected' : !available ? 'unavailable' : book?.state ?? 'waiting';
+  const presentation = { connected, unavailable: !available, healthReasons: frame?.health.reasons };
+  const tradePresentation = channelPresentation(trades, 'trades', presentation);
+  const bookPresentation = channelPresentation(book, 'book', presentation);
 
   return <section className="hero hero-native" aria-label="Session statistics" tabIndex={0}>
     <div className="hero-main" tabIndex={0} role="group" aria-label="Native last actual trade"
       title="Latest admitted non-history trade for the selected native market. Age uses native receive observation plus browser residency, not exchange-to-screen latency.">
       <span className="hero-last-label">Last trade</span>
       <span className="hero-price-value">{last ?? '—'} <small>{quote}</small></span>
-      <span className="hero-freshness" data-state={last ? 'current' : state}>{last ? observationAge(trades?.age_ns ?? null) : state === 'current' ? 'trade unavailable' : state}</span>
+      <span className="hero-freshness" data-state={last ? 'current' : tradePresentation.state} title={tradePresentation.detail}>{last ? observationAge(trades?.age_ns ?? null) : tradePresentation.state === 'current' ? 'trade unavailable' : tradePresentation.summary}</span>
     </div>
     <div className="hero-touch" tabIndex={0} role="group"
       aria-label={`Native primary touch${instrument ? `: ${venueLabel(instrument.venue)} ${instrument.native_symbol}` : ''}${validTouch ? '' : '; touch unavailable'}`}>
@@ -81,7 +82,7 @@ export function PrimaryQuote({ children }: { children: ReactNode }) {
       <span className="hero-touch-side" data-side="ask"><span>Ask</span><strong>{ask ?? '—'}</strong></span>
       <span className="hero-touch-side" data-side="spread"><span>Spread</span><strong>{spread ?? '—'}</strong></span>
       <small>{quote}</small>
-      <span className="hero-freshness" data-state={validTouch ? 'current' : touchState} title="Age of qualified native book evidence, including browser residency">{validTouch ? observationAge(book?.age_ns ?? null) : touchState === 'current' ? 'touch unavailable' : touchState}</span>
+      <span className="hero-freshness" data-state={validTouch ? 'current' : bookPresentation.state} title={`${bookPresentation.detail}. Age of qualified native book evidence, including browser residency`}>{validTouch ? observationAge(book?.age_ns ?? null) : bookPresentation.state === 'current' ? 'touch unavailable' : bookPresentation.summary}</span>
     </div>
     {hasContext && <div className="hero-context" role="group" aria-label="Separate venue reference prices" tabIndex={0}>
       {(['mark', 'oracle', 'index'] as const).map(name => <span className="hero-context-price" key={name}>

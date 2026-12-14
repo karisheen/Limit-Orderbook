@@ -111,8 +111,8 @@ Offline fixture success is not live-feed validation.
 
 ### Display-only development boundary
 
-Phase IV.6 uses the existing production frontend and native API, not a separate
-browser feed client. See the [operator guide](live-display/README.md),
+The display profile uses the existing production frontend and native API, not a
+separate browser feed client. See the [operator guide](live-display/README.md),
 [research](live-display/research.md), [admission](live-display/admission.md) and
 [wire contract](API.md#display-only-profile). With locked dependencies and
 production assets already prepared, the offline development launch is:
@@ -126,7 +126,31 @@ is `live`. Development must stay on numeric loopback with one document owner;
 no provider requests, credentials, capture, orders, real-data screenshots or
 telemetry. The distinct operator-attested path is not a development shortcut
 or provider consent. Ordinary `serve --network` and live qualification remain
-blocked by their earlier admission requirements.
+blocked by their earlier admission requirements. Personal public display and
+authenticated account/trading permissions must not be conflated. The
+[eligible four-hour operator example](live-display/README.md#human-public-use-only-with-independent-permission)
+and limited personal observation are separate from earlier authored QA:
+simultaneous Coinbase Advanced/Kraken BTC/ETH/SOL spot USD quotes and intermittent
+Coinbase BTC-USD primary book/tape eligibility do not qualify Kraken native
+analytics or guarantee continued availability. No new unattended access is authorized.
+
+The shared transport authority caps 10 in-flight plus active WebSockets and,
+per trailing 900 seconds, 120 dials, 960 subscription messages, 240 HTTP starts
+and 256 MiB charged application payload. `DisplayTransport` accepts
+`max_subscriptions=960`, lowerable for authored tests. Charge before send,
+including heartbeat subscriptions and reconnects, separately from active logical
+subscriptions; retain protocol pacing. The 960 ceiling is 120 × eight mean
+messages for multi-topic subscribers, not a per-dial grant. Keep
+`budget.subscriptions` cumulative and never reset stale credit wholesale.
+Preserve 8 MiB transport/1 MiB quote message limits, four owners, 48 watches per
+owner and 64 distinct aggregate watches. Public/authored defaults are 3600/900
+seconds with an explicit maximum of 28800; aged-out traffic cannot reopen an
+expired, exhausted or denied authority.
+
+Coinbase/Kraken heartbeat controls attest transport, not fresh checked depth or
+genuine trades. Quote recovery does not establish native book/tape eligibility;
+`owner_busy` cached presentation is diagnostic, not recovery evidence.
+Keep the frozen authored baseline and earlier qualification unchanged.
 
 Display HTTP routes enforce the restricted capability set and no-store policy
 independently of frontend navigation. Restrictions also apply after switching
@@ -203,9 +227,9 @@ forwarded. Sources must positively identify as synthetic. No public provider
 requests, capture, orders, persistent preference injection or app-state patches
 belong in this procedure. `summary.json` is a private receipt of observations,
 errors and cleanup, not raw market payloads; keep output outside git. The
-temporary runtime is removed during cleanup. The
-[admission decision](live-display/admission.md) still permits zero provider
-market requests.
+temporary runtime is removed during cleanup. This authored procedure retains
+the [earlier admission decision's](live-display/admission.md) zero-provider-request
+scope; it is not a current personal-display traffic allowance.
 
 Interpret the receipt narrowly:
 

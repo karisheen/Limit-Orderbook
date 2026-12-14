@@ -145,7 +145,7 @@ class DisplayProfile:
         venues: tuple[str, ...],
         primary: str,
         *,
-        duration_seconds: int = 900,
+        duration_seconds: int | None = None,
         fixture: _Fixture | None = None,
     ) -> None:
         if (
@@ -160,8 +160,6 @@ class DisplayProfile:
         ):
             raise ValueError("display requires distinct explicitly admitted venues")
         _native_identity(primary, venues)
-        if type(duration_seconds) is not int or not 1 <= duration_seconds <= 3600:
-            raise ValueError("display duration must be 1..3600 seconds")
         self.primary: str = primary
         self.synthetic: bool = fixture is not None
         self.venues = venues
@@ -173,6 +171,8 @@ class DisplayProfile:
         self._close_task: asyncio.Task[None] | None = None
         self._eligible: dict[str, Instrument] = {}
         self.starter_ids: tuple[str, ...] = ()
+        if duration_seconds is None:
+            duration_seconds = 900 if self.synthetic else 3600
         self.transport: DisplayTransport = DisplayTransport(
             venues,
             duration_seconds=duration_seconds,
