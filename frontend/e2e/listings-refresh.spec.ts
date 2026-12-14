@@ -48,6 +48,9 @@ test('explicit listing refresh releases its owner before native discovery and pr
   });
   page.on('response', response => {
     if (response.request().method() === 'DELETE' && response.ok()) requests.push(`RELEASED ${new URL(response.url()).pathname}`);
+    if (response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/display/listings' && response.ok()) {
+      requests.push('LISTINGS UPDATED');
+    }
   });
   await page.getByRole('button', { name: 'Browse markets', exact: true }).click();
   let directory = page.getByRole('dialog', { name: 'Market directory', exact: true });
@@ -89,6 +92,8 @@ test('explicit listing refresh releases its owner before native discovery and pr
   requests.length = 0;
   const updated = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/display/listings'
     && response.request().method() === 'POST');
+  const replacementCreated = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/sessions'
+    && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Refresh and reconnect', exact: true }).click();
   const response = await updated;
   expect(response.ok()).toBe(true);
@@ -99,21 +104,54 @@ test('explicit listing refresh releases its owner before native discovery and pr
   expect(result.total).toBeGreaterThanOrEqual(result.active);
   await expect(page.locator('.status')).toHaveText('Local transport: Connected');
   await expect(page.locator('header.market-context')).toHaveAttribute('data-primary-instrument', hypeSpot);
-  const refreshed = await currentFrame(api);
+  const creationResponse = await replacementCreated;
+  expect(creationResponse.ok()).toBe(true);
+  const admitted = await creationResponse.json() as Frame;
+  expect(admitted.session_id).not.toBe(selected.session_id);
+  expect(admitted.selection.instrument_id).toBe(hypeSpot);
+  let refreshed!: Frame;
+  await expect.poll(async () => {
+    refreshed = await currentFrame(api);
+    // Missing evidence may settle; a populated foreign identity must fail on
+    // this very cut below, not disappear inside a readiness retry.
+    if (refreshed.session_id !== admitted.session_id || refreshed.generation !== admitted.generation ||
+      refreshed.selection.instrument_id !== hypeSpot ||
+      refreshed.book && refreshed.book.instrument_id !== hypeSpot ||
+      refreshed.analytics && refreshed.analytics.instrument_id !== hypeSpot) return true;
+    const readiness = refreshed.market_readiness?.find(item => item.instrument_id === hypeSpot && item.role === 'primary');
+    return Boolean(refreshed.book?.bids.length && refreshed.book.asks.length &&
+      refreshed.analytics?.tape.some(print => !print.trade.is_subscription_history) &&
+      readiness?.book.state === 'current' && readiness.book.eligible &&
+      readiness.trades.state === 'current' && readiness.trades.eligible);
+  }, { message: 'The new exact HYPE spot owner publishes eligible native book and actual tape in one generation' }).toBe(true);
   expect(refreshed.session_id).not.toBe(selected.session_id);
+  expect(refreshed.session_id).toBe(admitted.session_id);
+  expect(refreshed.generation).toBe(admitted.generation);
+  expect(refreshed.source).toMatchObject({ id: selected.source.id, mode: 'live', display_only: true });
   expect(refreshed.selection.instrument_id).toBe(hypeSpot);
   expect(refreshed.book?.instrument_id).toBe(hypeSpot);
+  expect(refreshed.book!.bids.length).toBeGreaterThan(0);
+  expect(refreshed.book!.asks.length).toBeGreaterThan(0);
+  expect(refreshed.analytics?.instrument_id).toBe(hypeSpot);
+  expect(refreshed.analytics!.tape.some(print => !print.trade.is_subscription_history)).toBe(true);
+  expect(refreshed.market_readiness?.find(item => item.instrument_id === hypeSpot && item.role === 'primary')).toMatchObject({
+    book: { state: 'current', eligible: true }, trades: { state: 'current', eligible: true },
+  });
   const watches = refreshed.monitor!.rows.map(row => row.instrument_id);
   for (const starter of starters) expect(watches).toContain(starter);
   expect(watches).not.toContain(extraWatch);
   expect(refreshed.budget!.remaining_seconds).toBeLessThanOrEqual(selected.budget!.remaining_seconds);
   const released = requests.indexOf(`RELEASED /api/v1/sessions/${selected.session_id}`);
   const listingPost = requests.indexOf('POST /api/v1/display/listings');
-  const freshMetadata = requests.indexOf('GET /api/v1/instruments');
+  const listingConfirmed = requests.indexOf('LISTINGS UPDATED');
+  const freshDirectory = requests.indexOf('GET /api/v1/sources', listingConfirmed + 1);
+  const freshMetadata = requests.indexOf('GET /api/v1/instruments', listingConfirmed + 1);
   const replacement = requests.indexOf('POST /api/v1/sessions');
   expect(released).toBeGreaterThanOrEqual(0);
   expect(listingPost).toBeGreaterThan(released);
-  expect(freshMetadata).toBeGreaterThan(listingPost);
+  expect(listingConfirmed).toBeGreaterThan(listingPost);
+  expect(freshDirectory).toBeGreaterThan(listingConfirmed);
+  expect(freshMetadata).toBeGreaterThan(freshDirectory);
   expect(replacement).toBeGreaterThan(freshMetadata);
   expect(requests.filter(item => item === `DELETE /api/v1/sessions/${selected.session_id}`)).toHaveLength(1);
   expect(requests.filter(item => item === 'POST /api/v1/display/listings')).toHaveLength(1);
