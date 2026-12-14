@@ -671,7 +671,6 @@ class _Market:
                     "channel": channel,
                     "data": {
                         "coin": lane.symbol,
-                        "time": ns // 1_000_000,
                         "ctx": ctx,
                     },
                 }

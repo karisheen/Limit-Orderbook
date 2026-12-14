@@ -709,11 +709,12 @@ def test_missing_published_last_is_not_filled_from_midpoint_or_previous_quote(
 
 
 @pytest.mark.parametrize("missing_side", [0, 1, None])
+@pytest.mark.parametrize("stamp", [0, 1700000000123])
 def test_hyperliquid_nullable_sides_do_not_fabricate_other_side_last_or_mid(
     missing_side: int | None,
 ):
     protocol = QuoteProtocol((_instrument("hyperliquid"),))
-    message = _message("hyperliquid")
+    message = _message("hyperliquid", time=stamp)
     (first,) = _decode(protocol, message)
     assert first.values["mid"] == "101"
     sides = message["data"]["bbo"]
@@ -729,6 +730,7 @@ def test_hyperliquid_nullable_sides_do_not_fabricate_other_side_last_or_mid(
         )
     (update,) = _decode(protocol, message)
     assert update.lane == "touch"
+    assert update.exchange_ns == stamp * 1_000_000
     assert update.values == expected
 
 
