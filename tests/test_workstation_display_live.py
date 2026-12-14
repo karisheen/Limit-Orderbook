@@ -466,7 +466,16 @@ async def test_four_venue_starters_are_independent_of_exact_native_depth_tape_an
     ):
         frame = await create(client, PRODUCTS[venue][0])
         frame = await observed(
-            client, frame, lambda item: current_quotes(item) and ready(item)
+            client,
+            frame,
+            lambda item: (
+                current_quotes(item)
+                and ready(item)
+                and all(
+                    quotes(item)[identity]["context"] is not None
+                    for identity in PRODUCTS["hyperliquid"]
+                )
+            ),
         )
         assert set(profile.starter_ids) == STARTERS
         assert len(profile.starter_ids) <= 16
@@ -487,6 +496,18 @@ async def test_four_venue_starters_are_independent_of_exact_native_depth_tape_an
             assert assert_price(row["touch"]["bid"], instrument) < assert_price(
                 row["touch"]["ask"], instrument
             )
+            if instrument.venue == "hyperliquid":
+                touch, context = row["touch"], row["context"]
+                assert touch["channel"] == "bbo"
+                assert int(touch["exchange_ns"]) > 0
+                assert int(touch["exchange_ns"]) % 1_000_000 == 0
+                assert int(touch["received_wall_ns"]) > 0
+                assert "last" not in touch
+                assert context["channel"] == "activeAssetCtx"
+                assert context["exchange_ns"] is None
+                assert int(context["received_wall_ns"]) > 0
+                assert Decimal(context["mark"]) > 0
+                assert not {"bid", "ask", "last", "mid"} & context.keys()
         for identity in PRODUCTS[venue]:
             if frame["selection"]["instrument_id"] != identity:
                 generation = int(frame["generation"])

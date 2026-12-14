@@ -442,7 +442,8 @@ class QuoteProtocol:
                     fields[side] = level["px"]
                     fields[f"{side}_size"] = level["sz"]
                     nonnegative_int(level["n"], "quote order count")
-            return [_touch(instrument, "bbo", _milliseconds(data.get("time")), fields)]
+            stamp = nonnegative_int(data["time"], "quote time") * 1_000_000
+            return [_touch(instrument, "bbo", stamp, fields)]
         expected = (
             "activeSpotAssetCtx"
             if instrument.market_type == "spot"
@@ -477,7 +478,7 @@ class QuoteProtocol:
                 str(instrument.instrument_id),
                 "context",
                 expected,
-                _milliseconds(data.get("time")),
+                None,
                 values,
             )
         ]

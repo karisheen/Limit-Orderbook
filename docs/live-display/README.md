@@ -281,3 +281,40 @@ Phase V, capture/retention and live qualification remain separately gated. Exist
 [auction owner guide](../trader-first-terminal/README.md) and
 [full operating manual](../QUICKSTART.md) remain available; their recording, Paper,
 journal and research execution workflows are not features of this display profile.
+
+### Hyperliquid scope and operator note
+
+**Not enabled for US personal display in this review.** The
+[adapter guide](../ADAPTER_HYPERLIQUID.md) explains native instruments and protocol limits.
+Named catalog/display discovery uses only `spotMeta` and `meta`; missing
+`collateralToken` fails closed (the official metadata example does not guarantee it).
+Ordinary discovery retains a historical fallback, not allowed for named/display use.
+
+If independently permitted, three default BTC/ETH/SOL perpetual watches add
+**one quote socket, six topics** (`bbo` plus `activeAssetCtx` per instrument).
+A Hyperliquid primary adds **two sockets/topics**, book and trades.
+**Add context** adds analytical context and deprecated WebSocket `allMids`;
+it is not a lightweight watch. The quote monitor budgets one ping every 30 seconds.
+Neither pongs nor acknowledgements refresh a quote, book, trade or reference price.
+The [per-IP limits](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits)
+cover other clients too: two-second dial spacing reaches **30 attempts/minute**,
+not spare capacity or IP-wide authority. Keep shared budgets and refusal handling;
+no rapid restarts to reset accounting or retry a denied provider.
+
+The **15 June 2026** [Terms](https://app.hyperliquid.xyz/terms) preface and
+§§1.1, 1.6, 1.9 and 3.1.5 are legal references, not instructions to open the app.
+The US restriction includes Texas and covers access to the **Interface**, even
+without trading. The terms distinguish that website from the blockchain. The
+[public API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api.md)
+requires no key for these feeds, and the [historical-data guide](https://hyperliquid.gitbook.io/hyperliquid-docs/historical-data.md)
+even suggests using the API to collect additional datasets. Neither resolves whether
+the Interface restriction extends to independent US clients of the hosted API.
+Recording remains outside display mode.
+
+The [official API FAQ](https://hyperliquid.gitbook.io/hyperliquid-docs/support/faq/building-on-hyperliquid/i-have-api-related-questions.md)
+directs questions to **#api-traders**, not support tickets. Request applicable authoritative
+terms for an independent client's US use of Hyperliquid-hosted public API metadata
+(`spotMeta`/`meta`), the three perpetual quote watches, selected book/trades, chart/candle
+history and optional reference/context analytics, solely for personal transient viewing,
+with no credentials, capture, redistribution, AI use or orders. A question or technical
+access is not permission; the operator must independently resolve this exact scope.

@@ -709,11 +709,13 @@ def test_missing_published_last_is_not_filled_from_midpoint_or_previous_quote(
 
 
 @pytest.mark.parametrize("missing_side", [0, 1, None])
+@pytest.mark.parametrize("stamp", [0, 1700000000123])
 def test_hyperliquid_nullable_sides_do_not_fabricate_other_side_last_or_mid(
     missing_side: int | None,
+    stamp: int,
 ):
     protocol = QuoteProtocol((_instrument("hyperliquid"),))
-    message = _message("hyperliquid")
+    message = _message("hyperliquid", time=stamp)
     (first,) = _decode(protocol, message)
     assert first.values["mid"] == "101"
     sides = message["data"]["bbo"]
@@ -729,7 +731,90 @@ def test_hyperliquid_nullable_sides_do_not_fabricate_other_side_last_or_mid(
         )
     (update,) = _decode(protocol, message)
     assert update.lane == "touch"
+    assert update.exchange_ns == stamp * 1_000_000
     assert update.values == expected
+
+
+@pytest.mark.parametrize(
+    "clock",
+    [
+        {},
+        {"time": None},
+        {"time": True},
+        {"time": -1},
+        {"time": "0"},
+        {"time": 0.5},
+        {"time": []},
+        {"time": {}},
+    ],
+)
+def test_hyperliquid_bbo_requires_native_clock_without_mutating_dedup(clock):
+    protocol = QuoteProtocol((_instrument("hyperliquid"),))
+    original = _message("hyperliquid", time=0)
+    (first,) = _decode(protocol, original)
+    assert first.exchange_ns == 0
+    message = _message("hyperliquid")
+    message["data"]["bbo"][0]["px"] = "101"
+    del message["data"]["time"]
+    message["data"].update(clock)
+    with pytest.raises(ValueError):
+        _decode(protocol, message)
+    assert _decode(protocol, original) == ()
+    message["data"]["time"] = 0
+    (corrected,) = _decode(protocol, message)
+    assert corrected.exchange_ns == 0
+    assert corrected.values["bid"] == "101"
+    assert _decode(protocol, message) == ()
+
+
+@pytest.mark.parametrize(
+    ("symbol", "channel"),
+    [("BTC", "activeAssetCtx"), ("@1", "activeSpotAssetCtx")],
+)
+@pytest.mark.parametrize(
+    "extension",
+    [
+        {},
+        {"time": 0},
+        {"time": 1700000000123},
+        {"time": None},
+        {"time": "not-a-clock"},
+    ],
+)
+def test_hyperliquid_context_extensions_never_supply_clock_or_refresh_content(
+    symbol,
+    channel,
+    extension,
+):
+    protocol = QuoteProtocol((_instrument("hyperliquid", symbol),))
+    message = {
+        "channel": channel,
+        "data": {
+            "coin": symbol,
+            "ctx": {
+                "markPx": "100.123456",
+                "midPx": None,
+                "prevDayPx": "99",
+                "dayNtlVlm": "123",
+                "dayBaseVlm": "4",
+            },
+            **extension,
+        },
+    }
+    (context,) = _decode(protocol, message)
+    assert context.channel == channel
+    assert context.lane == "context"
+    assert context.exchange_ns is None
+    assert context.values == {"mark": "100.123456"}
+    message["data"]["time"] = 1700000000124
+    assert _decode(protocol, message) == ()
+    del message["data"]["time"]
+    message["data"]["ctx"]["midPx"] = "100.5"
+    assert _decode(protocol, message) == ()
+    message["data"]["ctx"]["markPx"] = "101.123456"
+    (changed,) = _decode(protocol, message)
+    assert changed.exchange_ns is None
+    assert changed.values == {"mark": "101.123456"}
 
 
 def test_hyperliquid_context_preserves_missing_zero_and_non_book_precision():
