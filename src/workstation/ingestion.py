@@ -9,6 +9,7 @@ releasing ownership.
 
 import asyncio
 from collections import OrderedDict
+from concurrent.futures import Executor
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 import random
@@ -358,6 +359,7 @@ class FeedSupervisor:
         http_fetch=_fetch_snapshot,
         trade_dedup: OrderedDict[tuple[str, str, str, str], None] | None = None,
         retry_deadlines: dict[tuple[SubscriptionKey, str, str], float] | None = None,
+        display_book_executor: Executor | None = None,
     ):
         if (key.venue, key.api_family, key.instrument_id) != (
             instrument.venue,
@@ -371,6 +373,7 @@ class FeedSupervisor:
         self.callbacks = callbacks or FeedCallbacks()
         self.config = config or SupervisorConfig()
         self.ws_connect, self.http_fetch = ws_connect, http_fetch
+        self._display_book_executor = display_book_executor
         self.epoch = 0
         self.segment_id = SegmentId(str(uuid4()))
         self.connection_id = str(uuid4())
@@ -921,16 +924,8 @@ class FeedSupervisor:
             self.key.channel == "trades"
             or (
                 self.key.channel == "book"
-                and (
-                    (type(self.reducer) is BookReducer and self.reducer.truncate_depth)
-                    or (
-                        # HL snapshots reject excess levels rather than truncate.
-                        # Admit only this known reducer with a bounded hard cap,
-                        # not arbitrary subclasses or merely advertised depth.
-                        type(self.reducer) is HyperliquidBookReducer
-                        and self.reducer.max_levels <= _INLINE_BOOK_DEPTH
-                    )
-                )
+                and type(self.reducer) is BookReducer
+                and self.reducer.truncate_depth
                 and self.reducer.effective_depth is not None
                 and self.reducer.effective_depth <= _INLINE_BOOK_DEPTH
                 and not self.reducer.buffered_events
@@ -947,12 +942,37 @@ class FeedSupervisor:
         if inline:
             events, reduction, stages = self._decode_reduce(frame)
         else:
+            executor = None
+            if (
+                self._display_book_executor is not None
+                and len(frame.payload) <= _INLINE_FRAME_BYTES
+                and self.key.venue == "hyperliquid"
+                and self.key.channel == "book"
+                # HL rejects excess levels rather than truncating. Only this
+                # exact reducer with bounded retained state uses the display
+                # worker; ordinary ingestion and larger books remain unchanged.
+                and type(self.reducer) is HyperliquidBookReducer
+                and self.reducer.max_levels <= _INLINE_BOOK_DEPTH
+                and self.reducer.effective_depth is not None
+                and self.reducer.effective_depth <= _INLINE_BOOK_DEPTH
+                and not self.reducer.buffered_events
+                and (
+                    self.reducer.book is None
+                    or (
+                        len(self.reducer.book.bids) <= _INLINE_BOOK_DEPTH
+                        and len(self.reducer.book.asks) <= _INLINE_BOOK_DEPTH
+                    )
+                )
+            ):
+                executor = self._display_book_executor
             # Submit directly: a child Task around to_thread adds another ready
             # queue turn before dispatch and after completion for every frame.
             # Preserve to_thread's context propagation and keep the Future owned
             # through cancellation until the reducer has finished mutating.
+            # Each serial consumer awaits its sole submission, bounding display
+            # worker requests by the transport's admitted owners.
             work = asyncio.get_running_loop().run_in_executor(
-                None, copy_context().run, self._decode_reduce, frame
+                executor, copy_context().run, self._decode_reduce, frame
             )
             try:
                 events, reduction, stages = await asyncio.shield(work)

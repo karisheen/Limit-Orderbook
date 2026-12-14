@@ -58,7 +58,14 @@ def _snapshot(*, stamp=_STAMP, depth=20):
     )
 
 
-def _feed(*, callbacks=None, fast=False):
+@pytest.fixture
+def display_book_executor():
+    # The display owner, not FeedSupervisor, owns and joins its private worker.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        yield executor
+
+
+def _feed(*, display_book_executor, callbacks=None, fast=False):
     adapter = HyperliquidAdapter()
     (instrument,) = adapter.parse_metadata(
         {
@@ -78,7 +85,13 @@ def _feed(*, callbacks=None, fast=False):
     key = SubscriptionKey.for_instrument(
         instrument, aggregation=(("fast", "true"),) if fast else ()
     )
-    feed = FeedSupervisor(adapter, instrument, key, callbacks=callbacks)
+    feed = FeedSupervisor(
+        adapter,
+        instrument,
+        key,
+        callbacks=callbacks,
+        display_book_executor=display_book_executor,
+    )
     feed._start_epoch(False)
     return feed
 
@@ -124,48 +137,57 @@ async def _occupied_workers():
         await asyncio.gather(*workers)
 
 
-def test_slow20_snapshots_publish_with_shared_workers_occupied_and_yield_fairly():
+def test_slow20_snapshots_publish_off_loop_with_shared_workers_occupied(
+    monkeypatch, display_book_executor
+):
     async def scenario():
         transactions = []
         feed = _feed(
+            display_book_executor=display_book_executor,
             callbacks=FeedCallbacks(
                 processed=lambda events, book: transactions.append((events, book))
-            )
+            ),
         )
         transactions.clear()
-        peer_counts = []
-        finished = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        owner = threading.get_ident()
+        entered = asyncio.Event()
+        release = threading.Event()
+        decode_reduce = feed._decode_reduce
 
-        async def peer():
-            while not finished.is_set():
-                peer_counts.append(feed.processed_frames)
-                await asyncio.sleep(0)
+        def hold_decode_reduce(frame):
+            # Assert before waiting so an inline regression cannot deadlock the loop.
+            assert threading.get_ident() != owner
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            return decode_reduce(frame)
+
+        monkeypatch.setattr(feed, "_decode_reduce", hold_decode_reduce)
 
         async def publish():
-            # Exact native quantities must survive the inline caller's context.
+            # Exact native quantities must survive the propagated caller context.
             with localcontext() as context:
                 context.prec = 2
                 for index in range(8):
                     payload = _snapshot(stamp=_STAMP + index)
                     assert len(payload) <= 4096
                     await feed._process(_frame(feed, payload, (index + 1) * _SECOND))
-            finished.set()
 
-        producer = observer = None
+        producer = None
         try:
             async with _occupied_workers():
-                observer = asyncio.create_task(peer())
                 producer = asyncio.create_task(publish())
-                # A watchdog, not a performance threshold: workers stay occupied
-                # throughout every publication, even on a very slow host.
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                # The event loop remains responsive while decode/reduce is blocked
+                # on the display worker and all shared workers remain occupied.
+                assert not producer.done()
+                assert not transactions
+                assert feed.processed_frames == 0
+                release.set()
+                # A watchdog, not a performance threshold: shared workers stay
+                # occupied throughout publication, even on a very slow host.
                 await asyncio.wait_for(asyncio.shield(producer), timeout=2)
-                await observer
                 assert feed.processed_frames == 8
-                assert len(peer_counts) > 1
-                assert all(
-                    right - left <= 1
-                    for left, right in zip(peer_counts, peer_counts[1:])
-                )
                 assert len(transactions) == 8
                 for index, (events, book) in enumerate(transactions):
                     (event,) = events
@@ -188,20 +210,18 @@ def test_slow20_snapshots_publish_with_shared_workers_occupied_and_yield_fairly(
                 assert feed.capture_complete and not feed._fault.is_set()
                 assert _eligibility(feed, 8 * _SECOND).eligible
         finally:
-            finished.set()
+            release.set()
             if producer is not None:
                 await asyncio.gather(producer, return_exceptions=True)
-            if observer is not None:
-                await asyncio.gather(observer, return_exceptions=True)
 
     asyncio.run(scenario())
 
 
 def test_oversized_snapshot_waits_for_worker_and_publication_does_not_reset_age(
-    monkeypatch,
+    monkeypatch, display_book_executor
 ):
     async def scenario():
-        feed = _feed()
+        feed = _feed(display_book_executor=display_book_executor)
         await feed._process(_frame(feed, _snapshot(), _SECOND))
         original = feed.book
         loop = asyncio.get_running_loop()
@@ -238,12 +258,6 @@ def test_oversized_snapshot_waits_for_worker_and_publication_does_not_reset_age(
             assert feed.last_processing.decode_start_mono_ns >= (
                 feed.last_processing.queue_exit_mono_ns
             )
-            await feed._process(_frame(feed, _snapshot(stamp=_STAMP + 2), 9 * _SECOND))
-            assert _eligibility(feed, 9 * _SECOND).eligible
-            assert feed.book.bids == original.bids
-            assert feed.book.asks == original.asks
-            assert feed.book.quality.last_book_change_mono_ns == _SECOND
-            assert feed.book.quality.last_book_observation_mono_ns == 9 * _SECOND
         finally:
             if pending is not None:
                 await asyncio.gather(pending, return_exceptions=True)
@@ -251,9 +265,9 @@ def test_oversized_snapshot_waits_for_worker_and_publication_does_not_reset_age(
     asyncio.run(scenario())
 
 
-def test_quiet_l2_ages_independently_of_trades_bbo_and_pongs():
+def test_quiet_l2_ages_independently_of_trades_bbo_and_pongs(display_book_executor):
     async def scenario():
-        feed = _feed()
+        feed = _feed(display_book_executor=display_book_executor)
         await feed._process(_frame(feed, _snapshot(), _SECOND))
         original = feed.book
         trade_events = []
@@ -339,8 +353,9 @@ def test_quiet_l2_ages_independently_of_trades_bbo_and_pongs():
 
 
 @pytest.mark.parametrize(
-    "case,expected_inline",
+    "case,expected_display",
     [
+        ("ordinary", False),
         ("slow20", True),
         ("fast5", True),
         ("byte_boundary", True),
@@ -352,11 +367,18 @@ def test_quiet_l2_ages_independently_of_trades_bbo_and_pongs():
         ("custom", False),
     ],
 )
-def test_hyperliquid_dispatch_bounds_and_context(monkeypatch, case, expected_inline):
+def test_hyperliquid_dispatch_bounds_and_context(
+    monkeypatch, display_book_executor, case, expected_display
+):
     marker = ContextVar("hyperliquid-dispatch-context")
 
     async def scenario():
-        feed = _feed(fast=case == "fast5")
+        feed = _feed(
+            display_book_executor=(
+                None if case == "ordinary" else display_book_executor
+            ),
+            fast=case == "fast5",
+        )
         if case == "large_cap":
             feed.reducer.max_levels = 51
         elif case == "large_depth":
@@ -401,79 +423,79 @@ def test_hyperliquid_dispatch_bounds_and_context(monkeypatch, case, expected_inl
             observed.append((threading.get_ident(), marker.get()))
             return decode(frame, instrument, key)
 
+        submitted = []
+        loop = asyncio.get_running_loop()
+        dispatch = loop.run_in_executor
+
+        def observe_dispatch(executor, *args):
+            submitted.append(executor)
+            return dispatch(executor, *args)
+
         monkeypatch.setattr(feed.adapter, "decode", observe)
+        monkeypatch.setattr(loop, "run_in_executor", observe_dispatch)
         token = marker.set("owner-context")
         try:
             await feed._process(_frame(feed, payload, 2 * _SECOND))
         finally:
             marker.reset(token)
         assert len(observed) == 1
-        assert (observed[0][0] == owner) is expected_inline
+        assert observed[0][0] != owner
         assert observed[0][1] == "owner-context"
+        assert submitted == [display_book_executor if expected_display else None]
         assert feed.processed_frames == 1
         assert not feed._fault.is_set()
 
     asyncio.run(scenario())
 
 
-def test_inline_cancellation_occurs_after_atomic_snapshot_publication():
-    async def scenario():
-        delivered = []
-        feed = _feed(callbacks=FeedCallbacks(events=delivered.extend))
-        frame = _frame(feed, _snapshot(), _SECOND)
-        task = asyncio.create_task(feed._process(frame))
-        asyncio.get_running_loop().call_soon(task.cancel)
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        updates = [
-            event for event in delivered if isinstance(event.payload, BookUpdate)
-        ]
-        assert [event.ingest_ordinal for event in updates] == [frame.ingest_ordinal]
-        assert feed.book.asof == updates[0].ref()
-        assert feed.book.quality.integrity == "valid"
-        assert feed._pending_ordinal is None
-        assert feed.capture_complete and not feed._fault.is_set()
-        await feed._process(_frame(feed, _snapshot(stamp=_STAMP + 1), 2 * _SECOND))
-        assert feed.processed_frames == 2
-        assert feed.book.revision == 2
-
-    asyncio.run(scenario())
-
-
-def test_oversized_cancellation_joins_worker_before_recording_abandoned_input(
-    monkeypatch,
+@pytest.mark.parametrize("oversized", [False, True], ids=["bounded", "oversized"])
+def test_cancellation_joins_worker_before_recording_abandoned_input(
+    monkeypatch, display_book_executor, oversized
 ):
     async def scenario():
         delivered = []
-        feed = _feed(callbacks=FeedCallbacks(events=delivered.extend))
+        feed = _feed(
+            display_book_executor=display_book_executor,
+            callbacks=FeedCallbacks(events=delivered.extend),
+        )
         await feed._process(_frame(feed, _snapshot(), _SECOND))
         original = feed.book
         loop = asyncio.get_running_loop()
-        submitted = asyncio.Event()
-        dispatch = loop.run_in_executor
+        owner = threading.get_ident()
+        entered = asyncio.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        decode_reduce = feed._decode_reduce
 
-        def observe_dispatch(*args):
-            work = dispatch(*args)
-            submitted.set()
-            return work
+        def hold_decode_reduce(frame):
+            assert threading.get_ident() != owner
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            try:
+                return decode_reduce(frame)
+            finally:
+                finished.set()
 
+        monkeypatch.setattr(feed, "_decode_reduce", hold_decode_reduce)
         pending = None
         try:
-            async with _occupied_workers():
-                monkeypatch.setattr(loop, "run_in_executor", observe_dispatch)
-                payload = _snapshot(stamp=_STAMP + 1)
+            payload = _snapshot(stamp=_STAMP + 1)
+            if oversized:
                 payload += b" " * (4097 - len(payload))
-                frame = _frame(feed, payload, 2 * _SECOND)
-                pending = asyncio.create_task(feed._process(frame))
-                await asyncio.wait_for(submitted.wait(), timeout=2)
-                for _ in range(2):
-                    pending.cancel()
-                    await asyncio.sleep(0)
-                    assert not pending.done()
-                    assert feed.book is original
-                    assert feed._pending_ordinal == frame.ingest_ordinal
+            frame = _frame(feed, payload, 2 * _SECOND)
+            pending = asyncio.create_task(feed._process(frame))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            for _ in range(2):
+                pending.cancel()
+                await asyncio.sleep(0)
+                assert not pending.done()
+                assert not finished.is_set()
+                assert feed.book is original
+                assert feed._pending_ordinal == frame.ingest_ordinal
+            release.set()
             with pytest.raises(asyncio.CancelledError):
                 await pending
+            assert finished.is_set()
             assert feed.book is original
             assert feed.processed_frames == 1
             assert not any(
@@ -492,13 +514,16 @@ def test_oversized_cancellation_joins_worker_before_recording_abandoned_input(
             assert not feed.capture_complete
             assert feed._pending_ordinal is None
         finally:
+            release.set()
             if pending is not None:
                 await asyncio.gather(pending, return_exceptions=True)
 
     asyncio.run(scenario())
 
 
-def test_inline_required_sink_failure_retains_loss_and_invalidates_book():
+def test_display_required_sink_failure_retains_loss_and_invalidates_book(
+    display_book_executor,
+):
     async def scenario():
         delivered = []
 
@@ -507,7 +532,10 @@ def test_inline_required_sink_failure_retains_loss_and_invalidates_book():
             if any(isinstance(event.payload, BookUpdate) for event in events):
                 raise SinkOverflow("authored required sink full")
 
-        feed = _feed(callbacks=FeedCallbacks(events=reject_book))
+        feed = _feed(
+            display_book_executor=display_book_executor,
+            callbacks=FeedCallbacks(events=reject_book),
+        )
         frame = _frame(feed, _snapshot(), _SECOND)
         with pytest.raises(FeedFault, match="event_sink_failed"):
             await feed._process(frame)

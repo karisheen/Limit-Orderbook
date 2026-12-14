@@ -333,11 +333,14 @@ Local timing and ACK readouts remain distinct from accepted observations and
 completed presentation. They are not verified exchange-to-screen latency; an ACK
 does not establish freshness, book readiness or rendering completion.
 
-The normal Hyperliquid path removes the executor dependency only for small
-(**≤4,096-byte**), validated, exact, depth-capped book snapshots; oversized
-snapshots stay off-loop. This bounded dispatch change does not relax validation,
-freshness thresholds or independent trade/BBO/context ownership. It does **not**
-prove that either the executor or provider caused the earlier incident.
+Only in the display profile, small (**≤4,096-byte**), exact, depth-capped
+Hyperliquid book decode/reduce work uses a dedicated, lazily started **single-worker
+lane shared within that profile**. This keeps bounded book work separate from
+the default executor without blocking the event loop. Ordinary feeds, larger
+snapshots and other reducers retain their existing off-loop handling. Validation,
+in-flight work joining, recovery/shutdown fences, freshness thresholds and
+independent trade/BBO/context clocks are unchanged. This scheduling choice does
+**not** establish that either the executor or provider caused the earlier incident.
 
 No ordinary `serve --network` workaround is suggested or authorized. PR10.1,
 Phase V, capture/retention and live qualification remain separately gated. Existing

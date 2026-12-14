@@ -307,6 +307,14 @@ evidence of new data or proof of upstream silence. Neither acknowledgements nor
 an open socket establish readiness. No threshold is relaxed, and current-state
 recovery does not repair unobserved history.
 
+For small (**≤4,096-byte**), exact, depth-capped Hyperliquid books, the display
+profile shares one lazily started, dedicated worker for bounded decode/reduce
+work: separate from the default executor, never inline on the event loop.
+Ordinary feeds, larger snapshots and other reducers keep their existing off-loop
+handling. Validation, in-flight work joining, recovery/shutdown fences and the
+independent clocks above remain unchanged; this choice does not diagnose the
+observed freshness incident.
+
 ## Sources and verification boundary
 
 - [Official subscriptions and wire types](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions.md)
