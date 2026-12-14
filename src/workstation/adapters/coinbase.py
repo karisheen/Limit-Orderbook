@@ -115,17 +115,20 @@ class CoinbaseAdapter:
         cursors: set[str] = set()
         cursor: str | None = None
         offset = 0
+
+        def parse_page(raw: bytes):
+            result = self._metadata_page(raw, seen, products, max_products, max_bytes)
+            digest.update(len(raw).to_bytes(8, "big"))
+            digest.update(raw)
+            return result
+
         for _ in range(100):
             params: dict[str, str | int] = {"product_type": "SPOT", "limit": 1000}
             params["cursor" if cursor else "offset"] = cursor if cursor else offset
             raw = await fetch_public(
                 TransportRequest("GET", self.metadata_url + "?" + urlencode(params))
             )
-            has_next, cursor, count = await parse_metadata_offloop(
-                self._metadata_page, raw, seen, products, max_products, max_bytes
-            )
-            digest.update(len(raw).to_bytes(8, "big"))
-            digest.update(raw)
+            has_next, cursor, count = await parse_metadata_offloop(parse_page, raw)
             offset += count
             if not has_next:
                 break
