@@ -55,6 +55,12 @@ _RFC3339 = re.compile(
     re.ASCII,
 )
 
+# This reference-only query is not a generic public API parameter grant.
+_PERPFINDER_FUNDING_ENDPOINT = re.compile(
+    r"https://perpfinder\.com/api/data/funding-rates"
+    r"\?asset=[A-Za-z0-9]{1,32}&limit=1"
+)
+
 _PUBLIC_HEADERS = frozenset(("accept", "content-type", "user-agent"))
 _PUBLIC_QUERY_FIELDS = frozenset(
     (
@@ -190,7 +196,9 @@ def validate_public_endpoint(endpoint: str, *, websocket: bool = False) -> None:
         max_num_fields=32,
         errors="strict",
     ):
-        if name not in _PUBLIC_QUERY_FIELDS:
+        if name not in _PUBLIC_QUERY_FIELDS and not (
+            name == "asset" and _PERPFINDER_FUNDING_ENDPOINT.fullmatch(endpoint)
+        ):
             raise ValueError("unsupported public query parameter")
         text(value, "public query value")
         if any(ord(c) == 127 for c in value):

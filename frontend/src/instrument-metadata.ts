@@ -5,6 +5,13 @@ export function streamableInstrument(instrument: Instrument): boolean {
   return instrument.status === 'active' || instrument.status === 'unknown' && instrument.metadata_status === 'streaming_only';
 }
 
+/** Price monitoring is not admission to primary or analytical market scope. */
+export function quoteOnlyInstrument(instrument: Instrument): boolean {
+  return instrument.venue === 'coinbase' && instrument.api_family === 'advanced-cde' && instrument.market_type === 'perpetual';
+}
+
+export const quoteOnlyReason = 'Quotes only: this Coinbase US perpetual supports price monitoring, not primary or analytical selection';
+
 export function selectableInstrument(instrument: Instrument): boolean {
   return streamableInstrument(instrument) &&
     instrument.data_access !== 'blocked' && instrument.data_access !== 'unsupported' && instrument.data_access !== 'unavailable';
@@ -14,7 +21,9 @@ export function selectableInstrument(instrument: Instrument): boolean {
 export function instrumentSelectionRefusal(instrumentId: string, instrument: Instrument | undefined, mode: Mode): string | null {
   let reason: string;
   if (!instrument) reason = 'not listed in this source catalog';
-  else if (mode !== 'live' || selectableInstrument(instrument)) return null;
+  else if (mode !== 'live') return null;
+  else if (quoteOnlyInstrument(instrument)) reason = quoteOnlyReason;
+  else if (selectableInstrument(instrument)) return null;
   else if (instrument.data_access === 'blocked') reason = 'blocked: the provider declined data access';
   else if (instrument.data_access === 'unsupported') reason = 'unsupported: this provider does not support data access for this product';
   else if (!streamableInstrument(instrument)) reason = `listing status is ${instrument.status}`;

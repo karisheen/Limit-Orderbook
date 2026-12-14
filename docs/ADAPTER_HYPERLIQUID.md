@@ -193,14 +193,21 @@ Analytical context subscribes to `activeAssetCtx` for either market type; spot
 responses use `activeSpotAssetCtx`. Both WebSocket response schemas contain
 `coin` and `ctx`, not an exchange `time`; no venue timestamp is fabricated from
 receive time. Perpetual `activeAssetCtx` and Info contexts retain mark, oracle,
-signed funding rate with the actual **one-hour interval**, and open interest
-in **base units**.
+signed funding rate with the actual **one-hour payment interval**, open interest
+in **base units**, and supplied `dayNtlVlm` as the exact decimal string
+`day_notional_volume` in display context. This is native 24-hour quote-denominated
+notional, not base volume or price-times-volume reconstructed turnover.
+USDT-denominated default contracts and USDC-denominated HYPE/PURR retain their
+own units; neither settlement collateral nor the no-FX quanto convention
+converts this field to USD or another stablecoin.
 The raw `funding` value is preserved unchanged: no division/multiplication by
 eight and no annualization. The official formula is described on an eight-hour
 basis, with hourly payments at one eighth of that computed rate. The Info context
 example's `0.0000125` matches the funding documentation's 0.00125% hourly base
 interest. The normalized interval describes payment frequency, not an eight-hour
 formula or an annualized percentage.
+No next-payment timestamp or funding countdown is inferred from that interval;
+an absent index remains absent, never an oracle alias.
 Info context arrays are matched to their response's metadata universe by native
 symbol, with equal-length and unique-match validation, not a cached positional
 assumption. Context prices are exact reference values, not executable limit
@@ -217,6 +224,18 @@ uses `bbo` and `activeAssetCtx` for both spot and perpetuals, not full analytica
 `n`, `px` and `sz`. A null side stays absent: no last/mark substitute or fake
 two-sided midpoint is produced. Untimed context retains receive-clock provenance,
 not invented exchange time; context and touch freshness remain independent.
+The primary summary and exact inspection retain mark/oracle, one-hour funding,
+base-unit OI and `day_notional_volume` when supplied. These context values share
+their own receive-monotonic age and expire at the unchanged five-second boundary,
+independently of BBO, book and individual prints. Primary selection or a fresh
+touch does not refresh old context; unavailable fields are not carried forward.
+
+Optional `--perpfinder` is a separate manual aggregated funding-reference
+supplier, not this adapter's context channel or native venue coverage. Its
+update time/quality/interval age cannot qualify Hyperliquid freshness. The
+[operator boundary](live-display/README.md#integrated-opt-in-launch-hype-primary-cde-prices-and-funding-reference)
+keeps its 30-second request cooldown, attribution and shared transport limits
+separate from the native hourly funding-payment interval.
 
 The server may close a connection after 60 seconds without sending a message
 to the client. To keep quiet subscriptions open, the shared quote connection

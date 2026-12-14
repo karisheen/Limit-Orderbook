@@ -16,7 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .display_boundary import DisplayBoundary, display_document, safe_detail
 from .display_frame import pack_frame
-
+from .funding_reference import gate_for, reference_funding
 from .instruments import Instrument
 from .precision import decimal
 from .ownership import join_owned
@@ -570,6 +570,7 @@ def create_app(
             return {
                 "enabled": False,
                 "reason": "provider_discovery_disabled",
+                "perpfinder": bool(display.perpfinder),
                 **(
                     {"gemini_symbols": list(display.gemini_symbols)}
                     if "gemini" in display.venues
@@ -776,6 +777,102 @@ def create_app(
             )
 
     if display is not None:
+        if display.perpfinder:
+
+            @app.post("/api/v1/display/funding")
+            async def display_funding(request: SessionAction, http_request: Request):
+                session = runtime.get(request.session_id)
+
+                def pinned_asset():
+                    session.check(request.generation)
+                    if (
+                        runtime.sessions.get(session.id) is not session
+                        or session.mode != "live"
+                        or session.source_id != "live"
+                        or session.status != "live"
+                        or session.instrument_id is None
+                        or session.key is None
+                        or session.key.instrument_id != session.instrument_id
+                    ):
+                        raise RuntimeFailure(403, "display operation not allowed")
+                    runtime._require_display_live("live", (session.instrument_id,))
+                    try:
+                        (instrument,) = display.resolve((session.instrument_id,))
+                    except ValueError:
+                        raise RuntimeFailure(
+                            409, "display state changed or unavailable"
+                        ) from None
+                    if (
+                        instrument.venue != "hyperliquid"
+                        or instrument.api_family != "info"
+                        or instrument.market_type != "perpetual"
+                        or instrument.dex_namespace != "default"
+                        or instrument.status != "active"
+                        or instrument.metadata_status != "verified"
+                        or instrument.data_access != "available"
+                        or str(instrument.instrument_id)
+                        != f"hyperliquid:info:perpetual:{instrument.native_symbol}"
+                        or instrument.base.ticker != instrument.native_symbol
+                        or str(instrument.base.asset_id) != instrument.native_symbol
+                        or not instrument.native_symbol.isascii()
+                        or not instrument.native_symbol.isalnum()
+                        or len(instrument.native_symbol) > 32
+                        or not any(
+                            spec.key == session.key and spec.instrument == instrument
+                            for spec in session.streams
+                        )
+                    ):
+                        raise RuntimeFailure(403, "display operation not allowed")
+                    display.transport.check("perpfinder")
+                    return instrument.native_symbol
+
+                async with session.activity():
+                    asset = pinned_asset()
+                    if await http_request.is_disconnected():
+                        raise RuntimeFailure(
+                            409, "display state changed or unavailable"
+                        )
+                    if pinned_asset() != asset:
+                        raise RuntimeFailure(
+                            409, "display state changed or unavailable"
+                        )
+                    gate = gate_for(display)
+                    if not gate.reserve():
+                        raise RuntimeFailure(429, "display capacity reached")
+                    try:
+                        result = await reference_funding(display, asset)
+                        if await http_request.is_disconnected():
+                            raise RuntimeFailure(
+                                409, "display state changed or unavailable"
+                            )
+                        if pinned_asset() != asset:
+                            raise RuntimeFailure(
+                                409, "display state changed or unavailable"
+                            )
+                    except PublicTransportError as exc:
+                        status = (
+                            429
+                            if exc.reason == "rate_limited"
+                            else 403
+                            if exc.reason
+                            in ("blocked", "expired", "exhausted", "closed")
+                            or exc.status in (401, 403, 451)
+                            else 503
+                        )
+                        raise RuntimeFailure(
+                            status, "display source unavailable"
+                        ) from None
+                    except ValueError:
+                        raise RuntimeFailure(
+                            503, "display source unavailable"
+                        ) from None
+                    finally:
+                        gate.release()
+                    return {
+                        "session_id": session.id,
+                        "generation": str(session.generation),
+                        **result,
+                    }
 
         @app.post("/api/v1/display/listings")
         async def display_listings(request: DisplayListings):

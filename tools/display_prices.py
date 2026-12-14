@@ -4,7 +4,7 @@ These are authored quote-unit prices, not observations, forecasts or listing cla
 No randomness, provider data, storage or process-local hash affects the path.
 """
 
-from math import sin, tau
+from math import ceil, sin, tau
 
 from src.workstation.instruments import Instrument
 
@@ -48,12 +48,21 @@ def base_price(instrument: Instrument, second: int) -> int:
     medium = sin(tau * ((second + phase * 3) % 727) / 727)
     quick = sin(tau * ((second + phase) % 113) / 113)
     offset = _VENUE_OFFSET[instrument.venue] + _QUOTE_OFFSET[instrument.quote.ticker]
-    return round(
+    price = round(
         anchor * (1 + offset / 10_000 + 0.008 * slow + 0.0025 * medium)
         + max(1.15, anchor * 0.00012) * quick
     )
+    if instrument.api_family == "advanced-cde":
+        # Optional test fixtures include BIP's five-dollar price grid. This
+        # authored path changes no product population or provider observation.
+        step = price_step(instrument)
+        return price // step * step
+    return price
 
 
 def price_step(instrument: Instrument) -> int:
     """Whole-unit ladder spacing, divisible by every authored native price tick."""
+    if instrument.api_family == "advanced-cde":
+        assert instrument.tick_size is not None
+        return max(1, ceil(instrument.tick_size))
     return 2 if instrument.base.ticker == "BTC" else 1

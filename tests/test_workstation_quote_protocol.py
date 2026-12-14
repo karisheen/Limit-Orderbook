@@ -920,17 +920,18 @@ def test_hyperliquid_context_extensions_never_supply_clock_or_refresh_content(
     extension,
 ):
     protocol = QuoteProtocol((_instrument("hyperliquid", symbol),))
+    context_fields = {
+        "markPx": "100.123456",
+        "midPx": None,
+        "prevDayPx": "99",
+        "dayNtlVlm": "123",
+        "dayBaseVlm": "4",
+    }
     message = {
         "channel": channel,
         "data": {
             "coin": symbol,
-            "ctx": {
-                "markPx": "100.123456",
-                "midPx": None,
-                "prevDayPx": "99",
-                "dayNtlVlm": "123",
-                "dayBaseVlm": "4",
-            },
+            "ctx": context_fields,
             **extension,
         },
     }
@@ -938,7 +939,8 @@ def test_hyperliquid_context_extensions_never_supply_clock_or_refresh_content(
     assert context.channel == channel
     assert context.lane == "context"
     assert context.exchange_ns is None
-    assert context.values == {"mark": "100.123456"}
+    expected = {"mark": "100.123456", "day_notional_volume": "123"}
+    assert context.values == expected
     message["data"]["time"] = 1700000000124
     assert _decode(protocol, message) == ()
     del message["data"]["time"]
@@ -947,14 +949,20 @@ def test_hyperliquid_context_extensions_never_supply_clock_or_refresh_content(
     message["data"]["ctx"]["markPx"] = "101.123456"
     (changed,) = _decode(protocol, message)
     assert changed.exchange_ns is None
-    assert changed.values == {"mark": "101.123456"}
+    expected["mark"] = "101.123456"
+    assert changed.values == expected
 
 
 def test_hyperliquid_context_preserves_missing_zero_and_non_book_precision():
     protocol = QuoteProtocol((_instrument("hyperliquid"),))
     (context,) = _decode(
         protocol,
-        _context(markPx="100.123456789", funding="0", openInterest="0"),
+        _context(
+            markPx="100.123456789",
+            funding="0",
+            openInterest="0",
+            dayNtlVlm="0",
+        ),
     )
     assert context.lane == "context"
     assert context.channel == "activeAssetCtx"
@@ -963,13 +971,36 @@ def test_hyperliquid_context_preserves_missing_zero_and_non_book_precision():
         "mark": "100.123456789",
         "funding": "0",
         "open_interest": "0",
+        "day_notional_volume": "0",
     }
     (next_context,) = _decode(
-        protocol, _context(oraclePx="99.987654321", funding="-0.0000125")
+        protocol,
+        _context(
+            oraclePx="99.987654321",
+            funding="-0.0000125",
+            dayNtlVlm="25303124.0211699829",
+        ),
     )
-    assert next_context.values == {"oracle": "99.987654321", "funding": "-0.0000125"}
+    assert next_context.values == {
+        "oracle": "99.987654321",
+        "funding": "-0.0000125",
+        "day_notional_volume": "25303124.0211699829",
+    }
     assert "index" not in context.values
     assert "index" not in next_context.values
+
+
+def test_hyperliquid_notional_only_context_has_no_fallback_or_timestamp():
+    protocol = QuoteProtocol((_instrument("hyperliquid"),))
+    (first,) = _decode(protocol, _context(dayNtlVlm="1234567.890000"))
+    assert first.values == {"day_notional_volume": "1234567.890000"}
+    assert first.exchange_ns is None
+    (missing,) = _decode(protocol, _context(openInterest="7"))
+    assert missing.values == {"open_interest": "7"}
+    assert missing.exchange_ns is None
+    (restored,) = _decode(protocol, _context(dayNtlVlm="0"))
+    assert restored.values == {"day_notional_volume": "0"}
+    assert restored.exchange_ns is None
 
 
 def test_hyperliquid_context_mid_is_not_touch_or_last_and_spot_is_not_perpetual():
@@ -1088,11 +1119,30 @@ def test_binance_invalid_quote_does_not_consume_its_update_id():
     assert corrected.values["bid"] == "101"
 
 
-@pytest.mark.parametrize("field", ["markPx", "oraclePx", "funding", "openInterest"])
+@pytest.mark.parametrize(
+    "field", ["markPx", "oraclePx", "funding", "openInterest", "dayNtlVlm"]
+)
 def test_hyperliquid_present_null_context_is_not_missing_or_zero(field: str):
     protocol = QuoteProtocol((_instrument("hyperliquid"),))
     with pytest.raises(ValueError):
         _decode(protocol, _context(**{field: None}))
+
+
+@pytest.mark.parametrize(
+    "amount",
+    ["-0.00001", "NaN", "Infinity", True, [], {}],
+)
+def test_hyperliquid_invalid_explicit_notional_does_not_refresh_context(amount):
+    protocol = QuoteProtocol((_instrument("hyperliquid"),))
+    original = _context(markPx="100", dayNtlVlm="0")
+    (first,) = _decode(protocol, original)
+    assert first.values == {"mark": "100", "day_notional_volume": "0"}
+    with pytest.raises(ValueError):
+        _decode(protocol, _context(markPx="101", dayNtlVlm=amount))
+    assert _decode(protocol, original) == ()
+    (changed,) = _decode(protocol, _context(markPx="101"))
+    assert changed.values == {"mark": "101"}
+    assert changed.exchange_ns is None
 
 
 def test_hyperliquid_spot_rejects_perpetual_context_fields():

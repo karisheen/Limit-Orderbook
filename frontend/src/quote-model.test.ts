@@ -39,7 +39,8 @@ function frame(budget: Partial<DisplayBudget> = {}): Frame {
 
 const context = (age_ns: string): QuoteLane => ({ channel: 'context', exchange_ns: null, received_wall_ns: '1700000000000000000', age_ns,
   mark: '60000.000000000000001', oracle: '60001.000000000000001', index: '59999.000000000000001',
-  funding: '-0.000000000000001', open_interest: '9007199254740993.123456789' });
+  funding: '-0.000000000000001', open_interest: '9007199254740993.123456789',
+  day_notional_volume: '9007199254740993.123456789000' });
 
 test('quote residency preserves all native financial strings and does not mutate the frame', () => {
   const native = row({ touch: lane('100000001', { last: '9007199254740993.00000000' }), context: context('2') });
@@ -146,6 +147,7 @@ test('touch and derivative context expire independently and never substitute for
   assert.equal(shown.touch, null);
   assert.equal(shown.state, 'stale');
   assert.deepEqual(shown.context, { ...touchOlder.context, age_ns: '250100' });
+  assert.equal(shown.context!.day_notional_volume, '9007199254740993.123456789000');
   const contextOlder = row({ touch: lane('100'), context: context('4999750000') });
   const reversed = quoteAt(contextOlder, instrument, monitor([contextOlder]), true, 0, 0.25)!;
   assert.equal(reversed.touch!.age_ns, '250100');
@@ -159,11 +161,42 @@ test('touch and derivative context expire independently and never substitute for
     assert.equal(independent.context!.mark, contextOnly.context!.mark);
     assert.equal(independent.context!.oracle, contextOnly.context!.oracle);
     assert.equal(independent.context!.index, contextOnly.context!.index);
+    assert.equal(independent.context!.funding, contextOnly.context!.funding);
+    assert.equal(independent.context!.open_interest, contextOnly.context!.open_interest);
+    assert.equal(independent.context!.day_notional_volume, contextOnly.context!.day_notional_volume);
+    assert.equal(independent.context!.age_ns, '1000100');
   }
   const empty = row({ state: 'waiting', touch: null });
   assert.equal(quoteAt(empty, instrument, monitor([empty]), true, 0, 100), empty);
   const bbo = row({ touch: lane('0', { channel: 'bbo' }) });
   assert.equal(quoteAt(bbo, instrument, monitor([bbo]), true, 0, 0)!.touch!.last, undefined);
+});
+
+test('a fresh touch cannot revive expired context or carry fields across a partial context update', () => {
+  const older = row({ touch: lane('4000000000'), context: context('4999000000') });
+  const partial: QuoteLane = { channel: 'context', exchange_ns: null,
+    received_wall_ns: '1700000000001000000', age_ns: '200',
+    mark: '60002.000000000000001', day_notional_volume: '0.000000000000000000' };
+  const latest = row({ touch: lane('0'), context: partial });
+  const shown = quoteAt(older, instrument, monitor([latest]), true, 0, 1)!;
+  assert.deepEqual(shown.context, { ...partial, age_ns: '1000200' });
+  for (const field of ['oracle', 'index', 'funding', 'open_interest'] as const) {
+    assert.equal(shown.context![field], undefined);
+  }
+  assert.equal(shown.context!.day_notional_volume, '0.000000000000000000');
+
+  const expired = row({ touch: lane('0'), context: context('5000000000') });
+  const currentTouch = quoteAt(expired, instrument, monitor([expired]), true, 0, 0)!;
+  assert.equal(currentTouch.state, 'current');
+  assert.equal(currentTouch.touch, expired.touch);
+  assert.equal(currentTouch.context, null);
+
+  const missingVolume = { ...partial };
+  delete missingVolume.day_notional_volume;
+  const replacement = row({ context: missingVolume });
+  assert.equal(quoteAt(latest, instrument, monitor([replacement]), true, 0, 0)!.context!.day_notional_volume, undefined);
+  const missingContext = row({ touch: lane('0'), context: null });
+  assert.equal(quoteAt(latest, instrument, monitor([missingContext]), true, 0, 0)!.context, null);
 });
 
 test('fixed decimal ordering is exact for large integers, tiny fractions, signs and signed zero', () => {

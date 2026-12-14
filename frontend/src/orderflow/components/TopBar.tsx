@@ -9,7 +9,7 @@ import { useNativeTerminal } from "../../integration/NativeContext";
 import type { Instrument } from "../../api";
 import { displayOnly } from "../../display-mode";
 import { venueLabel } from "../../format";
-import { selectableInstrument } from "../../instrument-metadata";
+import { quoteOnlyInstrument, quoteOnlyReason, selectableInstrument } from "../../instrument-metadata";
 import { INTERVAL_GROUPS } from "../../candle-model";
 import { AssetLogo, VenueLogo } from "@/components/AssetLogo";
 import { Picker, type PickerOption } from "@/components/ui/Picker";
@@ -105,14 +105,14 @@ export default function TopBar({ children }: { children?: ReactNode }) {
   }, [live, displayLive, instrument, venue, displayMembers, selectedVenues, setVenue, setSelectedVenues]);
   const optionFor = useCallback((item: Instrument): PickerOption<string> => ({
     value: item.instrument_id,
-    label: `${displaySymbol(item)} · ${venueLabel(item.venue)} · ${item.native_symbol}`,
-    sub: displayLive
+    label: `${displaySymbol(item)} · ${quoteOnlyInstrument(item) ? "Coinbase US perpetual · Quotes only" : venueLabel(item.venue)} · ${item.native_symbol}`,
+    sub: quoteOnlyInstrument(item) ? `${quoteOnlyReason} · ${item.quote.ticker} ticker · ${item.instrument_id}` : displayLive
       ? `${item.market_type} · base ${item.base.ticker} (${item.base.asset_id}) · quote ${item.quote.ticker} (${item.quote.asset_id}) · settlement ${item.settlement?.asset_id ?? "none"} · ${item.instrument_id}`
       : `${item.market_type} · quote ${item.quote.ticker} · settlement ${item.settlement?.ticker ?? "none"} · ${item.instrument_id}`,
     group: `${item.quote.ticker} · ${item.market_type}`,
     keywords: `${item.base.ticker} ${item.quote.ticker} ${item.native_symbol} ${item.instrument_id}`,
     icon: <AssetLogo symbol={displaySymbol(item)} size={22} />,
-    disabled: !canSelect || live && !selectableInstrument(item),
+    disabled: !canSelect || live && (quoteOnlyInstrument(item) || !selectableInstrument(item)),
   }), [canSelect, live, displayLive]);
   const instrumentOptions = useMemo(() => available.map(optionFor), [available, optionFor]);
   const productOptions = useMemo(() => {
@@ -144,7 +144,7 @@ export default function TopBar({ children }: { children?: ReactNode }) {
   ], [displayLive, aggregateValue, live, displayMembers.length, canSelect, instrument, instruments, optionFor]);
   const activate = (id: string) => {
     const next = instruments.find((item) => item.instrument_id === id);
-    if (!canSelect || !next || live && !selectableInstrument(next)) return;
+    if (!canSelect || !next || live && (quoteOnlyInstrument(next) || !selectableInstrument(next))) return;
     setMarketFilter(null);
     void selectInstrument(id);
   };

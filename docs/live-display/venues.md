@@ -15,6 +15,12 @@ The [owner guide](README.md) describes implemented scope and unchanged budgets.
 
 ## Current operational choice: Gemini US spot only
 
+Gemini's scope below is **spot only**, not the sole supported display option.
+The [integrated opt-in launch](README.md#integrated-opt-in-launch-hype-primary-cde-prices-and-funding-reference)
+keeps existing venue-specific conditions while separately enabling four-root CDE
+prices and manual PerpFinder funding reference; neither is a new native
+full-depth perpetual feed or live-qualification result.
+
 **[INFERENCE] Gemini's affirmative public-data grants support this owner's private
 US spot display and ordinary transient price/market analysis.** This is stronger
 than merely finding an unsigned endpoint; it is not provider approval of this
@@ -112,11 +118,11 @@ retention rights remain unresolved; Vision's archive license cannot be transferr
 to live recording or Binance.US. This project permits none of these captures,
 public-media uses or model inputs through the display profile.
 
-## Domestic derivatives: product facts, separate implementation
+## Domestic derivatives: product facts and narrow opt-in
 
 | Route | Rights/access decision | Quality, quotas and next work |
 | --- | --- | --- |
-| **Coinbase CDE through Advanced** | [Advanced public endpoints](https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-endpoints) expressly include **US futures, no JWT required**. [Market Data Terms](https://www.coinbase.com/legal/market_data) name CDE and grant personal/research self-use; no trading account prerequisite was established for public methods. **Conditional domestic candidate, not part of Gemini or current spot support.** | Exact US futures identity, quantity units and context mapping still need separate product work. [WS limits](https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-rate-limits): 8 connections/s/IP and 8 unauthenticated messages/s/IP; REST one-second cache is not a numerical quota. Ticker is match-triggered, trades batch individual rows, level2 has no documented top-N bound. |
+| **Coinbase CDE through Advanced** | [Advanced public endpoints](https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-endpoints) expressly include **US futures, no JWT required**. [Market Data Terms](https://www.coinbase.com/legal/market_data) name CDE and grant conditional personal/research self-use; no trading-account prerequisite was established for public methods. Separate `--coinbase-us-perps` opt-in requires Coinbase authorization; not provider approval. | Only verified **BIP/ETP/SLP/XPP**, genuine ticker prices, no assumed quantities or analytics. No INTX. [WS limits](https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-rate-limits): 8 connections/s/IP and 8 unauthenticated messages/s/IP; REST one-second cache is not a numerical quota. Ticker is match-triggered, not complete BBO history. |
 | **Kraken US retail via Bitnomial** | [US perps support](https://support.kraken.com/articles/us-perpetual-futures) says products are **Bitnomial-listed**, not Kraken international. [Global Terms §§8–9](https://www.kraken.com/legal/global-terms) permit own-benefit use but restrict automation/custom apps without consent; upstream rights remain separate. Ask [marketdata@kraken.com](mailto:marketdata@kraken.com) for the exact approved public-client route. | No anonymous retail Kraken derivative WS feed established. [December developer launch](https://docs.kraken.com/exchange/changelog) is explicitly market-maker-only; onboarded SBE/FIX is not spot-v2 or retail JSON WS. Public instrument metadata alone is not a book/tape entitlement. |
 | **Kraken international** | Separate [regional eligibility](https://support.kraken.com/articles/360023786632-kraken-derivatives-eligibility) and hosted-data rights; no Texas data-only exception established. Neither an omission in one exclusion list nor US brokerage availability settles it. | [Changelog](https://docs.kraken.com/exchange/changelog) deprecates international Futures WS v1 in November, retiring March 2027 for Unified WS. Migration is not US access permission or native Bitnomial connectivity. |
 | **Direct Bitnomial** | [Public Internet APIs](https://bitnomial.com/exchange/docs/api/overview) do not require DMA. [Terms](https://bitnomial.com/terms) affirm personal informational/noncommercial unaltered use, but separately restrict automated extraction, copying/storage and derivatives. **Concrete clarification candidate:** ask [help@exchange.bitnomial.com](mailto:help@exchange.bitnomial.com) to reconcile these clauses for the documented custom REST/WS client; geography/account opening is not the identified blocker. | [REST](https://bitnomial.com/exchange/docs/api/rest/overview): 200 requests/5min, 403 on excess; counting key not established. [JSON WS](https://bitnomial.com/exchange/docs/api/websocket/overview/) needs subscription within 10s, with exact channel/symbol scope. Snapshot readiness can wait for reconciliation. Ack IDs may repeat, gap or arrive out of order; they are not binary feed sequence IDs. No WS quota or lossless JSON-tape guarantee established. Index/benchmark rights are separate from native BBO. |
@@ -143,7 +149,26 @@ do not multiply every raw size by the rule multiplier. Advanced metadata uses
 `FUTURE` and top-level `FCM`, not an invented `CDE` enum. Exact full public IDs,
 post-conversion serialization and funding/OI units remain unconfirmed by static
 examples. Native FIX/UDP context exists but is not an anonymous Advanced funding
-channel. No current listing, market request or product implementation is claimed.
+channel. The opt-in therefore admits **prices only**: ticker bid/ask, exact
+mid/spread and last if supplied. It refuses quantity/volume interpretation,
+individual tape, analytical depth, context, candles and primary selection.
+No current listing or successful market request is claimed.
+
+[Public product metadata](https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/public/list-public-products)
+uses the existing Advanced host with `product_type=FUTURE`; a filter alone does
+not establish admission. Require verified four-root CDE identity and compatible
+US `FCM` metadata, never INTX or a generic `-CDE` suffix alone.
+Preserve the exact uppercase native ID in
+`coinbase:advanced-cde:perpetual:<opaque-uppercase-native-product-id>`.
+[Prime's official example](https://docs.cdp.coinbase.com/prime/concepts/trading/trading-derivatives),
+`BIP-20DEC30-CDE`, is not a current Advanced catalog claim; no code synthesizes
+ETP/SLP/XPP IDs or rewrites date suffixes. Only the first eligible BIP is an
+additional starter when opted in; default authored fixtures remain unchanged.
+The [CDE notices](https://www.coinbase.com/derivatives/market-notices) establish
+lifecycle separately from Advanced's
+[ticker schema](https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/websocket/ticker),
+which does not specify CDE-specific quantity units. Neither establishes current
+Advanced listings or provider approval.
 
 Coinbase's data grant does **not** cover third-party data/derived-chart dissemination,
 benchmarks/fair-value/valuation uses or AI/automated-system development and operation.
@@ -165,9 +190,25 @@ freshness or be presented as executable quotes.
 | **Bitquery Hyperliquid** | [Plans](https://bitquery.io/pricing): token required; Personal $49/month is query-only, streaming starts Pro $99. Seven-day trial has only 17 total stream-minutes, not a sustainable free feed. Limits 30/90/240 requests/min by tier. | [API terms](https://bitquery.io/terms-of-service) allow internal reports/products subject to service-order scope; Personal is noncommercial. Resolve self-service applicability and retention/republication. Indexed maker/taker rows can share trade IDs; snapshots and candle precision differ from native events. Separate Data Store/MCP offerings do not confer universal API/AI rights. |
 | **Tardis** | [Historical coverage](https://docs.tardis.dev/historical-data-details/hyperliquid) and limited free samples; normal history requires entitlement. [Free realtime normalization](https://docs.tardis.dev/tardis-machine/streaming-real-time-data) connects **the user's machine directly to venues**. | [License](https://docs.tardis.dev/legal/terms-of-service) affirmatively permits personal research/storage and bounded non-reconstructible derived publication; raw redistribution prohibited. General internal AI grant has an explicit **Coinbase exclusion**. Not independent live delivery or an upstream geography/rights workaround; a `book_snapshot_25` file can originate from only five levels. |
 | **Coin Metrics Community** | [Community API](https://docs.coinmetrics.io/packages/coin-metrics-community-data), no key; 10 requests/6s/IP; limited network/market/reference data. | Explicit **CC BY-NC 4.0** is the clearest free noncommercial storage/adaptation/attributed-sharing lead. Only the Community subset; not native executable perps or a commercial/model-provider sublicense. |
-| **PerpFinder, including GMX context** | [Public API](https://perpfinder.com/docs/api): free/no key; funding/OI 40/min/IP, slippage 30, common overview routes 60; generally minute-scale secondary metrics. | [Numerical-data license](https://perpfinder.com/terms) affirmatively permits even commercial republication with linked **Data: PerpFinder** attribution. Strong supplementary personal-analytics candidate; public redistribution still needs upstream-chain diligence. GMX pool-impact estimates are **not L2 books or execution quotes**. Preserve stale/coverage flags, actual funding intervals and original source times. Not implemented as another native venue. |
+| **PerpFinder, independent supplier** | [Public API](https://perpfinder.com/docs/api): free/no key; funding/OI 40/min/IP. `--perpfinder` enables only manual funding comparison for the selected verified HL default perpetual, with a **30-second cooldown** and existing shared budget. | [Numerical-data license](https://perpfinder.com/terms) expressly permits free numerical display/republication with linked **[Data: PerpFinder](https://perpfinder.com)** credit. Aggregated reference only, not native exchange coverage or direct offshore access. Preserve quality, actual intervals and supplied times; no invented coverage or native freshness. No capture/export is enabled by this grant. |
 | **DEX Screener** | [Reference](https://docs.dexscreener.com/api/reference): public spot-pool summaries, not perp tape/depth; 60/min for reviewed profile/meta routes. Pair-route numerical quota was not independently established. | [API terms](https://docs.dexscreener.com/api/api-terms-and-conditions) grant API use, including noncommercial; competing services/unauthorized third-party access restricted. Clarify persistence/raw redistribution/AI rather than assuming an unlimited data license. |
 | **DefiLlama / CoinLore / Sharpe** | [DefiLlama](https://api-docs.defillama.com/) provides free reference/context endpoints, no reliable free numerical quota established. [CoinLore](https://www.coinlore.com/cryptocurrency-data-api) is no-key, roughly 1/s, slow reference data. [Sharpe](https://docs.sharpe.ai/authentication.md) is now paid/authenticated, not the old free offer. | [DefiLlama terms](https://defillama.com/terms) allow personal access but restrict copying/mirroring/republication; clarify derived persistence. CoinLore's API grant conflicts with [site automation/copying terms](https://coinlore.com/terms-of-use). Neither unresolved contract should become an implicit fallback. |
+
+PerpFinder's [published numerical-data terms](https://perpfinder.com/terms)
+grant use of its numbers with linked attribution; its
+[API documentation](https://perpfinder.com/docs/api) describes aggregated funding
+rather than native exchange depth or an entitlement to an upstream venue feed.
+The implemented request is backend-only through controlled HTTP authority:
+`https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1` is the route
+shape, with `BTC` replaced only by the selected verified exact HL default base
+ticker, not an alias or a browser-supplied asset. No startup/polling request,
+automatic retry, bulk coverage discovery, additional native adapter or watch is
+introduced. Supplier `updated_at`, quality and interval age are not venue-event
+timestamps, native HL funding or proof of current coverage. Missing/raw rates
+remain distinct from supplied one-hour-normalized rates; no guessed
+annualization or payment countdown. Refusal, expiry and limits still stop access.
+The broader reviewed GMX/OI/slippage offerings are **not** enabled by this option;
+upstream sublicensing diligence remains relevant to any future public product.
 
 ## Public-chain architectures and HIP-3
 

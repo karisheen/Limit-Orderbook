@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Frame, Instrument } from './api.ts';
-import { initialLiveInstrument, metadataNotice, metadataVerified, nativeReadinessEvidence, selectableInstrument } from './instrument-metadata.ts';
+import { initialLiveInstrument, instrumentSelectionRefusal, metadataNotice, metadataVerified, nativeReadinessEvidence, selectableInstrument } from './instrument-metadata.ts';
 import { retainConfirmedCatalog } from './integration/nativeWorkspace.ts';
 
 function candidate(venue = 'bybit', patch: Partial<Instrument> = {}): Instrument {
@@ -57,6 +57,30 @@ test('startup requires eligible verified exact Kraken metadata, not a similar ve
   assert.equal(initialLiveInstrument([{ ...unverified, data_access: 'blocked' }]), undefined);
   assert.equal(selectableInstrument({ ...unverified, metadata_status: 'verified' }), false);
   assert.equal(initialLiveInstrument([]), undefined);
+});
+
+test('a verified CDE perpetual can be monitored without becoming an analytical primary', () => {
+  const instrument = candidate('coinbase', {
+    instrument_id: 'coinbase:advanced-cde:perpetual:BIP-20DEC30-CDE',
+    api_family: 'advanced-cde', native_symbol: 'BIP-20DEC30-CDE',
+    base: { asset_id: 'BTC', ticker: 'BTC', native_token_id: null },
+    quote: { asset_id: 'USD', ticker: 'USD', native_token_id: null },
+    settlement: { asset_id: 'USD', ticker: 'USD', native_token_id: null },
+    market_type: 'perpetual', quantity_unit: 'contract', tick_size: '5', lot_size: '1',
+    status: 'active', data_access: 'available', execution_access: 'unsupported',
+    metadata_status: 'verified', metadata_version: 'cde-verified-1',
+  });
+  assert.equal(selectableInstrument(instrument), true);
+  assert.equal(instrumentSelectionRefusal(instrument.instrument_id, instrument, 'live'),
+    `Requested exact market ${instrument.instrument_id}: Quotes only: this Coinbase US perpetual supports price monitoring, not primary or analytical selection. Choose an eligible exact market explicitly; no other primary was selected.`);
+  assert.equal(initialLiveInstrument([instrument]), undefined);
+
+  const advancedSpot = { ...instrument, instrument_id: 'coinbase:advanced-trade:spot:BTC-USD',
+    api_family: 'advanced-trade', native_symbol: 'BTC-USD', market_type: 'spot' as const, quantity_unit: 'base' as const };
+  assert.equal(instrumentSelectionRefusal(advancedSpot.instrument_id, advancedSpot, 'live'), null);
+  const hl = { ...instrument, instrument_id: 'hyperliquid:info:perpetual:BTC',
+    venue: 'hyperliquid', api_family: 'info', native_symbol: 'BTC', dex_namespace: 'default' };
+  assert.equal(instrumentSelectionRefusal(hl.instrument_id, hl, 'live'), null);
 });
 
 test('catalog enrichment cannot enable financial actions or change the session-pinned tick and lot', () => {

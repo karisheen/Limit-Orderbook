@@ -88,8 +88,15 @@ class _Fixture(Protocol):
 class _ScopedCatalog(AdapterCatalog):
     """No global bootstrap or lazy allocation outside the operator's permit set."""
 
-    def __init__(self, venues: tuple[str, ...], *, primary: str | None = None) -> None:
+    def __init__(
+        self,
+        venues: tuple[str, ...],
+        *,
+        primary: str | None = None,
+        coinbase_us_perps: bool = False,
+    ) -> None:
         super().__init__(include_binance_us="binance-us" in venues)
+        self._coinbase_us_perps = coinbase_us_perps
         self.statuses = {venue: VenueStatus(venue) for venue in venues}
         self.discovery_receipts = {venue: DiscoveryReceipt(venue) for venue in venues}
         self._venues = frozenset(venues)
@@ -106,19 +113,42 @@ class _ScopedCatalog(AdapterCatalog):
             from .adapters.gemini import GeminiAdapter
 
             self.adapters[venue] = GeminiAdapter(primary_symbol=self._gemini_primary)
+        if (
+            venue == "coinbase"
+            and self._coinbase_us_perps
+            and venue not in self.adapters
+        ):
+            from .adapters.coinbase import CoinbaseAdapter
+
+            self.adapters[venue] = CoinbaseAdapter(include_us_perps=True)
         return super().adapter(venue)
 
     def seed_streaming(self) -> tuple[Instrument, ...]:
         raise ValueError("display requires exact verified venue metadata")
 
 
-def _native_identity(identity: str, venues: tuple[str, ...]) -> None:
+def _native_identity(
+    identity: str, venues: tuple[str, ...], *, coinbase_us_perps: bool = False
+) -> None:
     if not isinstance(identity, str) or not 1 <= len(identity) <= _MAX_INSTRUMENT_ID:
         raise ValueError("invalid display instrument identity")
     parts = identity.split(":", 3)
     if len(parts) != 4 or parts[0] not in venues:
         raise ValueError("display instrument venue is not admitted")
     venue, family, market_type, symbol = parts
+    if venue == "coinbase" and family == "advanced-cde":
+        if (
+            not coinbase_us_perps
+            or market_type != "perpetual"
+            or re.fullmatch(
+                r"(?:BIP|ETP|SLP|XPP)-[A-Z0-9]+(?:-[A-Z0-9]+)*-CDE",
+                symbol,
+                re.ASCII,
+            )
+            is None
+        ):
+            raise ValueError("unsupported Coinbase CDE display identity")
+        return
     expected_family, market_types = _FAMILIES[venue]
     if family != expected_family or market_type not in market_types:
         raise ValueError("unsupported display instrument family")
@@ -174,6 +204,8 @@ class DisplayProfile:
         *,
         duration_seconds: int | None = None,
         fixture: _Fixture | None = None,
+        coinbase_us_perps: bool = False,
+        perpfinder: bool = False,
     ) -> None:
         if (
             not isinstance(venues, tuple)
@@ -186,7 +218,15 @@ class DisplayProfile:
             or len(set(venues)) != len(venues)
         ):
             raise ValueError("display requires distinct explicitly admitted venues")
+        if type(coinbase_us_perps) is not bool or type(perpfinder) is not bool:
+            raise ValueError("display opt-ins must be boolean")
+        if coinbase_us_perps and "coinbase" not in venues:
+            raise ValueError("Coinbase US perpetuals require Coinbase authorization")
+        if perpfinder and "hyperliquid" not in venues:
+            raise ValueError("PerpFinder requires Hyperliquid authorization")
         _native_identity(primary, venues)
+        self.coinbase_us_perps = coinbase_us_perps
+        self.perpfinder = perpfinder
         self.primary: str = primary
         self.synthetic: bool = fixture is not None
         self.venues = venues
@@ -207,12 +247,15 @@ class DisplayProfile:
             duration_seconds=duration_seconds,
             connector=None if fixture is None else fixture.connect,
             paced=not self.synthetic,
+            perpfinder=perpfinder,
         )
         self.monitor: QuoteMonitor = QuoteMonitor(
             self.transport.connect,
             reconnect_seconds=0.25 if self.synthetic else 5.0,
         )
-        catalog = _ScopedCatalog(venues, primary=primary)
+        catalog = _ScopedCatalog(
+            venues, primary=primary, coinbase_us_perps=coinbase_us_perps
+        )
         config = SupervisorConfig(
             ws_failures_before_rest=1000,
             queue_bytes=8 * 1024 * 1024,
@@ -280,6 +323,11 @@ class DisplayProfile:
                 ):
                     continue
                 try:
+                    _native_identity(
+                        str(item.instrument_id),
+                        self.venues,
+                        coinbase_us_perps=self.coinbase_us_perps,
+                    )
                     quote_available = validate_quote_instrument(item)
                 except ValueError:
                     continue
@@ -363,6 +411,14 @@ class DisplayProfile:
                 }[venue]
                 market_type = "perpetual" if venue == "hyperliquid" else "spot"
                 candidates.append(f"{venue}:{family}:{market_type}:{symbol}")
+        if self.coinbase_us_perps:
+            candidates.extend(
+                sorted(
+                    identity
+                    for identity in self._eligible
+                    if identity.startswith("coinbase:advanced-cde:perpetual:BIP-")
+                )[:1]
+            )
         return tuple(
             dict.fromkeys(item for item in candidates if item in self._eligible)
         )[:16]
@@ -443,7 +499,11 @@ class DisplayProfile:
         for item in incoming:
             prior = self._listing_metadata.get(item.instrument_id)
             if prior is not None:
-                _native_identity(str(item.instrument_id), self.venues)
+                _native_identity(
+                    str(item.instrument_id),
+                    self.venues,
+                    coinbase_us_perps=self.coinbase_us_perps,
+                )
                 validate_quote_instrument(item)
                 if item.metadata_source == "unspecified":
                     raise ValueError("verified metadata source is required")
@@ -479,7 +539,11 @@ class DisplayProfile:
             )
             for item in incoming
         )
-        candidate = _ScopedCatalog(self.venues, primary=self.primary)
+        candidate = _ScopedCatalog(
+            self.venues,
+            primary=self.primary,
+            coinbase_us_perps=self.coinbase_us_perps,
+        )
         candidate.instruments.apply_metadata(
             MetadataSnapshot(
                 "display-scope",
@@ -531,7 +595,11 @@ class DisplayProfile:
             if remaining > 0:
                 raise PublicTransportError("rate_limited", retry_after=remaining)
             catalog._discovery_active = True
-            staged = _ScopedCatalog((venue,), primary=self.primary)
+            staged = _ScopedCatalog(
+                (venue,),
+                primary=self.primary,
+                coinbase_us_perps=self.coinbase_us_perps,
+            )
             staged._discovery_next = dict(catalog._discovery_next)
             staged._discovery_denied = set(catalog._discovery_denied)
             try:
@@ -568,7 +636,11 @@ class DisplayProfile:
                 )
                 if blocked:
                     staged._discovery_denied.add(venue)
-                failed = _ScopedCatalog((venue,), primary=self.primary)
+                failed = _ScopedCatalog(
+                    (venue,),
+                    primary=self.primary,
+                    coinbase_us_perps=self.coinbase_us_perps,
+                )
                 failed.statuses[venue] = VenueStatus(
                     venue,
                     "blocked" if blocked else "unavailable",
@@ -776,7 +848,9 @@ class DisplayProfile:
         resolved: list[Instrument] = []
         seen: set[str] = set()
         for identity in ids:
-            _native_identity(identity, self.venues)
+            _native_identity(
+                identity, self.venues, coinbase_us_perps=self.coinbase_us_perps
+            )
             if identity in seen or identity not in self._eligible:
                 raise ValueError("display instrument is not admissible")
             seen.add(identity)
@@ -806,6 +880,8 @@ class DisplayProfile:
         self.transport.check(instrument.venue)
         if self.resolve((str(instrument.instrument_id),))[0] != instrument:
             raise ValueError("display instrument metadata mismatch")
+        if instrument.api_family == "advanced-cde":
+            raise ValueError("Coinbase CDE offers quotes only, not candles")
         if before_ns is not None:
             raise ValueError("display does not admit older venue history")
         if self._fixture is not None:

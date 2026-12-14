@@ -308,6 +308,7 @@ class SourceStatus(TypedDict):
     directory_state: NotRequired[str]
     display_only: NotRequired[bool]
     display_primary: NotRequired[str]
+    perpfinder: NotRequired[bool]
     on_demand: NotRequired[bool]
 
 
@@ -3265,6 +3266,7 @@ class TerminalRuntime:
                 {
                     "display_only": True,
                     "display_primary": self.display.primary,
+                    **({"perpfinder": True} if self.display.perpfinder else {}),
                     "synthetic": self.display.synthetic,
                     "label": (
                         "Authored synthetic localhost display"
@@ -3575,6 +3577,8 @@ class TerminalRuntime:
                 raise RuntimeFailure(422, "instrument unavailable for display") from exc
         else:
             instrument = catalog.instruments.get(instrument_id)
+        if self.display is not None and instrument.api_family == "advanced-cde":
+            raise RuntimeFailure(422, "Coinbase CDE is quote-only")
         if instrument.data_access in ("blocked", "unsupported"):
             raise ValueError("data_" + instrument.data_access)
         if not instrument.streamable:
@@ -3968,6 +3972,11 @@ class TerminalRuntime:
             return result
 
     async def candles(self, request):
+        if self.display is not None and any(
+            identity.startswith("coinbase:advanced-cde:perpetual:")
+            for identity in request.instrument_ids
+        ):
+            raise RuntimeFailure(422, "Coinbase CDE is quote-only")
         if self.display is not None and request.before_ns is not None:
             raise RuntimeFailure(422, "older venue history unavailable in display mode")
         session = self.get(request.session_id)

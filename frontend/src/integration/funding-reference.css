@@ -1,0 +1,50 @@
+.funding-reference {
+  width: min(900px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: min(720px, calc(100dvh - 32px));
+  margin: auto;
+  padding: 16px;
+  box-sizing: border-box;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel-alt);
+  color: var(--text-primary);
+  font: 12px / 1.5 var(--font-sans, sans-serif);
+  white-space: normal;
+  text-align: left;
+}
+.funding-reference::backdrop { background: rgb(0 0 0 / 55%); }
+.funding-reference header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.funding-reference h2 { margin: 0; font-size: 16px; }
+.funding-reference p { margin: 5px 0; overflow-wrap: anywhere; }
+.funding-reference header p,
+.funding-reference-credit,
+.funding-reference-notice { color: var(--text-secondary); }
+.funding-reference-credit { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.funding-reference a { color: var(--text-primary); text-decoration: underline; }
+.funding-reference button { min-height: 28px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 3px; color: var(--text-primary); background: var(--bg-panel); font: inherit; cursor: pointer; }
+.funding-reference button:hover { background: var(--bg-hover); }
+.funding-reference button:disabled,
+.funding-reference-trigger:disabled { opacity: .55; cursor: not-allowed; }
+.funding-reference :is(button, a, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.funding-reference-native { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin: 12px 0; padding: 8px; border: 1px solid var(--border); }
+.funding-reference-native strong { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.funding-reference-native span:not(:first-child) { color: var(--text-secondary); }
+.funding-reference-status { margin: 12px 0; }
+.funding-reference-status [data-quality="partial"],
+.funding-reference-status [data-quality="stale"],
+.funding-reference-status [data-quality="unavailable"] { color: var(--warn); }
+.funding-reference-status [data-quality="fresh"] { color: var(--text-primary); }
+.funding-reference-table { overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; }
+.funding-reference table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+.funding-reference th,
+.funding-reference td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: right; font-variant-numeric: tabular-nums; }
+.funding-reference thead th { color: var(--text-secondary); font-size: 11px; font-weight: 500; }
+.funding-reference td { font-family: var(--font-mono); }
+.funding-reference tr > :first-child { text-align: left; }
+.funding-reference-notice { margin-top: 12px; font-size: 11px; }
+.funding-reference footer { display: flex; justify-content: flex-end; margin-top: 12px; }
+@media (max-width: 600px) {
+  .funding-reference { width: calc(100vw - 16px); max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 12px; }
+}

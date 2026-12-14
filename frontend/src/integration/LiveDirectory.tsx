@@ -3,7 +3,7 @@ import type { KeyboardEvent, RefObject } from 'react';
 import type { Instrument, QuoteLane } from '../api';
 import { label, venueLabel } from '../format';
 import { displayOnly } from '../display-mode';
-import { selectableInstrument } from '../instrument-metadata';
+import { quoteOnlyInstrument, quoteOnlyReason, selectableInstrument } from '../instrument-metadata';
 import { buildUniverse, searchUniverse } from '../market-universe';
 import { useDisplayFavorites } from '../display-favorites';
 import { quoteAt, quoteConnected } from '../quote-model';
@@ -152,7 +152,8 @@ export function LiveDirectory({ active, view, onViewChange, searchRef, onSelect 
         (visible.length === 1 && visible[0]?.item.native_symbol.toLocaleLowerCase() === exact ? visible[0] : undefined);
       const matchId = match?.id;
       const button = matchId && Array.from(buttons ?? []).find(button => button.dataset.instrumentId === matchId);
-      if (button) button.click();
+      if (match && quoteOnlyInstrument(match.item)) setMessage(quoteOnlyReason);
+      else if (button) button.click();
       else setMessage('Choose an enabled exact market with the arrow keys, then Enter. Ambiguous symbols never select a substitute.');
     }
   };
@@ -210,17 +211,19 @@ export function LiveDirectory({ active, view, onViewChange, searchRef, onSelect 
           const compared = frame?.selection.comparison_ids?.includes(id) ?? false;
           const context = frame?.selection.context_ids?.includes(id) ?? false;
           const isWatched = watched.has(id);
+          const quoteOnly = quoteOnlyInstrument(item);
           const refusal = !selectableInstrument(item) ? `Listing ${item.status} · data ${item.data_access}` : budget?.blocked[item.venue] ?? null;
-          const analyticalReason = mutationReason ?? refusal ?? (item.metadata_status !== 'verified' ? 'Analytical scope requires verified metadata.' : null);
+          const watchReason = refusal ?? (quoteOnly && (item.metadata_status !== 'verified' || !item.metadata_version || item.status !== 'active') ? 'Quote monitoring requires verified active metadata.' : null);
+          const analyticalReason = quoteOnly ? quoteOnlyReason : mutationReason ?? refusal ?? (item.metadata_status !== 'verified' ? 'Analytical scope requires verified metadata.' : null);
           return <MarketRow key={id} item={item} row={currentQuote(item)} watched={isWatched} primary={primary} compared={compared} context={context} favorite={favorites.has(id)} expanded={expanded === id} groupStart={index === 0 || pageRows[index - 1]?.group !== entry.group} groupSize={groupSizes.get(entry.group) ?? 1}
-            disabled={busy || !!frame && (!sessionReady || !budgetActive)} watchDisabled={busy || !sessionReady || !monitor || !isWatched && (!budgetActive || !!refusal || watched.size >= monitor.limit)} refusal={refusal}
-            comparisonReason={compared ? removalReason : analyticalReason ?? ((frame?.selection.comparison_ids?.length ?? 0) >= 1 ? 'Comparison capacity reached. Remove the existing comparison first.' : null)}
-            contextReason={context ? removalReason : analyticalReason ?? ((frame?.selection.context_ids?.length ?? 0) >= 1 ? 'Context capacity reached. Remove the existing context first.' : null)}
+            disabled={quoteOnly || busy || !!frame && (!sessionReady || !budgetActive)} watchDisabled={busy || !sessionReady || !monitor || !isWatched && (!budgetActive || !!watchReason || watched.size >= monitor.limit)} refusal={watchReason}
+            comparisonReason={quoteOnly ? quoteOnlyReason : compared ? removalReason : analyticalReason ?? ((frame?.selection.comparison_ids?.length ?? 0) >= 1 ? 'Comparison capacity reached. Remove the existing comparison first.' : null)}
+            contextReason={quoteOnly ? quoteOnlyReason : context ? removalReason : analyticalReason ?? ((frame?.selection.context_ids?.length ?? 0) >= 1 ? 'Context capacity reached. Remove the existing context first.' : null)}
             readiness={readiness.get(id)} book={frame?.book?.instrument_id === id ? frame.book : undefined} connected={connected && budgetActive && !budget?.blocked[item.venue]} receivedAt={terminal.frameReceivedAt} now={now}
-            onOpen={() => { onSelect(); void selectInstrument(id); }} onInspect={() => setExpanded(expanded === id ? null : id)}
+            onOpen={() => { if (quoteOnly) return; onSelect(); void selectInstrument(id); }} onInspect={() => setExpanded(expanded === id ? null : id)}
             onFavorite={() => { toggleFavorite(id); if (view === 'favorites' && favorites.has(id)) searchRef.current?.focus(); }}
             onWatch={() => { const next = isWatched ? [...watched].filter(value => value !== id) : [...watched, id]; void requestChange(`${isWatched ? 'Stop monitoring' : 'Monitor'} ${id}`, () => terminal.watch(next)); if (isWatched && view === 'monitored') searchRef.current?.focus(); }}
-            onCompare={kind => { const enabled = kind === 'market' ? !compared : !context; void requestChange(`${enabled ? 'Add' : 'Remove'} ${kind === 'market' ? 'comparison' : 'context'} ${id}`, () => terminal.compare(id, enabled, kind)); }} />;
+            onCompare={kind => { if (quoteOnly) return; const enabled = kind === 'market' ? !compared : !context; void requestChange(`${enabled ? 'Add' : 'Remove'} ${kind === 'market' ? 'comparison' : 'context'} ${id}`, () => terminal.compare(id, enabled, kind)); }} />;
         })}</tbody>
       </table>
       {!visible.length && <p className="live-empty">{!catalog ? 'Instrument catalog unavailable. Reconnect or inspect the session error.' : view === 'monitored' ? 'No monitored markets match. Discover all to add exact quote watches.' : view === 'favorites' ? 'No favorite markets match. Star exact markets in Discover all; favorites do not subscribe.' : 'No exact instruments match these filters.'}</p>}

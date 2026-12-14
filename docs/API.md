@@ -99,7 +99,7 @@ Requests reject unknown fields, numeric JSON economics, nonfinite decimals, exce
 | GET | `/health/live` | Process liveness only, `{live}`. |
 | GET | `/health/ready` | `{ready,reasons,sources}`; 503 until a ready source and synchronized active session exist, and whenever a required active session is ineligible. Reads completed immutable health evidence without publishing Frames, creating ACKs, changing access times, or treating a busy history/cost worker as a market-data fault. |
 | GET | `/instruments` | `{version:'1',instruments: Instrument[],sources: Source[],preferred_source_id:string}`. Optional `source_id` query selects that source's exact metadata versions; use it for active presentation. The unfiltered union is discovery only and must not override replay/live session metadata. Server preference is a startup hint, not a readiness claim. |
-| GET | `/discovery` | Local-only named venue metadata status `{enabled,reason,venues}`; no provider request. |
+| GET | `/discovery` | Local-only named venue metadata status `{enabled,reason,venues}`; no provider request. In the display profile, PerpFinder availability is exposed on `Frame.source.perpfinder`, not as a native venue. |
 | POST | `/discovery` | Strict `{venue}` names one admitted official venue catalog; returns settled status, not live qualification. No subscription or automatic retry. Offline/injected directory or prior denial: 403; busy: 409; cooldown: 429 with `Retry-After`; invalid/unadmitted name: 422. |
 | GET | `/sessions` | Bounded active summaries `{sessions:[{id,generation,mode,source_id,status}]}`. |
 | POST | `/sessions` | `{mode:'demo'|'replay'|'live',source_id?,instrument_id?}` → complete Frame, 201. Demo defaults to Coinbase BTC if present, otherwise first unambiguous book. Live requires exact instrument. Explicit unavailable selection is rejected, not silently replaced. |
@@ -109,6 +109,7 @@ Requests reject unknown fields, numeric JSON economics, nonfinite decimals, exce
 | POST | `/comparisons` | `{session_id,generation,instrument_id,enabled:boolean,scope:'market'|'context'}` → Frame. Explicit independent market book/trades or supported exact-native context admission/removal; preserves primary, generation and primary history. |
 | POST | `/display/watch` | Display profile only: `{session_id,generation,instrument_ids:string[]}` → Frame. Replaces this live session's complete quote watch list, independently of analytical subscriptions; see below. |
 | POST | `/display/listings` | Display profile only: strict `{venue:string}` → `{venue:string,active:number,total:number}`. Explicit bounded refresh of one already authorized named native venue's metadata, only with no live owners or pending live-session reservations; see below. |
+| POST | `/display/funding` | Opt-in display only: strict `{session_id,generation}` → independent PerpFinder funding reference for the selected verified HL default perpetual; manual only, 30-second cooldown, no native subscription. See below. |
 | POST | `/replay` | `{session_id,generation,action,count?,speed?,delivery_index?}` → Frame. Actions `play`, `pause`, `step`, `speed`, `seek`, `reset`. Step 1–1000; speed exact string 0.01–100. Seek targets delivery index string. |
 | GET | `/history` | Query `session_id,generation,start_delivery?,end_delivery?,limit?` → `{generation,cursor,events,truncated}`. Selected primary only, in native batch/event order. End is clamped to the admitted cursor. Limit 1–1000 events, at most 10,000 inspected deliveries and 4 MiB estimated result. Live retention: 4096 batches / 8 MiB; missing prefixes mark truncation. Rows have no delivery number or continuation token. See [exact delivery association and limits](terminal-b2-pr4/history.md). |
 | POST | `/market-data` | `{session_id,generation,after_delivery?,after_event?,limit?}` → exact cohort books and cursor-paged native trades/continuity boundaries; see below. |
@@ -215,6 +216,86 @@ verified, distinct, non-alias metadata; other `-USDC` aliases remain refused.
 USD, USDT, USDC and EURC remain distinct assets. See
 [native identity guidance and source](live-display/README.md#select-monitor-and-inspect).
 
+#### Optional CDE price-only products
+
+`DisplayProfile(..., coinbase_us_perps:bool=False)` corresponds to
+`--coinbase-us-perps`, valid only with `--authorized-venue coinbase`.
+`CoinbaseAdapter(include_us_perps=True)` discovery uses the existing Advanced
+product host/HTTP authority with `product_type=FUTURE`; it does not add INTX or
+a direct CDE feed. Only verified **BIP, ETP, SLP and XPP** roots with compatible
+US-futures metadata qualify, not every CDE or `FUTURE` record.
+
+Identity is exactly
+`coinbase:advanced-cde:perpetual:<opaque-uppercase-native-product-id>`,
+retaining the native `-CDE` tail. `BIP-20DEC30-CDE` is a documentation example,
+not an ID generator or observed listing. The four-root non-expiring lifecycle
+comes from Notices 26-28/26-34, not a date suffix; **30 December 2089** is an
+operational reference date. No synthetic IDs, date rewrites or rollovers.
+See [official lifecycle and product sources](live-display/venues.md#cde-lifecycle-correction-resolved-rules-unresolved-wire-mapping).
+
+This explicit **quote-only** class supplies genuine Advanced ticker bid/ask,
+exact mid/spread and ticker last when present. Unresolved futures WS sizes are
+not normalized, multiplied or relabeled using contract specifications.
+No size/volume, individual tape, analytical depth, derivative context, candles,
+primary selection or analytical comparison is admitted. The first eligible
+BIP adds one starter watch only when opted in; no CDE watches or fixture changes
+are added by default.
+
+#### Optional independent funding reference
+
+`DisplayProfile(..., perpfinder:bool=False)` / `--perpfinder` sets
+`display.perpfinder` and is passed to `DisplayTransport(..., perpfinder=True)`
+only when enabled. Display Frames expose availability as
+`source.perpfinder:boolean`, not as a native venue or a `GET /discovery` flag.
+The option grants no request on startup, selection or source change and no
+background polling or automatic retry.
+
+`POST /api/v1/display/funding` accepts only `{session_id,generation}`.
+The browser invokes `terminal.workflow('/display/funding', {}, signal)`, which
+supplies the current owner/generation; it never supplies a provider URL, ticker
+or venue. The backend resolves the selected verified exact Hyperliquid
+**default perpetual** base ticker, not a spot/builder/alias or supplier-inferred
+native instrument. A **30-second cooldown** bounds explicit requests; it is
+neither an automatic refresh nor a claim that the data is 30 seconds old.
+Disabled, ineligible, demo/replay, stale-generation and denied/expired scopes
+must not acquire supplier data.
+
+The response is an independent object, not a Frame or native `AssetContext`:
+
+```text
+{
+  session_id, generation, asset,
+  updated_at:string, quality:string,
+  rows:[{
+    venue,
+    rate_1h:string|null, raw_rate:string|null,
+    interval_hours:string|null, interval_source:string|null,
+    interval_age_ms:string|null
+  }]
+}
+```
+
+Economic values and interval ages remain exact strings; null is unknown, not
+zero. Supplied one-hour-normalized rates, raw rates and actual interval provenance
+remain distinct; no assumed eight-hour conversion, annualization, source timestamp
+or realized payment is synthesized. `updated_at` and `quality` describe supplier
+reference evidence, not exchange event time, verified latency or native freshness.
+Supplier rows do not establish native instrument equivalence or coverage.
+
+Only the backend's controlled `http_scope` can request the fixed route shape
+`https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1`, substituting
+only the verified selected base ticker. `DisplayTransport.check('perpfinder')`
+uses the existing network/health, refusal, shared limits and absolute deadline
+policy. No browser-to-provider access, direct offshore feed, additional exchange
+authorization/watch, credentials, storage, capture or execution is enabled.
+
+The [API offer](https://perpfinder.com/docs/api) is free/keyless; the
+[published numerical-data license](https://perpfinder.com/terms) permits display
+with visible linked **[Data: PerpFinder](https://perpfinder.com)** credit.
+That grant is supplier-specific, not native-venue permission or a widening of
+this profile's no-capture/no-export boundary. See
+[supplier rights and limitations](live-display/venues.md#independent-delivery-and-supplementary-data).
+
 #### Opt-in display WebSocket serialization
 
 HTTP Frames always retain plain v1 objects, including session creation, reads
@@ -298,11 +379,20 @@ eligibility. ACKs and connection success are not observations.
 `touch` and `context` are independently nullable lanes, each carrying
 `channel`, nullable `exchange_ns`, `received_wall_ns` and `age_ns`.
 Times/ages and optional native `bid`, `ask`, `bid_size`, `ask_size`, `mid`,
-`spread`, `last`, `mark`, `oracle`, `index`, `funding`, `open_interest` values
+`spread`, `last`, `mark`, `oracle`, `index`, `funding`, `open_interest`,
+`day_notional_volume` values
 are exact strings. Optional values are absent when not supplied; no zero,
 index proxy, invented Last or executable price is inferred. Ticker Last is
 not an individually admitted tape print. Native quote, settlement and quantity
 units come from the exact matching instrument/metadata version.
+Hyperliquid `dayNtlVlm` maps unchanged to `context.day_notional_volume` and ages
+with context, not touch. The primary summary and exact inspection retain native
+24-hour quote notional, funding's documented **1h payment interval**, and
+**base-unit OI**. No FX conversion is applied: ordinary default perps are
+USDT-denominated, HYPE/PURR USDC-denominated, independently of settlement
+identity. There is no inferred funding countdown or index proxy.
+CDE price-only touches omit quantities and context; contract multipliers do
+not establish Advanced ticker quantity units.
 
 Age uses the monitor's receive-monotonic clock, not exchange or browser wall
 time. Each lane becomes null at `age_ns >= stale_ns`; context can expire
@@ -375,7 +465,7 @@ current independently permitted personal-display scope. Operator attestation
 does not supply provider approval. Public personal display and authenticated
 account/trading permissions are distinct; applicable data-use restrictions still
 apply. See the [operator guide](live-display/README.md#human-public-use-only-with-independent-permission)
-for the eligible four-hour example, rights prerequisites and limited personal
+for the eligible one-hour integrated command, rights prerequisites and limited personal
 observation. Neither that observation nor authored QA authorizes new unattended
 access or qualifies provider availability.
 

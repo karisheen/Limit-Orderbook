@@ -16,7 +16,11 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.frames import DATA_OPCODES, Frame
 from websockets.protocol import Event
 
-from .adapters.base import TransportRequest, validate_public_endpoint
+from .adapters.base import (
+    TransportRequest,
+    _PERPFINDER_FUNDING_ENDPOINT,
+    validate_public_endpoint,
+)
 from .ownership import join_owned
 from .transport import PublicTransportError, _DISPLAY_POLICY, _display_ssl_context
 
@@ -144,6 +148,7 @@ class DisplayTransport:
         venues: tuple[str, ...],
         *,
         duration_seconds: int = 900,
+        perpfinder: bool = False,
         connector=None,
         max_connections: int = 10,
         max_attempts: int = 120,
@@ -162,6 +167,8 @@ class DisplayTransport:
             or set(venues) - set(_WS.values())
         ):
             raise ValueError("unsupported display venues")
+        if type(perpfinder) is not bool:
+            raise ValueError("invalid funding reference authority")
         if (
             type(duration_seconds) is not int
             or not 1 <= duration_seconds <= MAX_DISPLAY_SECONDS
@@ -184,6 +191,7 @@ class DisplayTransport:
         if not 0 < close_timeout <= 5:
             raise ValueError("invalid display close timeout")
         self.venues = venues
+        self._perpfinder = perpfinder
         self.duration_seconds = duration_seconds
         self._connector = connector
         self._paced = paced
@@ -223,7 +231,11 @@ class DisplayTransport:
             self._terminate("expired")
         if self._state != "open":
             raise PublicTransportError(self._state) from None
-        if venue is not None and (venue not in self.venues or venue in self._blocked):
+        if venue is not None and (
+            venue in self._blocked
+            or venue not in self.venues
+            and not (venue == "perpfinder" and self._perpfinder)
+        ):
             raise PublicTransportError("blocked") from None
 
     def _start(self) -> None:
@@ -366,6 +378,8 @@ class DisplayTransport:
             validate_public_endpoint(request.endpoint_id)
             parsed = urlsplit(request.endpoint_id)
             venue = _HTTP.get((parsed.netloc, parsed.path))
+            if _PERPFINDER_FUNDING_ENDPOINT.fullmatch(request.endpoint_id):
+                venue = "perpfinder"
             if (
                 venue is None
                 and parsed.netloc == "api.coinbase.com"
