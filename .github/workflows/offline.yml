@@ -58,7 +58,15 @@ jobs:
         run: ./node_modules/.bin/vite build
       - name: Install Chromium headless shell
         working-directory: frontend
-        run: ./node_modules/.bin/playwright install --with-deps --only-shell chromium
+        run: |
+          # Playwright needs Ubuntu packages, not the hosted image's Microsoft
+          # product feed. Its InRelease has intermittently returned HTTP 403.
+          for source in /etc/apt/sources.list.d/microsoft-prod.{list,sources}; do
+            if [[ -f "$source" ]] && grep -Eq 'https://packages\.microsoft\.com/ubuntu/24\.04/prod(/|[[:space:]]|$)' "$source"; then
+              sudo mv -- "$source" "$RUNNER_TEMP/"
+            fi
+          done
+          ./node_modules/.bin/playwright install --with-deps --only-shell chromium
       - name: Exercise actual offline backend in Chromium
         env:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.venv
