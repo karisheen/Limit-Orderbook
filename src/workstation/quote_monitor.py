@@ -28,6 +28,7 @@ _MAX_PAYLOAD_BYTES = 1024 * 1024
 _MAX_ATTEMPTS = 4
 _STABLE_QUOTING_NS = 60_000_000_000
 _MAX_RETRY_AFTER_SECONDS = 120.0
+_HYPERLIQUID_HEARTBEAT_SECONDS = 30.0
 
 
 class _Socket(Protocol):
@@ -68,6 +69,7 @@ class _Group:
     failures: int = 0
     observations: dict[tuple[str, str], _Observation] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
+    retiring: "_Group | None" = None
 
     def invalidate(self, state: str, reason: str | None) -> None:
         self.observations.clear()
@@ -179,6 +181,9 @@ class QuoteMonitor:
             group = _Group(instruments, self._next_epoch())
             if previous is not None:
                 group.failures = previous.failures
+                group.retiring = (
+                    previous if previous.task is not None else previous.retiring
+                )
                 if previous.terminal:
                     group.terminal = True
                     group.invalidate(previous.state, previous.reason)
@@ -187,7 +192,8 @@ class QuoteMonitor:
         for venue, group in self._running.items():
             if desired.get(venue) is not group:
                 group.active = False
-                group.invalidate("recovering", "scope_changed")
+                if not group.terminal:
+                    group.invalidate("recovering", "scope_changed")
                 if group.task is not None and not group.task.done():
                     if not group.task.cancelling():
                         group.task.cancel()
@@ -249,7 +255,17 @@ class QuoteMonitor:
             tasks = [group.task for _, group in departing if group.task is not None]
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
-            for venue, _ in departing:
+            for venue, retired in departing:
+                replacement = self._desired.get(venue)
+                if replacement is not None and replacement.retiring is retired:
+                    # A send can fail while cancellation is being joined. Keep
+                    # that outcome across uninterrupted leases, but not after
+                    # the venue's final owner has withdrawn.
+                    replacement.retiring = None
+                    replacement.failures = retired.failures
+                    if retired.terminal:
+                        replacement.terminal = True
+                        replacement.invalidate(retired.state, retired.reason)
                 del self._running[venue]
             # A newer replacement may have arrived during socket cleanup. Only
             # the latest desired groups are considered after every join.
@@ -290,7 +306,7 @@ class QuoteMonitor:
             self._connections -= 1
 
     @staticmethod
-    def _failure(exc: Exception) -> _Failure:
+    def _failure(exc: BaseException) -> _Failure:
         status: int | None = None
         delay = 0.0
         reason = None
@@ -359,68 +375,14 @@ class QuoteMonitor:
                             await socket.send(request.body.decode("utf-8"))
                     group.state = "waiting"
                     group.reason = None
-                    healthy_since: int | None = None
-                    last_touch: int | None = None
-                    async for payload in socket:
-                        try:
-                            self._messages += 1
-                            size = (
-                                len(payload.encode("utf-8"))
-                                if isinstance(payload, str)
-                                else len(payload)
-                            )
-                            self._payload_bytes += size
-                            if (
-                                not group.active
-                                or self._desired.get(venue) is not group
-                            ):
-                                return _Failure("scope_changed", "unavailable")
-                            if size > _MAX_PAYLOAD_BYTES:
-                                raise ValueError("quote payload exceeds size bound")
-                            received_ns = self._clock_ns()
-                            received_wall_ns = time.time_ns()
-                            updates = protocol.consume(payload)
-                            touched = withdrawn = False
-                            for update in updates:
-                                key = (update.instrument_id, update.lane)
-                                if update.values:
-                                    group.observations[key] = _Observation(
-                                        update, received_ns, received_wall_ns
-                                    )
-                                    if update.lane == "touch":
-                                        touched = True
-                                else:
-                                    # An explicit empty native touch clears prior
-                                    # sides; it is not fresh price evidence.
-                                    group.observations.pop(key, None)
-                                    if update.lane == "touch":
-                                        withdrawn = True
-                            # Judge the whole frame before ending a failure
-                            # streak: a withdrawal breaks continuity even when
-                            # another row is usable. Independent quiet rows do
-                            # not prevent sustained venue-level touch delivery.
-                            if group.failures:
-                                if withdrawn:
-                                    healthy_since = last_touch = None
-                                elif touched:
-                                    if (
-                                        healthy_since is None
-                                        or last_touch is None
-                                        or received_ns - last_touch >= self._stale_ns
-                                    ):
-                                        healthy_since = received_ns
-                                    last_touch = received_ns
-                                    if (
-                                        received_ns - healthy_since
-                                        >= _STABLE_QUOTING_NS
-                                    ):
-                                        group.failures = 0
-                        finally:
-                            del payload
-                        # Buffered socket iterators need not yield on every frame.
-                        await asyncio.sleep(0)
-                    failure = _Failure("connection_closed")
-                    self._fault(group, failure)
+                    if venue == "hyperliquid":
+                        failure = await self._hyperliquid_stream(
+                            socket, protocol, venue, group
+                        )
+                    else:
+                        await self._receive(socket, protocol, venue, group)
+                        failure = _Failure("connection_closed")
+                        self._fault(group, failure)
                 except asyncio.CancelledError:
                     group.invalidate("recovering", "cancelled")
                     raise

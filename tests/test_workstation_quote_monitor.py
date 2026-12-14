@@ -15,6 +15,7 @@ from websockets.http11 import Response
 
 from src.workstation.instruments import AssetId, AssetIdentity, Instrument, InstrumentId
 from src.workstation.quote_monitor import QuoteMonitor
+from src.workstation.transport import PublicTransportError
 
 
 class ManualClock:
@@ -43,6 +44,15 @@ class Socket:
         self.enter_error: Exception | None = None
         self.pending: asyncio.Future[None] | None = None
         self.sent: list[str] = []
+        self.pinging = asyncio.Event()
+        self.allow_ping = asyncio.Event()
+        self.allow_ping.set()
+        self.ping_cancelled = asyncio.Event()
+        self.allow_ping_cleanup = asyncio.Event()
+        self.allow_ping_cleanup.set()
+        self.ping_finished = asyncio.Event()
+        self.ping_error: Exception | None = None
+        self.ping_cancel_error: Exception | None = None
 
     async def __aenter__(self) -> "Socket":
         self.entered.set()
@@ -58,6 +68,20 @@ class Socket:
 
     async def send(self, payload: str) -> None:
         self.sent.append(payload)
+        if payload == '{"method":"ping"}':
+            self.pinging.set()
+            try:
+                await self.allow_ping.wait()
+                if self.ping_error is not None:
+                    raise self.ping_error
+            except asyncio.CancelledError:
+                self.ping_cancelled.set()
+                await self.allow_ping_cleanup.wait()
+                if self.ping_cancel_error is not None:
+                    raise self.ping_cancel_error
+                raise
+            finally:
+                self.ping_finished.set()
 
     def __aiter__(self) -> "Socket":
         return self
@@ -111,6 +135,21 @@ class SocketFactory:
         return socket
 
 
+class HeartbeatTimer:
+    """Author deadlines explicitly, without advancing the event loop's clock."""
+
+    def __init__(self) -> None:
+        self.pending: asyncio.Queue[asyncio.Future[None]] = asyncio.Queue()
+
+    async def pause(self) -> None:
+        deadline = asyncio.get_running_loop().create_future()
+        self.pending.put_nowait(deadline)
+        await deadline
+
+    async def ready(self) -> asyncio.Future[None]:
+        return await self.pending.get()
+
+
 @asynccontextmanager
 async def running(*, stale_ns=100):
     factory, clock = SocketFactory(), ManualClock()
@@ -124,6 +163,8 @@ async def running(*, stale_ns=100):
             for socket in (*factory.sockets, *factory.planned):
                 socket.allow_enter.set()
                 socket.allow_close.set()
+                socket.allow_ping.set()
+                socket.allow_ping_cleanup.set()
             await monitor.close()
 
 
@@ -199,6 +240,20 @@ def binance(item: Instrument, sequence: int, *, bid: str = "100.00") -> dict:
             "B": "1.00",
             "a": "102.00",
             "A": "2.00",
+        },
+    }
+
+
+def hyperliquid_bbo(stamp: int = 1) -> dict[str, Any]:
+    return {
+        "channel": "bbo",
+        "data": {
+            "coin": "BTC",
+            "time": stamp,
+            "bbo": [
+                {"px": "100.00", "sz": "1.00", "n": 1},
+                {"px": "102.00", "sz": "2.00", "n": 1},
+            ],
         },
     }
 
@@ -401,19 +456,7 @@ async def test_context_freshness_is_independent_and_never_substitutes_for_touch(
         assert row(monitor)["context"]["mark"] == "101.00"
         assert "index" not in row(monitor)["context"]
         clock.now = 1_050
-        await socket.publish(
-            {
-                "channel": "bbo",
-                "data": {
-                    "coin": "BTC",
-                    "time": 1,
-                    "bbo": [
-                        {"px": "100.00", "sz": "1.00", "n": 1},
-                        {"px": "102.00", "sz": "2.00", "n": 1},
-                    ],
-                },
-            }
-        )
+        await socket.publish(hyperliquid_bbo())
         touch = row(monitor)["touch"]
         assert touch["exchange_ns"] == "1000000"
         assert "last" not in touch
@@ -427,6 +470,257 @@ async def test_context_freshness_is_independent_and_never_substitutes_for_touch(
         assert row(monitor)["state"] == "stale"
         assert row(monitor)["touch"] is None
         assert row(monitor)["context"]["mark"] == "102.00"
+
+
+@pytest.mark.asyncio
+async def test_hyperliquid_keepalive_is_shared_without_refresh_or_owner_leakage(
+    monkeypatch,
+):
+    btc, eth = (instrument(symbol, venue="hyperliquid") for symbol in ("BTC", "ETH"))
+    other = instrument()
+    timer = HeartbeatTimer()
+    async with running() as (monitor, factory, clock):
+        monkeypatch.setattr(monitor, "_heartbeat_pause", timer.pause)
+        await monitor.replace("desk", (btc, eth))
+        socket = await factory.ready()
+        deadline = await timer.ready()
+        await monitor.replace("peer", (btc,))
+        await monitor.replace("other", (other,))
+        independent = await factory.ready()
+        await independent.publish(kraken(other))
+        context = {
+            "channel": "activeAssetCtx",
+            "data": {"coin": "BTC", "ctx": {"markPx": "101.00"}},
+        }
+        await socket.publish(context)
+        await socket.publish(hyperliquid_bbo())
+        ingress = monitor.snapshot("desk")["messages"]
+        clock.now += 100
+        deadline.set_result(None)
+        await socket.pinging.wait()
+        deadline = await timer.ready()
+        assert socket.sent.count('{"method":"ping"}') == 1
+        assert '{"method":"ping"}' not in independent.sent
+        assert monitor.snapshot("desk")["messages"] == ingress
+        await socket.publish({"channel": "pong"})
+        await socket.publish(context)
+        for owner in ("desk", "peer"):
+            selected = rows(monitor, owner)[0]
+            assert selected["state"] == "stale"
+            assert selected["touch"] is selected["context"] is None
+        assert len(rows(monitor, "peer")) == 1
+        assert rows(monitor, "stranger") == []
+        assert rows(monitor, "desk")[1]["state"] == "waiting"
+        await monitor.release("peer")
+        assert not socket.closed.is_set()
+        deadline.set_result(None)
+        deadline = await timer.ready()
+        await socket.publish({"channel": "pong"})
+        assert socket.sent.count('{"method":"ping"}') == 2
+        assert monitor.snapshot("desk")["attempts"] == 2
+        await monitor.release("desk")
+        assert socket.closed.is_set()
+        assert deadline.cancelled()
+        assert rows(monitor, "peer") == []
+        assert monitor.snapshot("other")["connections"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["silence", "send"])
+async def test_hyperliquid_heartbeat_faults_exhaust_once_per_epoch(monkeypatch, fault):
+    btc = instrument(venue="hyperliquid")
+    timer = HeartbeatTimer()
+    async with running(stale_ns=120_000_000_000) as (monitor, factory, clock):
+        monkeypatch.setattr(monitor, "_heartbeat_pause", timer.pause)
+        await monitor.replace("desk", (btc,))
+        await monitor.replace("peer", (btc,))
+        for attempt in range(4):
+            socket = await factory.ready()
+            deadline = await timer.ready()
+            socket.allow_close.clear()
+            if fault == "send":
+                socket.ping_error = OSError("private-authored-ping-failure")
+            await socket.publish(hyperliquid_bbo())
+            # Pong-only liveness is not the sustained touch delivery needed to
+            # forgive previous failures, even after the healthy-time threshold.
+            if fault == "silence":
+                for _ in range(3):
+                    clock.now += 30_000_000_000
+                    deadline.set_result(None)
+                    deadline = await timer.ready()
+                    await socket.publish({"channel": "pong"})
+            deadline.set_result(None)
+            # Every ping arms its own deadline. Drain this epoch's registration
+            # and prove a failed write retires it before opening another socket.
+            response_deadline = await timer.ready()
+            if fault == "silence":
+                response_deadline.set_result(None)
+            await socket.closing.wait()
+            if fault == "send":
+                assert response_deadline.cancelled()
+            for owner in ("desk", "peer"):
+                failed = row(monitor, owner)
+                assert failed["state"] == (
+                    "unavailable" if attempt == 3 else "recovering"
+                )
+                assert failed["reason"] == (
+                    "retry_exhausted:network_error" if attempt == 3 else "network_error"
+                )
+                assert failed["touch"] is failed["context"] is None
+                assert "private-authored" not in json.dumps(failed)
+                assert monitor.snapshot(owner)["attempts"] == attempt + 1
+            assert not socket.closed.is_set()
+            socket.allow_close.set()
+            await socket.closed.wait()
+        await monitor.release("desk")
+        await monitor.replace("peer", (btc, instrument("ETH", venue="hyperliquid")))
+        assert monitor.snapshot("peer")["attempts"] == 4
+        assert all(item["state"] == "unavailable" for item in rows(monitor, "peer"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["withdrawal", "retirement", "deadline", "failure"])
+async def test_hyperliquid_blocked_ping_is_joined_before_socket_closure(
+    monkeypatch, ending
+):
+    btc = instrument(venue="hyperliquid")
+    timer = HeartbeatTimer()
+    async with running() as (monitor, factory, _):
+        monkeypatch.setattr(monitor, "_heartbeat_pause", timer.pause)
+        await monitor.replace("desk", (btc,))
+        socket = await factory.ready()
+        deadline = await timer.ready()
+        socket.allow_ping.clear()
+        socket.allow_ping_cleanup.clear()
+        socket.allow_close.clear()
+        await socket.publish(hyperliquid_bbo())
+        assert row(monitor)["state"] == "current"
+        deadline.set_result(None)
+        await socket.pinging.wait()
+        deadline = await timer.ready()
+        mutation = None
+        if ending == "withdrawal":
+            mutation = asyncio.create_task(monitor.release("desk"))
+        elif ending == "retirement":
+            mutation = asyncio.create_task(
+                monitor.replace("desk", (instrument("ETH", venue="hyperliquid"),))
+            )
+        elif ending == "deadline":
+            deadline.set_result(None)
+        else:
+            socket.incoming.put_nowait((OSError("authored-receive-failure"), None))
+        await socket.ping_cancelled.wait()
+        assert not socket.ping_finished.is_set()
+        assert not socket.closing.is_set()
+        assert all(item["touch"] is None for item in rows(monitor))
+        if ending in ("deadline", "failure"):
+            assert row(monitor)["reason"] == "network_error"
+        if mutation is not None:
+            mutation.cancel()
+            await turn()
+            assert not mutation.done()
+        socket.allow_ping_cleanup.set()
+        await socket.closing.wait()
+        assert socket.ping_finished.is_set()
+        assert not socket.closed.is_set()
+        socket.allow_close.set()
+        if mutation is not None:
+            with pytest.raises(asyncio.CancelledError):
+                await mutation
+        await socket.closed.wait()
+        if ending == "withdrawal":
+            assert rows(monitor) == []
+            assert monitor.snapshot("desk")["connections"] == 0
+        else:
+            fresh = await factory.ready()
+            assert fresh is not socket
+            assert row(monitor)["touch"] is None
+
+
+@pytest.mark.asyncio
+async def test_hyperliquid_send_failure_is_counted_when_retirement_races_delivery(
+    monkeypatch,
+):
+    btc = instrument(venue="hyperliquid")
+    timer = HeartbeatTimer()
+    async with running() as (monitor, factory, _):
+        monkeypatch.setattr(monitor, "_heartbeat_pause", timer.pause)
+        await monitor.replace("desk", (btc,))
+        for _ in range(3):
+            socket = await factory.ready()
+            deadline = await timer.ready()
+            await socket.fault(None)
+            assert deadline.cancelled()
+        socket = await factory.ready()
+        deadline = await timer.ready()
+        socket.allow_ping.clear()
+        socket.allow_close.clear()
+        socket.ping_error = OSError("private-ping-delivery-race")
+        deadline.set_result(None)
+        await socket.pinging.wait()
+        await timer.ready()
+        # Wake the real send error, then retire before its completion callback
+        # gets a turn. The last allowed failed epoch must not be forgiven.
+        socket.allow_ping.set()
+        replacement = asyncio.create_task(
+            monitor.replace("peer", (instrument("ETH", venue="hyperliquid"),))
+        )
+        await socket.closing.wait()
+        assert not replacement.done()
+        socket.allow_close.set()
+        await replacement
+        for owner in ("desk", "peer"):
+            assert row(monitor, owner)["state"] == "unavailable"
+            assert row(monitor, owner)["reason"] == "retry_exhausted:network_error"
+            assert row(monitor, owner)["touch"] is None
+        assert monitor.snapshot("desk")["attempts"] == 4
+        assert monitor.snapshot("desk")["connections"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_during_join", [False, True])
+async def test_hyperliquid_concurrent_ping_refusal_dominates_receive_failure(
+    monkeypatch, replace_during_join
+):
+    btc = instrument(venue="hyperliquid")
+    timer = HeartbeatTimer()
+    async with running() as (monitor, factory, _):
+        monkeypatch.setattr(monitor, "_heartbeat_pause", timer.pause)
+        await monitor.replace("desk", (btc,))
+        await monitor.replace("peer", (btc,))
+        socket = await factory.ready()
+        deadline = await timer.ready()
+        socket.allow_ping.clear()
+        socket.allow_ping_cleanup.clear()
+        socket.ping_cancel_error = PublicTransportError("blocked", status=403)
+        deadline.set_result(None)
+        await socket.pinging.wait()
+        await timer.ready()
+        socket.incoming.put_nowait((OSError("private-receive-failure"), None))
+        await socket.ping_cancelled.wait()
+        assert row(monitor)["reason"] == "network_error"
+        replacement = None
+        if replace_during_join:
+            replacement = asyncio.create_task(
+                monitor.replace("peer", (btc, instrument("ETH", venue="hyperliquid")))
+            )
+            await turn()
+            assert not replacement.done()
+        socket.allow_ping_cleanup.set()
+        await socket.closed.wait()
+        if replacement is not None:
+            await replacement
+        for owner in ("desk", "peer"):
+            assert all(
+                item["state"] == "blocked"
+                and item["reason"] == "blocked"
+                and item["touch"] is None
+                for item in rows(monitor, owner)
+            )
+        await monitor.release("desk")
+        await monitor.replace("peer", (btc, instrument("ETH", venue="hyperliquid")))
+        assert monitor.snapshot("peer")["attempts"] == 1
+        assert all(item["state"] == "blocked" for item in rows(monitor, "peer"))
 
 
 @pytest.mark.asyncio
@@ -540,17 +834,7 @@ async def test_withdrawal_breaks_health_until_new_sustained_native_touches(
     def touch(sequence):
         if venue == "coinbase":
             return coinbase(sequence, *members)
-        return {
-            "channel": "bbo",
-            "data": {
-                "coin": members[0].native_symbol,
-                "time": sequence,
-                "bbo": [
-                    {"px": "100.00", "sz": "1.00", "n": 1},
-                    {"px": "102.00", "sz": "2.00", "n": 1},
-                ],
-            },
-        }
+        return hyperliquid_bbo(sequence)
 
     async with running(stale_ns=5_000_000_000) as (monitor, factory, clock):
         await monitor.replace("desk", members)
