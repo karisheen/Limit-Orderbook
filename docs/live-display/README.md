@@ -6,9 +6,11 @@ selection, a bounded quote monitor, native book/tape and read-only studies.
 **SYNTHETIC / AUTHORED** means generated inputs, including realistic-looking venue
 names, prices, candles and timestamps—not downloaded or observed market evidence.
 
-The [offline qualification's admission review](admission.md) admitted **no provider**
-for automated acquisition. It is not a finding that personal viewing requires
-an exchange account. For separately authorized use see
+The historical Phase IV.6 [admission review](admission.md) admitted **no provider**
+for that automated acquisition scope; its evidence remains frozen. The current
+personal-display assessment and bounded three-venue observation below are separate,
+not live qualification or a finding that every public quote requires an account.
+For operator-attested use see
 [human public display](#human-public-use-only-with-independent-permission).
 Software availability, public/no-key APIs and operator attestation do not grant
 provider approval or data-use rights.
@@ -209,11 +211,14 @@ state is not a forensic guarantee against OS/browser artifacts.
 **Do not run a public launch under this guide's authority.** First resolve current
 personal API/display rights, location and any applicable account requirements,
 product-specific and transient analytics rights, and any required prior written
-consent for **every named venue**. Review
-[admission](admission.md), including its Coinbase AI-use restriction and unresolved
-provider terms. Its proposed two-request snapshot scope is **not** permission for
-this streaming/analytics service. No credential, no-key access or confirmation flag
-settles those questions. Do not send real provider observations to an AI assistant.
+consent for **every named venue**. Review the current assessment and historical
+record in [admission](admission.md), including Coinbase's AI-use restriction and
+unresolved provider terms. The historical proposed two-request snapshot scope is
+**not** permission for this streaming/analytics service. Independent permission
+does not necessarily mean separate written approval: a mandatory prior written
+approval requirement for this exact Hyperliquid public-client scope has not been
+established. No credential, no-key access or confirmation flag settles applicable
+rights. Do not send real provider observations to an AI assistant.
 
 Only a human independently allowed to run this actual scope may replace
 `--authored` in the cleared-environment launch with the following explicit arguments:
@@ -233,21 +238,32 @@ the primary book/trades and requested candles—not just a single price snapshot
 Do not combine these public options with `--authored`. The UI and startup label
 identify operator-attested personal display, **not provider approval**.
 
-For an eligible private operator with independent permission for **both Coinbase
-Advanced and Kraken spot USD** and this scope, the four-hour example below starts
-on Coinbase BTC-USD from a prebuilt checkout. Open **http://127.0.0.1:8027/** in a
-private window. The starter quote scope is BTC, ETH and SOL on those two venues;
-primary book/tape readiness remains separate. No keys, account operations or
-derivatives subscriptions are involved. This is an attended operator example,
-not authorization for an assistant, unattended acquisition or a new qualification.
+### Exact three-venue operator launch: Hyperliquid BTC, one hour
+
+For the Texas owner's personal, noncommercial read-only display and transient
+analytics, the attended example below selects **Hyperliquid BTC default perpetual**
+and nine starter quotes: BTC/ETH/SOL default perpetuals on Hyperliquid and USD spots
+on Coinbase Advanced and Kraken. Apply the venue-specific rights assessment,
+including the [Hyperliquid uncertainty below](#hyperliquid-scope-and-operator-note);
+this command is not blanket clearance, permission to trade or an instruction for
+an assistant to acquire data.
+
+From the repository root with the current frontend already built, run:
 
 ```sh
 env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
   "$PWD/.venv/bin/python" -B -m src.workstation.cli display \
-  --authorized-venue coinbase --authorized-venue kraken \
-  --primary coinbase:advanced-trade:spot:BTC-USD \
-  --confirm-personal-display --duration-seconds 14400 --port 8027
+  --authorized-venue hyperliquid --authorized-venue coinbase --authorized-venue kraken \
+  --primary hyperliquid:info:perpetual:BTC \
+  --confirm-personal-display --duration-seconds 3600 --port 8028
 ```
+
+Open **http://127.0.0.1:8028/** in one private local tab. This starts a **one-hour**
+acquisition allowance from first acquisition, including metadata, not an allowance
+renewed by reconnection or selection. No credentials, account operations, orders,
+capture, public sharing or additional analytical subscriptions are implied.
+Close the last live tab to release feeds; Ctrl-C stops the service. Keep the
+existing refusal, traffic and freshness limits; do not restart to evade them.
 
 Coinbase documents [public ticker, level2 and individual trade channels](https://docs.cdp.coinbase.com/coinbase-business/advanced-trade-apis/websocket/websocket-channels).
 Its [Market Data Terms](https://www.coinbase.com/legal/market_data) §2 describe
@@ -267,13 +283,61 @@ Authenticated/account and trading restrictions are distinct from personal public
 display: neither assume account eligibility is required for every public quote
 nor infer that no-key access removes data-use, location or application restrictions.
 
-The separate personal observation was limited to simultaneous **Coinbase Advanced
-and Kraken BTC/ETH/SOL spot USD quotes**. Coinbase BTC-USD primary book/tape was
-observed eligible intermittently; this is neither a continuing guarantee nor
-evidence of Kraken native analytical readiness. Earlier authored QA and its frozen
-qualification remain synthetic software evidence, not this personal observation
-or provider qualification. No new unattended access, probes or acquisition are
-authorized by documenting either.
+### Observed scope and limits
+
+The owner's existing three-venue session showed **nine simultaneous current
+quotes**: Hyperliquid BTC/ETH/SOL default perpetuals and Coinbase Advanced/Kraken
+BTC/ETH/SOL USD spots. Hyperliquid BTC native book and individual prints, plus
+all three Hyperliquid quote contexts, were observed across **five sockets**:
+three venue quote sockets and two Hyperliquid primary book/trade sockets.
+No refusals, capture or credentials were reported. This is a bounded personal
+observation, not provider approval, proof of complete tape, a latency measurement
+or continuing availability. It does not establish Coinbase or Kraken native
+analytical readiness in that session.
+
+The Hyperliquid book intermittently crossed the existing **five-second** freshness
+boundary, then recovered on the **same connection**. The actual cause remains
+unknown; neither provider silence, local dispatch delay nor owner/presentation
+work has been established as the cause. Slow20 is block-triggered when at least
+**0.5 seconds since the last push** has elapsed, not a promise of a push every
+0.5 seconds. No freshness threshold is changed or excused by that cadence.
+
+Read book, individual-trade, BBO and context clocks independently. Fresh trades,
+touch or context cannot refresh the book or establish primary readiness;
+an open socket cannot either. Owner processing/presentation status is a separate
+dimension: `owner_busy; last_completed_presentation` describes held presentation,
+not a new observation or diagnosis of upstream silence. Recovery of a current
+book does not reconstruct missing history. Earlier authored QA and its frozen
+qualification remain synthetic software evidence, not this observation or live
+qualification. No new probes or unattended acquisition are authorized here.
+
+### System → Channels: locating a delay
+
+**System → Channels** separates raw receive age from accepted book age, measured
+at the **backend frame**, and shows analytical queue depth **per stream**.
+These are diagnostic snapshots, not continuously refreshed browser clocks.
+Raw receipt, including control traffic, is not accepted market evidence; a fresh
+raw receive age cannot qualify the book. Queue depth describes pending analytical
+work, not missing exchange events or a complete history.
+
+- Aging raw receive age means no recent receipt was observed locally; it does
+  not distinguish provider silence from network or receiver-scheduling delay.
+- Recent raw receipt with an older accepted book and queued work points to local
+  backlog worth inspecting, not proof that a valid book is waiting. Controls or
+  rejected messages can also arrive without advancing accepted book age.
+- `owner_busy; last_completed_presentation` identifies held owner/presentation
+  state independently of reception and stream queues. Do not diagnose a provider
+  gap from held pixels, or infer current readiness from an old diagnostic frame.
+
+Local timing and ACK readouts remain distinct from accepted observations and
+completed presentation. They are not verified exchange-to-screen latency; an ACK
+does not establish freshness, book readiness or rendering completion.
+
+The normal Hyperliquid path removes the executor dependency only for small
+(**≤4,096-byte**), validated, exact, depth-capped book snapshots; oversized
+snapshots stay off-loop. This bounded dispatch change does not relax validation,
+freshness thresholds or independent trade/BBO/context ownership. It does **not**
+prove that either the executor or provider caused the earlier incident.
 
 No ordinary `serve --network` workaround is suggested or authorized. PR10.1,
 Phase V, capture/retention and live qualification remain separately gated. Existing
@@ -284,8 +348,12 @@ journal and research execution workflows are not features of this display profil
 
 ### Hyperliquid scope and operator note
 
-**Not enabled for US personal display in this review.** The
-[adapter guide](../ADAPTER_HYPERLIQUID.md) explains native instruments and protocol limits.
+**[INFERENCE] Personal independent public-client display is reasonable for the
+stated Texas scope, with unresolved hosted-service attribution and contract
+applicability—not blanket clearance.** The historical blanket no-US reading is
+not the current judgment. The [current admission assessment](admission.md)
+separates Interface/Foundation restrictions from independent market endpoints.
+The [adapter guide](../ADAPTER_HYPERLIQUID.md) explains native instruments and protocol limits.
 Named catalog/display discovery uses only `spotMeta` and `meta`; missing
 `collateralToken` fails closed (the official metadata example does not guarantee it).
 Ordinary discovery retains a historical fallback, not allowed for named/display use.
@@ -301,15 +369,31 @@ cover other clients too: two-second dial spacing reaches **30 attempts/minute**,
 not spare capacity or IP-wide authority. Keep shared budgets and refusal handling;
 no rapid restarts to reset accounting or retry a denied provider.
 
-The **15 June 2026** [Terms](https://app.hyperliquid.xyz/terms) preface and
-§§1.1, 1.6, 1.9 and 3.1.5 are legal references, not instructions to open the app.
-The US restriction includes Texas and covers access to the **Interface**, even
-without trading. The terms distinguish that website from the blockchain. The
-[public API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api.md)
-requires no key for these feeds, and the [historical-data guide](https://hyperliquid.gitbook.io/hyperliquid-docs/historical-data.md)
-even suggests using the API to collect additional datasets. Neither resolves whether
-the Interface restriction extends to independent US clients of the hosted API.
-Recording remains outside display mode.
+The six official sources support a narrower distinction, not a universal license:
+
+- [Historical-data guide](https://hyperliquid.gitbook.io/hyperliquid-docs/historical-data.md)
+  encourages API recording of additional datasets. That is relevant affirmative
+  guidance, not permission for every persistence, research or redistribution use;
+  recording remains outside this display profile.
+- [Public API documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api.md)
+  and [WebSocket documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket.md)
+  describe independent public clients, not only use through the official app.
+- **15 June 2026** [Interface Terms](https://app.hyperliquid.xyz/terms)
+  §§1.1/1.6 exclude US users, including Texas, from the site/Interface, while
+  distinguishing it from nonexclusive blockchain access. This is a legal citation,
+  not an instruction to reopen the app or a ruling on hosted API applicability.
+- **21 May 2025** [Hyperliquid Labs CFTC comment, id 35635](https://comments.cftc.gov/Handlers/PdfHandler.ashx?id=35635)
+  discusses public verification of on-chain activity, not a hosted-data license.
+- [Foundation Terms](https://hyperfoundation.org/termsOfService) §§1.1(e)/2.4(g)
+  restrict US use and automated monitoring of Foundation services; §2.1 excludes
+  the L1. No authoritative evidence reviewed establishes that independent public
+  market endpoints are included in those Foundation services.
+
+Neither on-chain openness nor a successful connection resolves who supplies a
+hosted endpoint or which contract covers it. Conversely, these sources do not
+prove a mandatory prior written approval for this exact independent personal
+display. Research, persistence, public media and AI use need separate rights;
+this judgment does not authorize any of them, trading or geographic workarounds.
 
 The [official API FAQ](https://hyperliquid.gitbook.io/hyperliquid-docs/support/faq/building-on-hyperliquid/i-have-api-related-questions.md)
 directs questions to **#api-traders**, not support tickets. Request applicable authoritative
@@ -317,4 +401,6 @@ terms for an independent client's US use of Hyperliquid-hosted public API metada
 (`spotMeta`/`meta`), the three perpetual quote watches, selected book/trades, chart/candle
 history and optional reference/context analytics, solely for personal transient viewing,
 with no credentials, capture, redistribution, AI use or orders. A question or technical
-access is not permission; the operator must independently resolve this exact scope.
+access is not permission. Authoritative clarification could resolve the remaining
+attribution/applicability uncertainty; asking is not itself a proven universal
+prior-approval requirement.

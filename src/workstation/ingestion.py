@@ -2,8 +2,9 @@
 
 Callbacks are synchronous, nonblocking enqueue boundaries. Required event sinks
 must raise SinkOverflow rather than discard events; recorder/raw sink failures
-mark capture incomplete. CPU decoding/reduction is serialized off the asyncio
-loop, and cancellation joins that work before releasing ownership.
+mark capture incomplete. Bounded small frames decode/reduce inline; other CPU
+work is serialized off the asyncio loop, and cancellation joins that work before
+releasing ownership.
 """
 
 import asyncio
@@ -26,6 +27,7 @@ from .adapters.base import (
     validate_public_endpoint,
     wrap_decoded,
 )
+from .adapters.hyperliquid import HyperliquidBookReducer
 from .book import Book, BookReducer, RecoveryRequest, Reduction
 from .events import (
     BookUpdate,
@@ -384,6 +386,7 @@ class FeedSupervisor:
         self.queue_highwater_bytes = 0
         self.processed_frames = 0
         self.last_processing: ProcessingObservation | None = None
+        self.last_receive_mono_ns: int | None = None
         self._fault = asyncio.Event()
         self._fault_reason = ""
         self._first_missing_ordinal: int | None = None
@@ -747,6 +750,8 @@ class FeedSupervisor:
         self.queued_bytes = 0
         self._fault.clear()
         self._fault_reason = ""
+        self.last_processing = None
+        self.last_receive_mono_ns = None
         self.last_transport = self.last_valid = time.monotonic()
         self._acked = self._valid = False
         self.lifecycle = "waiting_snapshot"
@@ -771,6 +776,7 @@ class FeedSupervisor:
         frame = self.boundary.frame(
             self.stream_id, self.connection_id, epoch, transport, endpoint, payload
         )
+        self.last_receive_mono_ns = frame.receive_mono_ns
         self.last_transport = time.monotonic()
         if self.callbacks.raw:
             try:
@@ -915,8 +921,16 @@ class FeedSupervisor:
             self.key.channel == "trades"
             or (
                 self.key.channel == "book"
-                and type(self.reducer) is BookReducer
-                and self.reducer.truncate_depth
+                and (
+                    (type(self.reducer) is BookReducer and self.reducer.truncate_depth)
+                    or (
+                        # HL snapshots reject excess levels rather than truncate.
+                        # Admit only this known reducer with a bounded hard cap,
+                        # not arbitrary subclasses or merely advertised depth.
+                        type(self.reducer) is HyperliquidBookReducer
+                        and self.reducer.max_levels <= _INLINE_BOOK_DEPTH
+                    )
+                )
                 and self.reducer.effective_depth is not None
                 and self.reducer.effective_depth <= _INLINE_BOOK_DEPTH
                 and not self.reducer.buffered_events

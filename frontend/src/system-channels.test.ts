@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Analytics, Book, Frame, ProcessingObservation, SubscriptionStatus } from './api.ts';
-import { channelEvidenceScope, frameCollectionState, nativeChannelKey, nativeChannelLabel, processingWaterfall } from './integration/system-channels.ts';
+import { channelEvidenceScope, channelOperationalEvidence, frameCollectionState, nativeChannelKey, nativeChannelLabel, processingWaterfall } from './integration/system-channels.ts';
 
 function subscription(): SubscriptionStatus {
   return {
@@ -90,6 +90,58 @@ test('a positive overall span cannot conceal an internal backward stage or negat
   assert.equal(processingWaterfall({ ...input, ingest_ordinal: '-1' }).status, 'invalid');
 });
 
+test('operational ages distinguish inbound traffic from accepted books with exact frame-relative subtraction', () => {
+  const published = 9007199254740993123456789n;
+  const input = { ...subscription(), last_receive_mono_ns: (published - 1n).toString(),
+    last_book_observation_mono_ns: (published - 60000000000n).toString(), analytical_queue_depth: '9007199254740999' };
+  const result = channelOperationalEvidence(input, published.toString());
+  assert.deepEqual(result, {
+    lastReceiveAge: { status: 'measured', ageNs: '1' },
+    lastBookAge: { status: 'measured', ageNs: '60000000000' },
+    analyticalQueueDepth: '9007199254740999',
+  });
+  assert.deepEqual(channelOperationalEvidence({ ...input, last_receive_mono_ns: published.toString() }, published.toString()).lastBookAge,
+    { status: 'measured', ageNs: '60000000000' });
+});
+
+test('missing operational clocks never borrow processing stamps or turn unknown backlog into zero', () => {
+  const input = { ...subscription(), last_processing: observation() };
+  for (const missing of [undefined, null, '']) {
+    const result = channelOperationalEvidence({ ...input, last_receive_mono_ns: missing,
+      last_book_observation_mono_ns: missing, analytical_queue_depth: missing }, '100');
+    assert.equal(result.lastReceiveAge.status, 'unavailable');
+    assert.equal(result.lastBookAge.status, 'unavailable');
+    assert.equal(result.analyticalQueueDepth, null);
+  }
+  const receiptOnly = channelOperationalEvidence({ ...input, last_receive_mono_ns: '99' }, '100');
+  assert.deepEqual(receiptOnly.lastReceiveAge, { status: 'measured', ageNs: '1' });
+  assert.equal(receiptOnly.lastBookAge.status, 'unavailable');
+  const zero = channelOperationalEvidence({ ...input, last_receive_mono_ns: '0',
+    last_book_observation_mono_ns: '0', analytical_queue_depth: '0' }, '0');
+  assert.deepEqual(zero.lastReceiveAge, { status: 'measured', ageNs: '0' });
+  assert.deepEqual(zero.lastBookAge, { status: 'measured', ageNs: '0' });
+  assert.equal(zero.analyticalQueueDepth, '0');
+});
+
+test('regressing or malformed operational clocks stay unavailable independently of healthy inbound traffic', () => {
+  const input = { ...subscription(), last_receive_mono_ns: '100', last_book_observation_mono_ns: '101' };
+  const regressed = channelOperationalEvidence(input, '100');
+  assert.deepEqual(regressed.lastReceiveAge, { status: 'measured', ageNs: '0' });
+  assert.equal(regressed.lastBookAge.status, 'invalid');
+  for (const invalid of ['-1', '1.5', 'NaN', ' ', '1e3', '1\n', '1\t']) {
+    const result = channelOperationalEvidence({ ...input, last_receive_mono_ns: invalid,
+      last_book_observation_mono_ns: invalid, analytical_queue_depth: invalid }, '100');
+    assert.equal(result.lastReceiveAge.status, 'invalid');
+    assert.equal(result.lastBookAge.status, 'invalid');
+    assert.equal(result.analyticalQueueDepth, null);
+  }
+  for (const unknownPublication of ['', '-1', 'NaN']) {
+    const result = channelOperationalEvidence(input, unknownPublication);
+    assert.equal(result.lastReceiveAge.status, 'unavailable');
+    assert.equal(result.lastBookAge.status, 'unavailable');
+  }
+});
+
 const reference = { session_id: 'source', clock_id: 'clock', ingest_ordinal: '0', event_index: '0', receive_mono_ns: '0', receive_wall_ns: '0', exchange_event_wall_ns: null };
 function book(): Book {
   return { instrument_id: 'BTC', bids: [], asks: [], asof: reference, revision: '0',
@@ -154,11 +206,19 @@ test('unavailable client analytics do not suppress independently observed live r
   raw.provider_http_status = '429';
   raw.retry_after_mono_ns = '9007199254740993123456789';
   raw.retry_remaining_ns = '120000000000';
-  // Even a retained book must not escape the analytical usability fence.
+  raw.last_receive_mono_ns = input.telemetry.published_mono_ns;
+  raw.last_book_observation_mono_ns = input.telemetry.published_mono_ns;
+  raw.analytical_queue_depth = '0';
+  // Even zero-age operational clocks and an empty local backlog cannot qualify a retained book.
   input.book = book();
   const scope = channelEvidenceScope(input, true, false);
   assert.equal(scope.registryFrame?.telemetry.ingestion[0], raw);
   assert.equal(scope.primaryFrame, null);
+  assert.deepEqual(channelOperationalEvidence(raw, input.telemetry.published_mono_ns), {
+    lastReceiveAge: { status: 'measured', ageNs: '0' },
+    lastBookAge: { status: 'measured', ageNs: '0' },
+    analyticalQueueDepth: '0',
+  });
   assert.equal(processingWaterfall(scope.registryFrame!.telemetry.ingestion[0]!.last_processing).status, 'measured');
   assert.equal(scope.frame?.telemetry.overflows, 1);
   assert.equal(scope.registryFrame?.telemetry.ingestion[0]?.provider_http_status, '429');

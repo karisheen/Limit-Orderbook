@@ -110,7 +110,8 @@ Use `SubscriptionKey.for_instrument(instrument, channel=...)` with these channel
 | `context` | `activeAssetCtx` (spot response: `activeSpotAssetCtx`) | `metaAndAssetCtxs` / `spotMetaAndAssetCtxs` | `AssetContext` |
 
 The default book is **slow20**, a bounded replacement of up to twenty levels per
-side, block-triggered at least about 0.5 seconds apart. Depth may be omitted or
+side, pushed on a block when at least **0.5 seconds since the last push** has
+elapsed—not a guarantee of one push every 0.5 seconds. Depth may be omitted or
 set to 20. Omitted depth resolves to the effective reconstruction bound of 20
 without rewriting the physical subscription key. Normalized book payloads and
 reducer depth validation use that same bound; mismatched payload depths still
@@ -255,6 +256,56 @@ funding and collateral assumptions; metadata/context availability does not suppl
 those assumptions or exchange execution permission. HIP-3's unknown denomination
 remains unsupported. See [financial models](COSTS.md) for the model and
 exclusions.
+
+## Personal display: rights and observed health boundary
+
+For the Texas owner's independent public API client, the current
+[personal-display assessment](live-display/admission.md) replaces a blanket no-US
+reading with **[INFERENCE] reasonable personal, noncommercial read-only viewing
+and transient analytics, subject to unresolved hosted-service attribution and
+contract applicability**. This is not blanket clearance, a trading entitlement
+or proof that prior written approval is mandatory. The original Phase IV.6
+admission and authored qualification remain historical and frozen.
+
+The official basis is deliberately separated:
+
+- [Historical-data guidance](https://hyperliquid.gitbook.io/hyperliquid-docs/historical-data.md)
+  encourages API recording of additional datasets; recording is still outside
+  the display profile and other uses require a separate rights assessment.
+- [Public API](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api.md)
+  and [WebSocket documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket.md)
+  describe independent public clients.
+- [15 June 2026 Interface Terms](https://app.hyperliquid.xyz/terms) §§1.1/1.6
+  exclude US users, including Texas, from the site/Interface, while distinguishing
+  it from nonexclusive chain access. This is a citation, not an instruction to
+  visit the app.
+- [Hyperliquid Labs' 21 May 2025 CFTC comment, id 35635](https://comments.cftc.gov/Handlers/PdfHandler.ashx?id=35635)
+  discusses public on-chain verification, not a hosted-data license.
+- [Foundation Terms](https://hyperfoundation.org/termsOfService) §§1.1(e)/2.4(g)
+  restrict US use and automated monitoring of Foundation services, while §2.1
+  excludes the L1. No authoritative evidence reviewed establishes inclusion of
+  independent public market endpoints; that does not establish their exemption.
+
+Research, persistence, public media and AI rights are distinct from personal
+display. No account, execution, regional workaround or additional acquisition
+authority follows from this adapter's existence or public connectivity.
+
+The owner's existing three-venue session showed nine simultaneous current
+BTC/ETH/SOL quotes (Hyperliquid default perpetuals, Coinbase Advanced and Kraken
+USD spots), Hyperliquid BTC native book/individual prints and all three
+Hyperliquid quote contexts. Five sockets were observed, with no reported refusals,
+capture or credentials. This is not a new test, complete history or live
+qualification. See the [one-hour operator launch](live-display/README.md#exact-three-venue-operator-launch-hyperliquid-btc-one-hour).
+
+The Hyperliquid book intermittently crossed the existing five-second freshness
+boundary, then recovered on the same connection. The actual cause is unknown;
+slow20's minimum push spacing is not a maximum interval or an explanation of
+that incident. Fresh individual trades, BBO or context cannot refresh book age
+or establish its readiness. Owner/presentation work is independent of those
+source clocks; a held `owner_busy; last_completed_presentation` snapshot is not
+evidence of new data or proof of upstream silence. Neither acknowledgements nor
+an open socket establish readiness. No threshold is relaxed, and current-state
+recovery does not repair unobserved history.
 
 ## Sources and verification boundary
 

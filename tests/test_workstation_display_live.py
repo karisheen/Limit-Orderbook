@@ -13,7 +13,7 @@ import pytest
 
 from src.workstation.api import create_app
 from src.workstation.display_profile import DISPLAY_VENUES, DisplayProfile
-from src.workstation.events import RawFrame
+from src.workstation.events import Control, RawFrame
 from src.workstation.instruments import Instrument, MetadataSnapshot, OrderConstraints
 from src.workstation.ownership import join_owned
 from src.workstation.runtime import TerminalRuntime
@@ -174,6 +174,15 @@ def quotes(frame):
 
 def quote_epochs(frame):
     return {identity: row["epoch"] for identity, row in quotes(frame).items()}
+
+
+def _book_ingestion(frame):
+    return next(
+        status
+        for status in frame["telemetry"]["ingestion"]
+        if status["key"]["channel"] == "book"
+        and status["key"]["instrument_id"] == frame["selection"]["instrument_id"]
+    )
 
 
 def current_quotes(frame, identities=STARTERS):
@@ -851,6 +860,169 @@ async def test_coinbase_busy_owner_fences_both_native_lanes_without_disturbing_s
 
 
 @pytest.mark.asyncio
+async def test_native_book_clocks_distinguish_busy_projection_pong_and_receive_silence(
+    monkeypatch,
+):
+    from tools.display_wire import _Market
+
+    identity = PRODUCTS["hyperliquid"][0]
+    original_book = _Market.book
+    authored_ns = time.time_ns()
+    book_owner = []
+
+    async def controlled_book(market, lane, instrument, ns):
+        if str(instrument.instrument_id) != identity:
+            await original_book(market, lane, instrument, ns)
+        elif not book_owner:
+            book_owner.append((market, lane, instrument))
+            await original_book(market, lane, instrument, authored_ns)
+        # Subsequent book inputs are explicitly authored below. Quote and trade
+        # lanes keep their ordinary independent fixture cadence.
+
+    monkeypatch.setattr(_Market, "book", controlled_book)
+    async with display(identity) as (_, profile, runtime, client):
+        left = await create(client, identity)
+        left = await observed(
+            client, left, lambda item: ready(item) and current_quotes(item)
+        )
+        right = await create(client, identity)
+        right = await observed(client, right, ready)
+        left = await frame_for(client, left)
+        initial = _book_ingestion(left)
+        observed_ns = int(initial["last_book_observation_mono_ns"])
+        owner = runtime.sessions[left["session_id"]]
+        market, lane, instrument = book_owner[0]
+
+        async with owner.lock:
+            # Identical levels AND identical exchange time are still a newly
+            # received native snapshot. A busy owner must retain its old cut.
+            await original_book(market, lane, instrument, authored_ns)
+            busy = await observed(
+                client,
+                left,
+                lambda item: (
+                    int(_book_ingestion(item)["last_book_observation_mono_ns"] or 0)
+                    > observed_ns
+                ),
+            )
+            native = _book_ingestion(busy)
+            current_ns = int(native["last_book_observation_mono_ns"])
+            assert native["stream_id"] == initial["stream_id"]
+            assert native["connection_epoch"] == initial["connection_epoch"]
+            assert native["reference_count"] == "2"
+            assert int(native["analytical_queue_depth"]) > 0
+            assert int(native["last_receive_mono_ns"]) >= current_ns
+            assert busy["book"] == left["book"]
+            assert busy["analytics"] == left["analytics"]
+            assert not busy["health"]["ready"]
+            assert "last_completed_presentation" in busy["health"]["reasons"]
+            assert not busy["market_readiness"][0]["book"]["eligible"]
+            assert (
+                int(busy["book"]["quality"]["last_book_observation_mono_ns"])
+                == observed_ns
+            )
+
+            right = await observed(
+                client,
+                right,
+                lambda item: (
+                    ready(item)
+                    and int(item["book"]["quality"]["last_book_observation_mono_ns"])
+                    == current_ns
+                ),
+            )
+            assert right["book"]["bids"] == left["book"]["bids"]
+            assert right["book"]["asks"] == left["book"]["asks"]
+            assert int(right["book"]["revision"]) > int(left["book"]["revision"])
+            assert (
+                right["book"]["quality"]["last_book_change_mono_ns"]
+                == left["book"]["quality"]["last_book_change_mono_ns"]
+            )
+            assert _book_ingestion(right)["analytical_queue_depth"] == "0"
+            owner.ack(busy["frame_id"], 1.0)
+            acknowledged = await frame_for(client, busy)
+            assert acknowledged["telemetry"]["browser_receive_to_paint_ms"] == 1.0
+            assert (
+                acknowledged["telemetry"]["publish_to_ack_upper_bound_ms"] is not None
+            )
+            assert acknowledged["book"] == left["book"]
+            assert not acknowledged["health"]["ready"]
+            assert _book_ingestion(acknowledged)[
+                "last_book_observation_mono_ns"
+            ] == str(current_ns)
+
+        resumed = await observed(
+            client,
+            left,
+            lambda item: (
+                ready(item)
+                and int(item["book"]["quality"]["last_book_observation_mono_ns"])
+                == current_ns
+            ),
+        )
+        assert _book_ingestion(resumed)["analytical_queue_depth"] == "0"
+        # A pong advances actual reception/processing but not accepted depth.
+        await market.send({"channel": "pong"})
+        pong = await observed(
+            client,
+            resumed,
+            lambda item: (
+                int(_book_ingestion(item)["last_processing"]["receive_mono_ns"])
+                > current_ns
+            ),
+        )
+        status = _book_ingestion(pong)
+        assert status["last_book_observation_mono_ns"] == str(current_ns)
+        assert pong["book"]["quality"]["last_book_observation_mono_ns"] == str(
+            current_ns
+        )
+        assert pong["book"]["quality"]["last_healthy_observation_mono_ns"] == str(
+            current_ns
+        )
+        processing = status["last_processing"]
+        stages = [
+            int(processing[name])
+            for name in (
+                "receive_mono_ns",
+                "queue_exit_mono_ns",
+                "decode_start_mono_ns",
+                "decode_end_mono_ns",
+                "validation_end_mono_ns",
+                "normalized_mono_ns",
+                "publish_mono_ns",
+            )
+        ]
+        assert stages == sorted(stages)
+        assert int(status["last_receive_mono_ns"]) >= stages[0]
+        quote_received = int(quotes(pong)[identity]["touch"]["received_wall_ns"])
+        silent = await observed(
+            client,
+            pong,
+            lambda item: (
+                int(quotes(item)[identity]["touch"]["received_wall_ns"])
+                > quote_received
+            ),
+        )
+        silent_status = _book_ingestion(silent)
+        assert silent_status["last_receive_mono_ns"] == status["last_receive_mono_ns"]
+        assert silent_status["last_processing"] == processing
+        assert silent_status["last_book_observation_mono_ns"] == str(current_ns)
+        assert int(silent["telemetry"]["published_mono_ns"]) - current_ns > (
+            int(pong["telemetry"]["published_mono_ns"]) - current_ns
+        )
+
+        # Retirement must also suppress the fresh operational cut, even while
+        # the owner still has a previously completed, acknowledged presentation.
+        async with owner.lock:
+            await profile.transport.close()
+            denied = await frame_for(client, silent)
+            assert denied["book"] is None
+            assert denied["analytics"] is None
+            assert not denied["health"]["ready"]
+            assert denied["telemetry"]["ingestion"] == []
+
+
+@pytest.mark.asyncio
 async def test_unverified_native_metadata_never_enters_watch_primary_or_peer_scope():
     identity = PRODUCTS["kraken"][1]
     async with display(fixture=_UnverifiedMarkets()) as (_, profile, _, client):
@@ -1147,6 +1319,19 @@ async def test_interrupt_observes_invalidation_then_fresh_native_and_quote_epoch
         old_market = await assert_tape(client, frame, instrument, raw_frames)
         cut = time.time_ns()
         cut_mono = time.monotonic_ns()
+        epoch_cuts = {}
+
+        def observe_epoch(events, books):
+            first = events[0]
+            if (
+                isinstance(first.payload, Control)
+                and first.payload.kind == "source_change"
+            ):
+                for status in profile.registry.snapshot():
+                    if status.stream_id == first.stream_id:
+                        epoch_cuts[status.key.channel] = status
+
+        unsubscribe = profile.registry.subscribe_processed(observe_epoch)
         interruption = asyncio.create_task(fixture.interrupt(venue))
         try:
             invalid_quotes, invalid_native = await asyncio.gather(
@@ -1197,6 +1382,17 @@ async def test_interrupt_observes_invalidation_then_fresh_native_and_quote_epoch
             assert quotes(recovered)[key]["epoch"] == epochs[key]
         for status in profile.registry.snapshot():
             assert status.connection_epoch == native_epochs[status.key.channel] + 1
+        unsubscribe()
+        assert set(epoch_cuts) == {"book", "trades"}
+        for channel, status in epoch_cuts.items():
+            assert status.connection_epoch == native_epochs[channel] + 1
+            assert status.last_receive_mono_ns is None
+            assert status.last_processing is None
+            assert status.last_book_observation_mono_ns is None
+        recovered_status = _book_ingestion(recovered)
+        assert int(recovered_status["last_receive_mono_ns"]) >= cut_mono
+        assert int(recovered_status["last_book_observation_mono_ns"]) >= cut_mono
+        assert int(recovered_status["last_processing"]["receive_mono_ns"]) >= cut_mono
         assert int(recovered["book"]["connection_epoch"]) == native_epochs["book"] + 1
         market = await post(
             client,

@@ -112,6 +112,11 @@ export interface SubscriptionStatus {
   provider_http_status?: string | null;
   retry_after_mono_ns?: string | null;
   retry_remaining_ns?: string | null;
+  /** Operational samples for this current stream/epoch; not market-validity evidence. */
+  last_receive_mono_ns?: string | null;
+  last_book_observation_mono_ns?: string | null;
+  /** This document's local analytical backlog, separate from the shared raw queue. */
+  analytical_queue_depth?: string | null;
 }
 export type ChannelReadinessState = 'current' | 'waiting' | 'stale' | 'rebuilding' | 'degraded' | 'unavailable' | 'unsupported' | 'blocked' | 'incomplete';
 export interface ChannelReadiness {

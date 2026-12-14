@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { Book, Frame, Reference, SubscriptionStatus } from '../api';
 import { useNativeTerminal } from './NativeContext';
-import { channelEvidenceScope, frameCollectionState, nativeChannelKey, nativeChannelLabel, processingWaterfall } from './system-channels';
+import { channelEvidenceScope, channelOperationalEvidence, frameCollectionState, nativeChannelKey, nativeChannelLabel, processingWaterfall } from './system-channels';
 import './system-channels.css';
 
 type ChannelRow = { id: string; label: string; venue: string | null; scope: 'primary'; channel: 'book' | 'trades' }
@@ -48,7 +48,12 @@ function ProcessingEvidence({ status }: { status: SubscriptionStatus }) {
   </section>;
 }
 
-function RegistryEvidence({ status, selectedInstrument }: { status: SubscriptionStatus; selectedInstrument: string | null }) {
+function RegistryEvidence({ status, selectedInstrument, publishedMonoNs }: { status: SubscriptionStatus; selectedInstrument: string | null; publishedMonoNs: string }) {
+  const operational = channelOperationalEvidence(status, publishedMonoNs);
+  const ages = [
+    ['last_receive_age_ns', 'Last inbound receipt age at frame publication (ns)', operational.lastReceiveAge],
+    ['last_book_observation_age_ns', 'Last accepted native book age at frame publication (ns)', operational.lastBookAge],
+  ] as const;
   const facts = [
     ['key', 'Full native subscription key', JSON.stringify(status.key)],
     ['stream_id', 'Stream ID', status.stream_id],
@@ -66,11 +71,25 @@ function RegistryEvidence({ status, selectedInstrument }: { status: Subscription
     ['processed_frames', 'Native processed raw frames (count)', status.processed_frames],
     ['capture_complete', 'Native capture_complete flag', String(status.capture_complete)],
   ];
-  return <div className="sys-channel-registry">
+  return <div className="sys-channel-registry" data-stream-id={status.stream_id} data-connection-epoch={status.connection_epoch}>
     <header className="sys-channel-registry-heading">
       <h3 className="sys-heading">Registry-wide · {status.key.channel}</h3>
       <p>{status.key.instrument_id} · {status.key.api_family} · {status.key.venue}</p>
     </header>
+    <section aria-label="Operational time evidence">
+      <h4 className="sys-heading">Operational clocks · sampled frame</h4>
+      <dl className="sys-facts">
+        <div className="sys-channel-fact"><dt>Frame publication (backend monotonic ns)</dt><dd data-field="published_mono_ns">{publishedMonoNs || 'Unavailable'}</dd></div>
+        {ages.map(([field, label, age]) => <div className="sys-channel-fact" key={field}><dt>{label}</dt>
+          <dd data-field={field} data-age-state={age.status}>{age.status === 'measured' ? age.ageNs : age.reason}</dd></div>)}
+        <div className="sys-channel-fact"><dt>Last inbound receipt (backend monotonic ns)</dt><dd data-field="last_receive_mono_ns">{status.last_receive_mono_ns || 'Unavailable'}</dd></div>
+        <div className="sys-channel-fact"><dt>Last accepted native book observation (backend monotonic ns)</dt><dd data-field="last_book_observation_mono_ns">{status.last_book_observation_mono_ns || 'Unavailable'}</dd></div>
+        <div className="sys-channel-fact"><dt>Local analytical backlog (count)</dt><dd data-field="analytical_queue_depth">{operational.analyticalQueueDepth ?? 'Unavailable · not an observed zero'}</dd></div>
+      </dl>
+      <p className="sys-note">Ages are frozen at frame publication, not browser-now or exchange latency. Backend monotonic samples belong to this current stream and connection epoch; missing or regressing clocks are unavailable, never fresh zero.</p>
+      <p className="sys-note">Inbound receipt includes control traffic and does not imply an accepted book. Accepted native book observations need not change prices. Neither clock nor an empty backlog grants market validity, freshness, or recovery credit.</p>
+      <p className="sys-note">Local analytical backlog belongs to this document, separate from the shared raw-frame queue and the latest completed processing observation below.</p>
+    </section>
     <ProcessingEvidence status={status} />
     <section className="sys-channel-native" aria-label="Raw subscription measurements">
       <h4 className="sys-heading">Native subscription facts</h4>
@@ -188,8 +207,8 @@ export function SystemChannels() {
       </div>
     </section>
     <div className="sys-channel-layout">
-      <section className="sys-section sys-channel-detail" aria-label="Channel evidence">
-        {selected && frame ? selected.scope === 'registry' ? <RegistryEvidence status={selected.status} selectedInstrument={frame.selection.instrument_id} /> : <PrimaryEvidence frame={frame} channel={selected.channel} available={primaryFrame !== null} />
+      <section className="sys-section sys-channel-detail" aria-label="Channel evidence" data-session-id={frame?.session_id} data-generation={frame?.generation} data-frame-id={frame?.frame_id}>
+        {selected && frame ? selected.scope === 'registry' ? <RegistryEvidence status={selected.status} selectedInstrument={frame.selection.instrument_id} publishedMonoNs={frame.telemetry.published_mono_ns} /> : <PrimaryEvidence frame={frame} channel={selected.channel} available={primaryFrame !== null} />
           : <p className="sys-channel-absence">{selectedId ? 'The inspected channel is no longer available in this scope. Choose another channel; no previous receipt is retained as current.' : 'Select an available channel to inspect exact evidence.'}</p>}
       </section>
       <div className="sys-channel-collections">

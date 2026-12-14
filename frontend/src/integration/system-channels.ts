@@ -54,7 +54,29 @@ export type ProcessingWaterfall =
   | { status: 'measured'; clockId: string; ordinal: string; totalNs: string; stages: ProcessingStage[] };
 
 function unsignedInteger(value: unknown): value is string {
-  return typeof value === 'string' && /^\d+$/.test(value);
+  return typeof value === 'string' && value.length > 0 && !/[^0-9]/.test(value);
+}
+
+type SampledAge =
+  | { status: 'measured'; ageNs: string }
+  | { status: 'unavailable' | 'invalid'; reason: string };
+
+function ageAtPublication(stamp: string | null | undefined, published: string): SampledAge {
+  if (stamp == null || stamp === '') return { status: 'unavailable', reason: 'Unavailable · observation clock not supplied.' };
+  if (!unsignedInteger(stamp)) return { status: 'invalid', reason: 'Unavailable · invalid observation timestamp.' };
+  if (!unsignedInteger(published)) return { status: 'unavailable', reason: 'Unavailable · frame publication clock missing or invalid.' };
+  const age = BigInt(published) - BigInt(stamp);
+  if (age < 0n) return { status: 'invalid', reason: 'Unavailable · observation follows frame publication; clock regression or out-of-order evidence.' };
+  return { status: 'measured', ageNs: age.toString() };
+}
+
+/** Backend monotonic samples from this frame only; never use receipt/processing clocks as readiness. */
+export function channelOperationalEvidence(status: SubscriptionStatus, publishedMonoNs: string) {
+  return {
+    lastReceiveAge: ageAtPublication(status.last_receive_mono_ns, publishedMonoNs),
+    lastBookAge: ageAtPublication(status.last_book_observation_mono_ns, publishedMonoNs),
+    analyticalQueueDepth: unsignedInteger(status.analytical_queue_depth) ? status.analytical_queue_depth : null,
+  };
 }
 
 /** One completed observation is the only population; never join clocks or ordinals. */
