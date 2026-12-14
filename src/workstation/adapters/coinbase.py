@@ -3,6 +3,7 @@
 from dataclasses import replace
 from hashlib import sha256
 import json
+import re
 import time
 from urllib.parse import urlencode
 
@@ -26,9 +27,15 @@ from ..instruments import (
     asset_identity_metadata_version,
     canonical_asset_id,
 )
-from ..precision import decimal, exact_json_loads, nonnegative_int, text
+from ..precision import (
+    MAX_MARKET_DATA_BYTES,
+    decimal,
+    exact_json_loads,
+    nonnegative_int,
+    text,
+)
 from ..quality import Capabilities
-from ..transport import fetch_public
+from ..transport import PublicTransportError, _DISPLAY_POLICY, fetch_public
 from .base import (
     DecodeError,
     DecodedEvent,
@@ -99,109 +106,172 @@ class CoinbaseAdapter:
     book_url = "https://api.coinbase.com/api/v3/brokerage/market/product_book"
 
     async def discover(self) -> MetadataSnapshot:
-        pages: list[bytes] = []
+        display = _DISPLAY_POLICY.get() is not None
+        max_products = 4096 if display else None
+        max_bytes = 8 * 1024 * 1024 if display else MAX_MARKET_DATA_BYTES
+        digest = sha256()
         products: list[dict] = []
         seen: set[str] = set()
+        cursors: set[str] = set()
         cursor: str | None = None
-        for page in range(100):
+        offset = 0
+
+        def parse_page(raw: bytes):
+            result = self._metadata_page(raw, seen, products, max_products, max_bytes)
+            digest.update(len(raw).to_bytes(8, "big"))
+            digest.update(raw)
+            return result
+
+        for _ in range(100):
             params: dict[str, str | int] = {"product_type": "SPOT", "limit": 1000}
-            params["cursor" if cursor else "offset"] = cursor if cursor else page * 1000
+            params["cursor" if cursor else "offset"] = cursor if cursor else offset
             raw = await fetch_public(
                 TransportRequest("GET", self.metadata_url + "?" + urlencode(params))
             )
-            has_next, cursor = await parse_metadata_offloop(
-                self._metadata_page, raw, seen, products
-            )
-            pages.append(raw)
+            has_next, cursor, count = await parse_metadata_offloop(parse_page, raw)
+            offset += count
             if not has_next:
                 break
+            if not count:
+                raise ValueError("empty Advanced pagination continuation")
+            if max_products is not None and len(products) >= max_products:
+                raise ValueError(f"Advanced product capacity exceeded ({max_products})")
+            if cursor is not None:
+                if cursor in cursors:
+                    raise ValueError("repeated Advanced pagination cursor")
+                cursors.add(cursor)
         else:
             raise ValueError("Advanced product pagination limit exceeded")
         return await parse_metadata_offloop(
-            self._metadata_snapshot, pages, products, time.time_ns()
+            self._metadata_snapshot,
+            digest.hexdigest(),
+            products,
+            time.time_ns(),
+            display,
         )
 
     @staticmethod
-    def _metadata_page(raw: bytes, seen: set[str], products: list[dict]):
-        data = exact_json_loads(raw)
-        rows = data["products"]
-        if not isinstance(rows, list):
+    def _metadata_page(
+        raw: bytes,
+        seen: set[str],
+        products: list[dict],
+        max_products: int | None,
+        max_bytes: int,
+    ):
+        data = exact_json_loads(raw, max_bytes=max_bytes)
+        if not isinstance(data, dict):
             raise ValueError("invalid Advanced products")
-        for row in rows:
-            symbol = text(row["product_id"])
-            if symbol in seen:
-                raise ValueError("duplicate Advanced product/pagination loop")
-            seen.add(symbol)
-            products.append(row)
-        pagination = data.get("pagination", {})
-        if pagination.get("has_next") is False or (
-            not pagination.get("has_next") and len(rows) < 1000
+        if max_products is not None and (
+            data.get("success") is False or data.get("error") or data.get("errors")
         ):
-            return False, None
-        cursor = pagination.get("next_cursor")
+            raise PublicTransportError("blocked")
+        if not isinstance(data.get("products"), list):
+            raise ValueError("invalid Advanced products")
+        rows = data["products"]
+        if max_products is not None:
+            if len(rows) > 1000:
+                raise ValueError("Advanced product page capacity exceeded (1000)")
+            if len(products) + len(rows) > max_products:
+                raise ValueError(f"Advanced product capacity exceeded ({max_products})")
+        pagination = data.get("pagination", {})
+        if not isinstance(pagination, dict):
+            raise ValueError("invalid Advanced pagination")
+        has_next = pagination.get("has_next")
+        if "has_next" in pagination and type(has_next) is not bool:
+            raise ValueError("invalid Advanced pagination continuation")
+        has_next = has_next if has_next is not None else len(rows) >= 1000
+        cursor = pagination.get("next_cursor") if has_next else None
         if cursor is not None:
             text(cursor)
-        return True, cursor
+        page_symbols: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("invalid Advanced product")
+            symbol = text(row["product_id"])
+            if symbol in seen or symbol in page_symbols:
+                raise ValueError("duplicate Advanced product/pagination loop")
+            page_symbols.add(symbol)
+        seen.update(page_symbols)
+        products.extend(rows)
+        return has_next, cursor, len(rows)
 
     def _metadata_snapshot(
-        self, pages: list[bytes], products: list[dict], now: int
+        self, digest: str, products: list[dict], now: int, display: bool
     ) -> MetadataSnapshot:
-        digest = sha256(
-            b"".join(len(raw).to_bytes(8, "big") + raw for raw in pages)
-        ).hexdigest()
         instruments = []
         for row in products:
             if row.get("product_type", "SPOT") != "SPOT":
                 continue
-            symbol = text(row["product_id"])
-            base, quote = (
-                _asset(row["base_currency_id"]),
-                _asset(row["quote_currency_id"]),
-            )
-            status = "active" if row.get("status") == "online" else "unknown"
-            if (
-                row.get("is_disabled")
-                or row.get("trading_disabled")
-                or row.get("cancel_only")
-                or row.get("view_only")
-            ):
-                status = "suspended"
-            elif row.get("status") in ("offline", "delisted"):
-                status = "delisted" if row["status"] == "delisted" else "suspended"
-            alias = row.get("alias")
-            if alias:
-                text(alias)
-            is_alias = bool(alias and alias != symbol)
-            if is_alias:
-                # Unified USD/USDC aliases are not another executable liquidity pool.
-                status = "unavailable"
-            instruments.append(
-                Instrument(
-                    InstrumentId(f"{self.venue}:{self.api_family}:spot:{symbol}"),
-                    asset_identity_metadata_version(f"{digest}:{now}", base, quote),
-                    self.venue,
-                    self.api_family,
-                    symbol,
-                    base,
-                    quote,
-                    decimal(row["price_increment"], positive=True),
-                    decimal(row["base_increment"], positive=True),
-                    native_asset_id=symbol,
-                    constraints=OrderConstraints(
-                        min_base=decimal(row["base_min_size"], nonnegative=True),
-                        max_base=decimal(row["base_max_size"], nonnegative=True),
-                        min_notional=decimal(row["quote_min_size"], nonnegative=True),
-                        max_notional=decimal(row["quote_max_size"], nonnegative=True),
-                        min_notional_currency=quote.asset_id,
-                    ),
-                    status=status,
-                    data_access="unsupported" if is_alias else "unknown",
-                    execution_access="unknown",
-                    metadata_asof_wall_ns=now,
-                    metadata_source=self.metadata_url,
-                )
-            )
+            try:
+                item = self._metadata_instrument(row, digest, now, display)
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                if not display:
+                    raise
+                # One rejected listing cannot erase unrelated native metadata.
+                continue
+            instruments.append(item)
         return MetadataSnapshot(self.metadata_url, now, digest, tuple(instruments))
+
+    def _metadata_instrument(
+        self, row: dict, digest: str, now: int, display: bool
+    ) -> Instrument:
+        symbol = text(row["product_id"])
+        base, quote = (
+            _asset(row["base_currency_id"]),
+            _asset(row["quote_currency_id"]),
+        )
+        if display:
+            if (
+                re.fullmatch(r"[A-Z0-9]+-[A-Z0-9]+", symbol, re.ASCII) is None
+                or symbol != f"{base.native_token_id}-{quote.native_token_id}"
+            ):
+                raise ValueError("invalid Advanced native metadata identity")
+            for flag in ("is_disabled", "trading_disabled", "cancel_only", "view_only"):
+                if flag in row and type(row[flag]) is not bool:
+                    raise ValueError("invalid Advanced product availability")
+        status = "active" if row.get("status") == "online" else "unknown"
+        if (
+            row.get("is_disabled")
+            or row.get("trading_disabled")
+            or row.get("cancel_only")
+            or row.get("view_only")
+        ):
+            status = "suspended"
+        elif row.get("status") in ("offline", "delisted"):
+            status = "delisted" if row["status"] == "delisted" else "suspended"
+        alias = row.get("alias")
+        if alias:
+            text(alias)
+        elif display and alias not in (None, ""):
+            raise ValueError("invalid Advanced alias")
+        is_alias = bool(alias and alias != symbol)
+        if is_alias:
+            # Unified USD/USDC aliases are not another executable liquidity pool.
+            status = "unavailable"
+        return Instrument(
+            InstrumentId(f"{self.venue}:{self.api_family}:spot:{symbol}"),
+            asset_identity_metadata_version(f"{digest}:{now}", base, quote),
+            self.venue,
+            self.api_family,
+            symbol,
+            base,
+            quote,
+            decimal(row["price_increment"], positive=True),
+            decimal(row["base_increment"], positive=True),
+            native_asset_id=symbol,
+            constraints=OrderConstraints(
+                min_base=decimal(row["base_min_size"], nonnegative=True),
+                max_base=decimal(row["base_max_size"], nonnegative=True),
+                min_notional=decimal(row["quote_min_size"], nonnegative=True),
+                max_notional=decimal(row["quote_max_size"], nonnegative=True),
+                min_notional_currency=quote.asset_id,
+            ),
+            status=status,
+            data_access="unsupported" if is_alias else "unknown",
+            execution_access="unknown",
+            metadata_asof_wall_ns=now,
+            metadata_source=self.metadata_url,
+        )
 
     def _validate(self, instrument: Instrument, key: SubscriptionKey) -> None:
         if (instrument.venue, instrument.api_family, instrument.market_type) != (

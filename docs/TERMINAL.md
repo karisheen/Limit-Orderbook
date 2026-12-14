@@ -72,19 +72,62 @@ It serves built production assets at `http://127.0.0.1:8026/` by default.
 **Display only** remains visible independently of **Synthetic / authored**,
 live or recorded source provenance. Authored startup selects exactly
 `kraken:spot-v2:spot:BTC/USD`, with 12 starter quote watches across Kraken,
-Coinbase Advanced, Binance.US and Hyperliquid. Its 49 active verified catalog
+Coinbase Advanced, Binance.US and Hyperliquid. Its 51 active verified catalog
 entries and suspended ADA are **authored fixtures**, not verified provider
-listings. No public provider is contacted or admitted.
+listings. The two additional active examples are HYPE perpetual and `@107`
+HYPE/USDC spot. No public provider is contacted or admitted.
+
+Authorized display startup already obtains broad named native metadata; the
+earlier default **Monitored** view exposed only starter watches, not the full
+catalog. Discovering rows in the UI is a local browse, not new network discovery.
 
 The **Monitored markets** ribbon and **Markets** dialog expose separate actions:
 
-- **Monitored / Discover all**, search and venue/quote/market filters browse
-  the admitted local catalog; they do not discover providers or lease depth.
+- **Browse markets** and `/` outside text entry open **Discover all**;
+  the ribbon's **Open market monitor** opens **Monitored**. **Favorites** is
+  passive; primary and explicit comparisons are independent memberships.
+- Search exact IDs, asset/native symbols (including `@107` and `kPEPE`) or
+  venue/product words. **Filter venue / Filter quote / Filter market /
+  Filter settlement / Filter availability** narrow the local catalog, with exact
+  quote and settlement asset IDs. Clear filters to return to the wider view.
+  At most **48 rows** appear per page; unavailable/blocked reasons stay visible.
+- Same-base-ticker groups help navigate across venues, not merge assets or prices.
+  Decimal price/quantity sorts stay within exact native economic legs; missing
+  values sort last and row order is held until explicitly re-sorted.
 - **Monitor / Stop monitoring** explicitly replace quote watches, at most 48
-  per document. They do not change the primary, book/tape or analytical scope.
+  per document, 64 distinct across up to four owners. They do not change the
+  primary, book/tape or analytical scope.
 - **Open / Select** chooses the exact native primary. **Add comparison** and
   **Add context** independently request their named analytical scopes; merely
   opening a chart, changing interval or monitoring quotes does not do so.
+- Stars do not subscribe or automatically persist. **Save list** explicitly saves
+  only a version, exact favorite IDs and ordered watched IDs in optional local
+  storage. **Restore list** explicitly restores validated quote watches, never
+  primary or analytical scope; unavailable IDs prevent the whole restore rather
+  than being silently omitted or substituted. **Forget list** removes the saved
+  list, not current watches. Remembered favorites may appear passively, but watches
+  never auto-restore on startup, source changes or tab activity. No observations,
+  prices, timestamps or source metadata are stored; ordinary settings are untouched.
+- Select one venue filter, then **Refresh listings → Refresh and reconnect**.
+  Confirmation releases this live owner; any other live owner or pending
+  reservation blocks the named metadata update. Confirmed success reconnects the
+  same exact primary with starter watches and no restored optional analytical
+  scope. An ineligible primary stays unavailable, never substituted. Refusal,
+  timeout or failure is shown without automatic retry/reconnect. Existing
+  authorization, traffic accounting and the absolute deadline are unchanged.
+- Tab and Enter/Space reach and activate controls; Up/Down and Home/End navigate
+  directory row actions, Left/Right and Home/End navigate the ribbon. Down from
+  search enters results; Enter opens only an unambiguous exact or deliberately
+  focused identity. Escape dismisses and restores focus. Browsing, favorites,
+  view/filter changes and searches never trigger provider acquisition.
+
+Hyperliquid `hyperliquid:info:spot:@107` and
+`hyperliquid:info:perpetual:HYPE` are separate authored examples, not one fungible
+HYPE market. HYPE/PURR perpetuals are documented USDC-denomination exceptions;
+native collateral identity remains separate. `kPEPE` is not converted to PEPE
+by matching a ticker. Coinbase's documented **USDT-USDC / EURC-USDC** exceptions
+require verified distinct non-alias native metadata; other `-USDC` aliases remain
+refused. See [identity details and source](live-display/README.md#select-monitor-and-inspect).
 
 Compare native legs, not a synthesized USD/USDT/USDC price. Mid, touch sizes,
 ticker Last, mark, oracle, index, funding and open interest retain their own

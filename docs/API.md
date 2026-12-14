@@ -108,6 +108,7 @@ Requests reject unknown fields, numeric JSON economics, nonfinite decimals, exce
 | POST | `/subscriptions` | `{session_id,generation,instrument_id}` → Frame; exact-key selection and generation increment. |
 | POST | `/comparisons` | `{session_id,generation,instrument_id,enabled:boolean,scope:'market'|'context'}` → Frame. Explicit independent market book/trades or supported exact-native context admission/removal; preserves primary, generation and primary history. |
 | POST | `/display/watch` | Display profile only: `{session_id,generation,instrument_ids:string[]}` → Frame. Replaces this live session's complete quote watch list, independently of analytical subscriptions; see below. |
+| POST | `/display/listings` | Display profile only: strict `{venue:string}` → `{venue:string,active:number,total:number}`. Explicit bounded refresh of one already authorized named native venue's metadata, only with no live owners or pending live-session reservations; see below. |
 | POST | `/replay` | `{session_id,generation,action,count?,speed?,delivery_index?}` → Frame. Actions `play`, `pause`, `step`, `speed`, `seek`, `reset`. Step 1–1000; speed exact string 0.01–100. Seek targets delivery index string. |
 | GET | `/history` | Query `session_id,generation,start_delivery?,end_delivery?,limit?` → `{generation,cursor,events,truncated}`. Selected primary only, in native batch/event order. End is clamped to the admitted cursor. Limit 1–1000 events, at most 10,000 inspected deliveries and 4 MiB estimated result. Live retention: 4096 batches / 8 MiB; missing prefixes mark truncation. Rows have no delivery number or continuation token. See [exact delivery association and limits](terminal-b2-pr4/history.md). |
 | POST | `/market-data` | `{session_id,generation,after_delivery?,after_event?,limit?}` → exact cohort books and cursor-paged native trades/continuity boundaries; see below. |
@@ -151,14 +152,68 @@ raw history/export, Paper, journal, alerts, research/intelligence routes and
 selection, replay controls and admitted read-only analytical routes remain
 available. Unknown/disallowed routes return 403 before dispatch; errors expose
 bounded reasons rather than provider payloads. No credentials, writable operator
-database, managed capture or persistent browser market/preferences storage is
-part of this profile. Existing browser preferences are not overwritten.
+database or managed capture is part of this profile. Browser market observations
+are not persisted. The sole optional saved-list exception is an explicit
+**Save list** storing a format version, exact favorite IDs and ordered monitored
+IDs, never prices, observations, timestamps or source metadata. **Restore list**
+explicitly validates and replaces quote watches; **Forget list** removes that
+saved list without releasing current watches. Passive favorites may load on mount
+but never subscribe. No startup, browsing, favorite toggle, source change or tab
+state automatically saves/restores subscriptions. Existing ordinary browser
+preferences are not overwritten.
 
 All display HTTP responses, including assets and errors, use
 `Cache-Control: private, no-store`, overriding the ordinary catalog caching
 policy above. Host/origin checks and bounded request bodies still apply.
 No-store and volatile application state are not a forensic guarantee against
 OS swap, browser internals or crash dumps.
+
+#### Native catalog and explicit listing refresh
+
+Display startup already fetches broad metadata from the explicitly authorized
+named native catalogs. BTC/ETH/SOL are starter watches, not the complete catalog.
+The earlier starter-focused **Monitored** view hid that distinction; **Discover
+all** exposes local catalog entries without new provider traffic. `/` and
+**Browse markets** open Discover all; **Open market monitor** opens Monitored.
+Search, filters, Favorites, view changes and 48-row pagination do not acquire
+data. Same-base-ticker grouping is navigation only; economic sorting and quote/
+settlement filtering retain exact identities, not ticker equivalence.
+
+`POST /api/v1/display/listings` accepts exactly `{venue:string}` and returns
+`{venue:string,active:number,total:number}`. Counts are JSON presentation numbers
+for the resulting metadata listings, not current quotes or qualified live channels.
+Unknown fields are refused. This is not ordinary `POST /discovery`: that route
+remains denied in this profile. The new route refreshes only one already
+authorized named venue using its bounded native metadata path; no generic
+discovery, probes, new venue permission or analytical subscription is implied.
+
+No live owner or pending live-session reservation may exist during the update.
+The UI requires one **Filter venue**, then **Refresh listings**, then the explicit
+**Refresh and reconnect** confirmation. The controller contract is
+`TerminalController.refreshListings(venue:string):Promise<void>`. It retires its
+own owner and awaits its exact deletion before posting the refresh; another tab's
+live owner prevents the update rather than being closed implicitly. Only confirmed
+success refreshes the catalog and reconnects the same exact requested primary
+with starter watches. Optional analytical scopes and prior watches are not
+automatically restored. A no-longer-eligible primary is unavailable, never replaced.
+
+The original service-wide absolute deadline, traffic accounting, authorization,
+refusal/cooldown and metadata fences remain in force. Failure or an ambiguous
+timeout is surfaced without automatic retry or automatic reconnection; a resolved
+controller promise alone is not a success indication. Metadata counts do not
+qualify a quote, book, tape or financial operation.
+
+The authored catalog contains 51 active entries and suspended ADA, still only
+12 initial watches. HYPE perpetual (`hyperliquid:info:perpetual:HYPE`) and
+HYPE/USDC spot (`hyperliquid:info:spot:@107`) are two distinct authored additions,
+not current provider evidence. The native `@107` symbol and mixed-case `kPEPE`
+are preserved; neither a common display ticker nor a search match supplies an
+economic conversion. Hyperliquid HYPE/PURR perpetuals have documented USDC
+denomination, distinct from native collateral identity. Coinbase Advanced admits
+the documented **USDT-USDC** and **EURC-USDC** exceptions only with matching
+verified, distinct, non-alias metadata; other `-USDC` aliases remain refused.
+USD, USDT, USDC and EURC remain distinct assets. See
+[native identity guidance and source](live-display/README.md#select-monitor-and-inspect).
 
 #### Opt-in display WebSocket serialization
 

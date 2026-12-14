@@ -4,6 +4,8 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: var(--text-primary);
   background: var(--bg-panel);
   font-size: 12px;
@@ -12,16 +14,21 @@
 .live-table-scroll:focus-visible,
 .live-inspection:focus-visible { outline: 2px solid var(--text-primary); outline-offset: -2px; }
 .live-directory .live-directory-toolbar { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: 6px; padding: 7px 8px; border-bottom: 1px solid var(--border); }
-.live-directory-views { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.live-directory-views { display: flex; flex: 1 0 100%; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px; min-width: 0; }
 .live-directory-views > span { color: var(--text-secondary); font-size: 10px; font-variant-numeric: tabular-nums; }
 .live-directory button { min-width: 0; min-height: 28px; padding: 3px 7px; font-size: 11px; white-space: normal; overflow-wrap: anywhere; }
-.live-view-segments { display: flex; flex: none; padding: 2px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-panel-alt); }
+.live-view-segments { display: flex; flex: 0 1 auto; flex-wrap: wrap; max-width: 100%; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-panel-alt); }
+.live-view-segments button { display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px; }
+.live-view-count { min-width: 2ch; padding: 0 3px; border-radius: 3px; color: var(--text-secondary); font-size: 10px; font-variant-numeric: tabular-nums; }
 .live-view-segments button { border: 0; border-radius: 2px; background: transparent; color: var(--text-secondary); box-shadow: none; }
 .live-view-segments button[aria-pressed="true"] { color: var(--text-primary); background: var(--bg-panel); box-shadow: inset 0 -2px var(--text-primary); }
 .live-directory .live-search { display: flex; flex: 1 1 180px; flex-direction: row; align-items: center; gap: 5px; min-width: 140px; margin: 0; padding-left: 6px; border: 1px solid var(--border); }
 .live-search svg { flex: none; color: var(--text-secondary); }
 .live-directory .live-search input { width: 100%; min-width: 0; min-height: 28px; padding: 3px 5px; border: 0; background: transparent; color: var(--text-primary); }
-.live-directory-toolbar > select { min-width: 0; max-width: 170px; min-height: 30px; font-size: 11px; }
+.live-directory-toolbar > select { flex: 1 1 120px; min-width: 0; max-width: 180px; min-height: 30px; font-size: 11px; text-overflow: ellipsis; }
+.live-listing-confirmation { flex: none; padding: 8px; border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); font-size: 11px; line-height: 1.45; }
+.live-listing-confirmation p { margin: 4px 0 7px; max-width: 100%; }
+.live-listing-confirmation > div { display: flex; flex-wrap: wrap; gap: 6px; }
 .live-directory .live-directory-note { flex: none; margin: 0; padding: 5px 8px; color: var(--text-secondary); font-size: 11px; line-height: 1.45; }
 .live-directory-note strong { color: var(--text-primary); font-weight: 500; }
 .live-directory .live-directory-message { flex: none; margin: 0; padding: 5px 8px; border-block: 1px solid var(--border); color: var(--text-primary); line-height: 1.4; overflow-wrap: anywhere; }
@@ -30,26 +37,32 @@
 .live-table-caption { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .live-directory .live-price-table :is(th, td) { height: auto; padding: 2px 7px; border: 0; border-bottom: 1px solid var(--border); text-align: right; vertical-align: middle; white-space: normal; overflow-wrap: anywhere; }
 .live-directory .live-price-table thead th { position: sticky; top: 0; z-index: 3; background: var(--bg-panel-alt); color: var(--text-secondary); font-size: 11px; font-weight: 500; }
-.live-directory .live-price-table thead th:nth-child(1) { width: 20%; }
-.live-directory .live-price-table thead th:nth-child(2) { width: 10%; }
+.live-directory .live-price-table thead th:nth-child(1) { width: 24%; }
+.live-directory .live-price-table thead th:nth-child(2) { width: 9%; }
 .live-directory .live-price-table thead th:nth-child(3) { width: 7%; }
 .live-directory .live-price-table thead th:nth-child(4),
-.live-directory .live-price-table thead th:nth-child(5) { width: 12%; }
-.live-directory .live-price-table thead th:nth-child(6) { width: 9%; }
-.live-directory .live-price-table thead th:nth-child(7) { width: 17%; }
-.live-directory .live-price-table thead th:nth-child(8) { width: 13%; }
+.live-directory .live-price-table thead th:nth-child(5) { width: 11%; }
+.live-directory .live-price-table thead th:nth-child(6) { width: 8%; }
+.live-directory .live-price-table thead th:nth-child(7) { width: 14%; }
+.live-directory .live-price-table thead th:nth-child(8) { width: 16%; }
 .live-price-table thead button { min-height: 20px; margin: 0; padding: 0 2px; border: 0; color: inherit; background: transparent; box-shadow: none; font: inherit; }
 .live-price-table thead [aria-sort]:not([aria-sort="none"]) { color: var(--text-primary); }
 .live-directory .live-price-table small { display: block; color: var(--text-secondary); font-size: 10px; font-weight: 400; line-height: 1.5; }
 .live-directory .live-price-table tbody td:not(.live-actions) { font-family: var(--font-mono, monospace); font-size: 12px; }
 .live-directory .live-price-table .live-identity { position: sticky; left: 0; z-index: 1; text-align: left; background: var(--bg-panel); }
 .live-directory .live-price-table thead .live-identity { z-index: 4; background: var(--bg-panel-alt); }
-.live-directory .live-open { display: block; width: 100%; min-width: 0; min-height: 40px; padding: 0; border: 0; border-radius: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; background: transparent; box-shadow: none; color: var(--text-primary); }
-.live-open strong { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 5px; min-width: 0; font-size: 12px; font-weight: 600; line-height: 1.4; }
-.live-symbol { flex: 1 1 auto; min-width: 0; max-width: 100%; }
-.live-directory .live-price-table .live-market-meta { display: flex; flex-wrap: wrap; gap: 1px 6px; margin-top: 3px; white-space: normal; }
+.live-directory .live-open { display: block; width: 100%; min-width: 0; min-height: 32px; padding: 0; border: 0; border-radius: 0; text-align: left; white-space: normal; background: transparent; box-shadow: none; color: var(--text-primary); }
+.live-open strong { display: flex; align-items: center; flex-wrap: nowrap; gap: 3px 5px; min-width: 0; font-size: 12px; font-weight: 600; line-height: 1.3; }
+.live-symbol { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-native-base { color: var(--text-secondary); font-size: 11px; font-weight: 500; }
+.live-directory .live-price-table .live-group-heading > th { padding: 3px 7px; background: var(--bg-panel-alt); color: var(--text-primary); text-align: left; font-size: 10px; font-weight: 600; line-height: 1.3; }
+.live-group-heading span { color: var(--text-secondary); font-weight: 400; }
+.live-listing-state[data-available="false"] { color: var(--text-primary); font-weight: 500; }
+.live-directory .live-price-table .live-market-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; margin-top: 2px; white-space: normal; }
 .live-market-meta > span { min-width: 0; max-width: 100%; }
 .live-venue { display: inline-flex; align-items: center; gap: 4px; }
+.live-venue > :first-child { flex: none; }
+.live-unwatched { color: var(--text-secondary); font-family: var(--font-ui, sans-serif); font-size: 10px; }
 .live-open .asset-logo { display: inline-flex; flex: none; align-items: center; justify-content: center; border-radius: 50%; }
 .live-open:disabled { opacity: 1; }
 .live-open:disabled strong { color: var(--text-secondary); }
@@ -62,12 +75,16 @@
 .live-ask > span { color: var(--sell); }
 .live-directory .live-price-table .live-age { font-family: inherit; font-size: 11px; }
 .live-directory .live-price-table .live-actions { padding-inline: 5px; }
-.live-actions button { max-width: 100%; font-size: 10px; padding: 3px 5px; }
+.live-row-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 3px; }
+.live-directory .live-actions button { max-width: 100%; font-size: 10px; padding: 2px 4px; }
+.live-action-icon { display: none; }
 .live-actions button[aria-pressed="true"] { border-color: var(--text-secondary); }
-.live-directory .live-inspect-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 3px; margin: 2px 0 2px 3px; padding: 3px 5px; vertical-align: middle; }
+.live-directory .live-favorite { min-width: 28px; margin: 0; padding: 2px 5px; font-size: 16px; line-height: 1; background: transparent; }
+.live-favorite[aria-pressed="true"] { color: var(--text-primary); }
+.live-directory .live-inspect-toggle { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; margin: 0; padding: 2px 5px; vertical-align: middle; }
+.live-inspect-toggle span { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .live-inspect-toggle svg { flex: none; }
 .live-inspect-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
-.live-directory .live-price-table .live-group-start > :is(th, td) { border-top: 3px solid var(--bg-panel-alt); }
 .live-directory .live-price-table [data-market-role="current"] > :is(th, td) { background: var(--bg-panel-alt); }
 .live-directory .live-price-table [data-market-role="current"] > .live-identity { box-shadow: inset 2px 0 var(--text-primary); }
 .live-directory [data-market-role="current"] .live-role { color: var(--text-primary); }
@@ -103,7 +120,9 @@
   .live-directory .live-directory-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; padding: 5px; }
   .live-directory-views, .live-directory .live-search { grid-column: 1 / -1; }
   .live-directory-toolbar > select { max-width: none; width: 100%; min-height: 44px; }
-  .live-directory-views { justify-content: space-between; }
+  .live-directory-views { justify-content: flex-start; gap: 4px 8px; }
+  .live-view-segments { flex: 1 1 100%; }
+  .live-view-segments button { flex: 1 1 0; padding: 3px 4px; font-size: 10px; }
   .live-directory button, .live-directory .live-search input { min-height: 44px; }
   .live-directory .live-directory-note { font-size: 10px; padding: 4px 5px; }
   .live-directory .live-price-table .live-age { display: none; }
@@ -115,11 +134,18 @@
   .live-directory .live-price-table .live-mid > small { display: block; margin: 0; }
   .live-narrow-state { display: block; color: var(--text-secondary); font-family: var(--font-ui, sans-serif); font-size: 10px; line-height: 1.4; }
   .live-directory .live-price-table .live-actions { padding: 3px; }
-  .live-directory .live-price-table .live-actions button { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 44px; margin: 2px 0; padding: 3px; }
+  .live-row-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; }
+  .live-directory .live-price-table .live-actions button { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 44px; margin: 0; padding: 2px; font-size: 10px; }
+  .live-actions .live-action-label { display: none; }
+  .live-actions .live-action-icon { display: inline-flex; align-items: center; justify-content: center; }
+  .live-actions button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--text-primary); }
+  .live-directory .live-price-table .live-actions .live-favorite { font-size: 16px; }
+  .live-directory .live-price-table [data-market-role="current"] .live-inspect-toggle { grid-column: 1 / -1; }
   .live-directory .live-open { min-height: 44px; }
-  .live-open strong { gap: 3px; }
-  .live-directory .live-price-table .live-market-meta { gap: 2px 5px; }
-  .live-directory .live-market-meta > span { flex-basis: 100%; }
+  .live-open strong { flex-wrap: wrap; gap: 3px; }
+  .live-symbol { flex-basis: calc(100% - 20px); overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+  .live-role { flex: none; white-space: nowrap; }
+  .live-directory .live-price-table .live-market-meta { gap: 1px 5px; line-height: 1.3; }
   .live-inspection { padding: 8px 5px; }
   .live-directory-footer { padding: 4px 5px; }
 }

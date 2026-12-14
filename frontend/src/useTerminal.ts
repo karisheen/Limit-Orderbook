@@ -11,7 +11,7 @@ import { decodeDisplayFrame } from './display-frame';
 
 export interface ConnectionOptions { mode: Mode; source_id?: string; instrument_id?: string }
 interface Presentation { frame: Frame; receivedAt: number; acknowledge: boolean }
-interface SessionScope { active: boolean; connected: boolean; sessionId: string | null; sourceId: string | null }
+interface SessionScope { active: boolean; connected: boolean; sessionId: string | null; sourceId: string | null; retire?: () => void; releaseClaimed?: boolean }
 interface Mutation { scope: SessionScope; controller: AbortController; deferred: Presentation | null; instrumentId?: string }
 
 function displayBudgetReason(frame: Frame, receivedAt: number, now: number, instrumentId = frame.selection.instrument_id): string | null {
@@ -81,6 +81,7 @@ export interface TerminalController {
   select: (instrumentId: string) => Promise<void>;
   compare: (instrumentId: string, enabled: boolean, scope?: 'market' | 'context') => Promise<boolean>;
   watch: (instrumentIds: string[]) => Promise<boolean>;
+  refreshListings: (venue: string) => Promise<void>;
   replay: (action: ReplayAction, payload?: Record<string, unknown>) => Promise<void>;
   resumePaper: (runId: string, signal: AbortSignal) => Promise<Frame>;
   workflow: <T extends object>(path: string, input: object, signal: AbortSignal, onReceive?: (receivedAtMs: number) => void, owner?: string | AbortSignal) => Promise<T>;
@@ -115,10 +116,14 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
   const socket = useRef<WebSocket | null>(null);
   const lifecycle = useRef<SessionScope | null>(null);
   const actionPending = useRef<Mutation | null>(null);
+  const listingsPending = useRef<{ scope: SessionScope; controller: AbortController } | null>(null);
+  const listingsRetiringOwner = useRef<string | null>(null);
   const retries = useRef(0);
   const retire = useCallback(() => {
+    listingsPending.current?.controller.abort();
+    listingsPending.current = null;
     const scope = lifecycle.current;
-    if (scope) { scope.active = false; scope.connected = false; }
+    if (scope) { scope.active = false; scope.connected = false; scope.retire?.(); }
     current.current = null;
     for (const controller of queries.current.values()) controller.abort();
     queries.current.clear();
@@ -127,6 +132,7 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     socket.current?.close(1000, 'Session replaced');
   }, []);
   const reconnect = useCallback(() => {
+    if (listingsPending.current) return;
     retire();
     retries.current = 0;
     flushSync(() => {
@@ -166,6 +172,8 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     setCatalog(previous => previous ? { ...previous, instruments: [] } : null);
 
     const closeSession = (id: string) => {
+      // Explicit listings refresh owns this DELETE, including an unknown outcome.
+      if (scope.releaseClaimed && scope.sessionId === id) return;
       void fetch(`/api/v1/sessions/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }).catch(() => undefined);
     };
     const invalidate = (retainPresentation = false) => {
@@ -184,6 +192,14 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
         mutation.controller.abort();
         setBusy(false);
       }
+    };
+    scope.retire = () => {
+      abort.abort();
+      clearTimeout(retryTimer);
+      clearTimeout(watchdogTimer);
+      clearTimeout(catalogTimer);
+      clearTimeout(creationTimer);
+      invalidate();
     };
     const retry = (reason: string) => {
       if (!scope.active || reconnecting) return;
@@ -322,6 +338,9 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
           options.current.instrument_id = initial.instrument_id;
           setRequestedInstrumentId(initial.instrument_id);
         }
+        if (options.current.mode === 'live' && listingsRetiringOwner.current) {
+          throw new ApiError('The previous live owner release is not confirmed. No replacement live session was created; inspect ownership before deliberate recovery.', 409);
+        }
         setSelectionPending(true);
         creationStarted = true;
         setConnection('Creating exact session');
@@ -414,6 +433,10 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     void connect();
     const pagehide = () => {
       scope.active = false;
+      if (listingsPending.current?.scope === scope) {
+        listingsPending.current.controller.abort();
+        listingsPending.current = null;
+      }
       // A cached document must not restore pixels from its retired owner.
       flushSync(() => invalidate());
       clearTimeout(retryTimer);
@@ -424,7 +447,7 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
       if (scope.sessionId) closeSession(scope.sessionId);
     };
     const pageshow = (event: PageTransitionEvent) => {
-      if (event.persisted) flushSync(() => {
+      if (event.persisted && !scope.releaseClaimed) flushSync(() => {
         setPresentation(null);
         setSelectionPending(true);
         setRevision(value => value + 1);
@@ -440,6 +463,10 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     document.addEventListener('visibilitychange', visibility);
     return () => {
       scope.active = false;
+      if (listingsPending.current?.scope === scope) {
+        listingsPending.current.controller.abort();
+        listingsPending.current = null;
+      }
       invalidate();
       abort.abort();
       clearTimeout(retryTimer);
@@ -557,7 +584,7 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
   }, []);
 
   const select = useCallback(async (instrumentId: string) => {
-    if (actionPending.current || selectionPending) return;
+    if (listingsPending.current || actionPending.current || selectionPending) return;
     const candidate = catalog?.instruments.find(item => item.instrument_id === instrumentId);
     const refusal = instrumentSelectionRefusal(instrumentId, candidate, options.current.mode);
     if (refusal) {
@@ -608,6 +635,77 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
     if (!confirmed) setError('The requested exact quote watch list was not confirmed. No automatic retry was made.');
     return confirmed;
   }, [mutate]);
+  const refreshListings = useCallback(async (venue: string): Promise<void> => {
+    if (listingsPending.current) return;
+    const active = current.current;
+    const scope = lifecycle.current;
+    if (!active?.source.display_only || active.source.mode !== 'live' ||
+      !scope?.active || !scope.connected || !scope.sessionId || !options.current.instrument_id) {
+      setError('Listings refresh requires a connected display-live owner and its exact requested primary. No request was made.');
+      return;
+    }
+    const refusal = displayBudgetReason(active, currentReceivedAt.current, performance.now(), null);
+    if (refusal) { setError(refusal); return; }
+    const sessionId = scope.sessionId;
+    const requested = { ...options.current };
+    // Stop every old callback before releasing the exact owner. Cleanup must not
+    // duplicate this DELETE or interpret an unknown outcome as a new admission.
+    scope.releaseClaimed = true;
+    listingsRetiringOwner.current = sessionId;
+    retire();
+    const operation = { scope, controller: new AbortController() };
+    listingsPending.current = operation;
+    const deadline = AbortSignal.timeout(MUTATION_TIMEOUT_MS);
+    const signal = AbortSignal.any([operation.controller.signal, deadline]);
+    const owns = () => listingsPending.current === operation && lifecycle.current === scope && !operation.controller.signal.aborted;
+    let stage = 'Session release';
+    flushSync(() => {
+      setPresentation(null);
+      setBusy(true);
+      setSelectionPending(true);
+      setConnection('Releasing live session');
+      setError(null);
+    });
+    try {
+      // Observe release even if the user changes source while it is in flight.
+      // Until confirmed, no later live admission may duplicate this owner.
+      await request<unknown>(`/sessions/${encodeURIComponent(sessionId)}`, undefined, deadline, 'DELETE', undefined, { timeoutMs: null });
+      scope.sessionId = null;
+      if (listingsRetiringOwner.current === sessionId) listingsRetiringOwner.current = null;
+      if (!owns()) return;
+      stage = 'Listings refresh';
+      setConnection('Refreshing listings');
+      const result = await request<{ venue: string; active: number; total: number }>('/display/listings', { venue },
+        signal, undefined, undefined, { timeoutMs: null });
+      if (!owns()) return;
+      if (result.venue !== venue || !Number.isSafeInteger(result.active) || !Number.isSafeInteger(result.total) ||
+        result.active < 0 || result.total < result.active) {
+        throw new ApiError('Listings refresh response did not confirm the requested venue. No replacement session was created.', 409);
+      }
+      // A new effect uses fresh source/catalog snapshots and server-authored
+      // starters. Preserve this exact primary; startup refuses if it disappeared.
+      options.current = requested;
+      listingsPending.current = null;
+      retries.current = 0;
+      flushSync(() => {
+        setBusy(false);
+        setConnection('Connecting');
+        setRevision(value => value + 1);
+      });
+    } catch (cause) {
+      if (!owns()) return;
+      setConnection('Listings refresh unavailable');
+      setError(deadline.aborted
+        ? `${stage} timed out after ${MUTATION_TIMEOUT_MS / 1000} seconds. Outcome is unknown; no automatic retry or replacement session was made.`
+        : `${errorMessage(cause)} No automatic retry or replacement session was made.`);
+    } finally {
+      if (listingsPending.current === operation) {
+        listingsPending.current = null;
+        setBusy(false);
+        setSelectionPending(false);
+      }
+    }
+  }, [retire]);
   const replay = useCallback(async (action: ReplayAction, payload: Record<string, unknown> = {}) => { await mutate('/replay', { action, ...payload }); }, [mutate]);
   const resumePaper = useCallback(async (runId: string, signal: AbortSignal): Promise<Frame> => {
     const next = await mutate('/paper/resume', { run_id: runId }, signal);
@@ -683,6 +781,6 @@ export function useTerminal(initialPreferences: Pick<WorkspacePreferences, 'sour
   }, [displayAccess]);
   return { catalog, catalogError, metadataError, preferenceNotice, frame, displayAccess,
     frameReceivedAt: displayed?.receivedAt ?? null,
-    connection, error, busy, selectionPending, selectionMode, requestedInstrumentId, reconnect, select, compare, watch, replay,
+    connection, error, busy, selectionPending, selectionMode, requestedInstrumentId, reconnect, select, compare, watch, refreshListings, replay,
     resumePaper, workflow, source, costs, visualization, acknowledgeVisualization, ladder, proposalRisk };
 }

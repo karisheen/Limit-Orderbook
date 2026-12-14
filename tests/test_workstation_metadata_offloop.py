@@ -96,12 +96,12 @@ async def test_discovery_keeps_transport_on_loop_and_parsing_offloop(
         fetched.append(raw)
         return raw
 
-    def parse(raw):
+    def parse(raw, **kwargs):
         assert threading.get_ident() != owner
         parsed.append(raw)
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(5), "discovery starved the consumer heartbeat"
-        return exact_json_loads(raw)
+        return exact_json_loads(raw, **kwargs)
 
     monkeypatch.setattr(transport, "fetch_public", fetch)
     if hasattr(module, "fetch_public"):

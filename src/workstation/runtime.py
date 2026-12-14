@@ -2939,6 +2939,7 @@ class TerminalRuntime:
         self.initializers: set[asyncio.Task[object]] = set()
         self.reservations = 0
         self.session_lock = asyncio.Lock()
+        self._listing_refresh_task: asyncio.Task | None = None
         self.catalog_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="terminal-catalog"
         )
@@ -3194,6 +3195,18 @@ class TerminalRuntime:
         if self.registry is None:
             return
         instruments = self.registry.catalog.instruments.list()
+        if self.display is not None:
+            # Replace only the volatile live projection. Offline source
+            # descriptors and owner-pinned historical metadata stay untouched.
+            previous = self.source_instruments.get("live", ())
+            for instrument in previous:
+                identity = str(instrument.instrument_id)
+                if self.instruments.get(identity) is instrument:
+                    self.instruments.pop(identity)
+            for source_id, retained in self.source_instruments.items():
+                if source_id != "live":
+                    for instrument in retained:
+                        self.instruments[str(instrument.instrument_id)] = instrument
         self.source_instruments["live"] = instruments
         for instrument in instruments:
             self.instruments[str(instrument.instrument_id)] = instrument
@@ -3217,9 +3230,11 @@ class TerminalRuntime:
             try:
                 self.display.resolve((self.display.primary,))
             except ValueError:
+                self.sources["live"]["status"] = "unavailable"
                 self.sources["live"]["directory_state"] = "unavailable"
                 self.sources["live"]["reasons"].append("requested primary unavailable")
             else:
+                self.sources["live"]["status"] = "ready"
                 self.sources["live"]["directory_state"] = "ready"
         elif not self.owns_registry:
             self.sources["live"]["directory_state"] = (
@@ -3413,6 +3428,48 @@ class TerminalRuntime:
                     }
                 )
 
+    async def refresh_listings(self, venue: str) -> dict[str, str | int]:
+        display = self.display
+        if display is None:
+            raise RuntimeFailure(403, "display operation not allowed")
+        if not isinstance(venue, str) or venue not in display.venues:
+            raise RuntimeFailure(422, "invalid display venue")
+        async with self.session_lock:
+            if self.closed:
+                raise RuntimeFailure(503, "runtime is closing")
+            if (
+                self._listing_refresh_task is not None
+                or self.reservations
+                or any(session.mode == "live" for session in self.sessions.values())
+                or display._listings_owned()
+            ):
+                raise RuntimeFailure(409, "display listings require idle live owners")
+            task = asyncio.create_task(display.refresh_listings(venue))
+            self._listing_refresh_task = task
+        try:
+            return await join_owned(task)
+        except PublicTransportError as exc:
+            raise RuntimeFailure(
+                429
+                if exc.reason == "rate_limited"
+                else 409
+                if exc.reason == "discovery_in_progress"
+                else 503,
+                {
+                    "rate_limited": "display listings throttled",
+                    "discovery_in_progress": "display listings refresh in progress",
+                    "metadata_capacity": "display listings capacity reached",
+                    "metadata_invalid": "display listings metadata rejected",
+                    "blocked": "display listings authority unavailable",
+                    "expired": "display listings authority unavailable",
+                    "exhausted": "display listings authority unavailable",
+                    "closed": "display listings authority unavailable",
+                }.get(exc.reason, "display listings unavailable"),
+            ) from exc
+        finally:
+            self._publish_live_catalog()
+            self._listing_refresh_task = None
+
     async def create(
         self,
         mode: str | None = None,
@@ -3436,6 +3493,8 @@ class TerminalRuntime:
         ):
             raise RuntimeFailure(503, "; ".join(source["reasons"]) or source["status"])
         async with self.session_lock:
+            if mode == "live" and self._listing_refresh_task is not None:
+                raise RuntimeFailure(409, "display listings refresh in progress")
             if (
                 self.closed
                 or len(self.sessions) + self.reservations >= self.max_sessions
@@ -4102,6 +4161,11 @@ class TerminalRuntime:
 
     async def _close_runtime(self) -> None:
         self.closed = True
+        if self._listing_refresh_task is not None:
+            self._listing_refresh_task.cancel()
+            await join_owned(
+                asyncio.gather(self._listing_refresh_task, return_exceptions=True)
+            )
         initializers = tuple(self.initializers)
         for task in initializers:
             task.cancel()

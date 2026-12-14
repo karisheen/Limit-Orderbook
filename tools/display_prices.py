@@ -24,6 +24,10 @@ _PRICES = {
     "DASH": 45,
 }
 AUTHORED_BASES = tuple(_PRICES)
+_NATIVE_PRICES = {
+    "hyperliquid:info:perpetual:HYPE": 28,
+    "hyperliquid:info:spot:@107": 29,
+}
 _VENUE_OFFSET = {"kraken": 0, "coinbase": 2, "binance-us": -3, "hyperliquid": 4}
 _QUOTE_OFFSET = {"USD": 0, "USDT": -2, "USDC": 3}
 
@@ -36,7 +40,9 @@ def base_price(instrument: Instrument, second: int) -> int:
     Integer rounding keeps every authored spot tick and the native HL price exception.
     """
     symbol = instrument.base.ticker
-    anchor = _PRICES[symbol]
+    anchor = _NATIVE_PRICES.get(str(instrument.instrument_id))
+    if anchor is None:
+        anchor = _PRICES[symbol]
     phase = sum((index + 1) * ord(char) for index, char in enumerate(symbol))
     slow = sin(tau * ((second + phase * 17) % 10_813) / 10_813)
     medium = sin(tau * ((second + phase * 3) % 727) / 727)

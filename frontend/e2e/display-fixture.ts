@@ -91,7 +91,7 @@ export const test = base.extend<{ display: Display } & DisplayOptions>({
         const session = /^\/api\/v1\/sessions\/[a-f0-9]{1,64}$/.test(url.pathname);
         const allowed = method === 'GET' && (/^\/api\/v1\/(?:sources|instruments|sessions|discovery)$/.test(url.pathname) || session)
           || method === 'DELETE' && session
-          || method === 'POST' && /^\/api\/v1\/(?:sessions|subscriptions|comparisons|display\/watch|replay|market-data|visualization(?:\/ack)?|candles|ladder|context|positioning|costs|proposal-risk)$/.test(url.pathname);
+          || method === 'POST' && /^\/api\/v1\/(?:sessions|subscriptions|comparisons|display\/(?:watch|listings)|replay|market-data|visualization(?:\/ack)?|candles|ladder|context|positioning|costs|proposal-risk)$/.test(url.pathname);
         if (url.pathname.startsWith('/api/') && !allowed) {
           violations.push(`Forbidden background request: ${method} ${url.pathname}`);
           await route.abort();

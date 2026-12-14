@@ -38,6 +38,10 @@ class SessionAction(StrictInput):
     generation: str = Field(max_length=20, pattern=r"^[0-9]+$")
 
 
+class DisplayListings(StrictInput):
+    venue: str = Field(min_length=1, max_length=32)
+
+
 class DisplayWatch(SessionAction):
     instrument_ids: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(
         max_length=48
@@ -762,6 +766,10 @@ def create_app(
             )
 
     if display is not None:
+
+        @app.post("/api/v1/display/listings")
+        async def display_listings(request: DisplayListings):
+            return await runtime.refresh_listings(request.venue)
 
         @app.post("/api/v1/display/watch")
         async def display_watch(request: DisplayWatch):

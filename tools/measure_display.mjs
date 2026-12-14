@@ -12,6 +12,8 @@ import { performance } from 'node:perf_hooks';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const BTC = 'kraken:spot-v2:spot:BTC/USD';
 const ETH = 'kraken:spot-v2:spot:ETH/USD';
+const HYPE = 'hyperliquid:info:perpetual:HYPE';
+const HYPE_SPOT = 'hyperliquid:info:spot:@107';
 const WAIT_MS = 12000;
 const exec = promisify(execFile);
 const pause = ms => new Promise(resolvePause => setTimeout(resolvePause, ms));
@@ -102,18 +104,62 @@ function resources(frame) {
       references: ingestion.reduce((count, row) => count + Number(row.reference_count), 0) },
   };
 }
-function evidence(frame) {
+function evidence(frame, sourceMode = 'ws_delta') {
   const id = frame.selection.instrument_id;
   const row = frame.market_readiness?.find(item => item.instrument_id === id && item.role === 'primary');
   const book = row?.book.eligible === true && row.book.state === 'current' && frame.selection.metadata_status === 'verified'
     && frame.book?.instrument_id === id && frame.book.quality.integrity === 'valid'
-    && frame.book.quality.source_mode === 'ws_delta' && frame.book.bids.length > 0 && frame.book.asks.length > 0;
+    && frame.book.quality.source_mode === sourceMode && frame.book.bids.length > 0 && frame.book.asks.length > 0;
   const tradeStreams = (frame.telemetry?.ingestion ?? []).filter(item =>
     item.key.instrument_id === id && item.key.channel === 'trades' && BigInt(item.reference_count) > 0n);
   const trades = row?.trades.eligible === true && row.trades.state === 'current' && frame.analytics?.instrument_id === id
     && frame.analytics.tape.some(item => item.trade.is_subscription_history === false
       && tradeStreams.some(stream => stream.stream_id === item.stream_id));
   return { book, trades };
+}
+
+function nativeOwnership(frame) {
+  return JSON.stringify({ session: frame.session_id, generation: frame.generation, primary: frame.selection.instrument_id,
+    comparisons: frame.selection.comparison_ids ?? [], contexts: frame.selection.context_ids ?? [],
+    keys: nativeKeys(frame), references: (frame.telemetry?.ingestion ?? [])
+      .reduce((total, row) => total + Number(row.reference_count), 0) });
+}
+function requirePrimaryOnly(frame, id) {
+  const active = (frame.telemetry?.ingestion ?? []).filter(row => BigInt(row.reference_count) > 0n);
+  requireThat(frame.selection.instrument_id === id && active.length === 2
+    && active.every(row => row.key.instrument_id === id && BigInt(row.reference_count) === 1n)
+    && active.some(row => row.key.channel === 'book') && active.some(row => row.key.channel === 'trades')
+    && !frame.selection.comparison_ids?.length && !frame.selection.context_ids?.length,
+  'Expected only the exact primary native book and individual-trade owner');
+}
+
+// DOM context is observed independently of presentation-frame receipt. Keep only
+// one previous open-interest observation, never a history or values in the summary.
+// Mark and oracle must remain present; their prices need not move on every update.
+async function observeQuoteContext(page, scope, previous = null) {
+  const handle = await page.waitForFunction(({ scope, previous }) => {
+    const visible = node => !!node && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+    const directory = document.querySelector('.live-directory');
+    const generation = directory?.getAttribute('data-generation');
+    if (directory?.getAttribute('data-session-id') !== scope.session
+      || generation !== scope.generation) return false;
+    const row = directory.querySelector(`tr[data-market-row="${scope.id}"]`);
+    const inspection = directory.querySelector(`[data-market-inspection="${scope.id}"]`);
+    const mark = inspection?.querySelector('[data-field="mark"]');
+    const oracle = inspection?.querySelector('[data-field="oracle"]');
+    const openInterest = inspection?.querySelector('[data-field="open_interest"]');
+    const mid = row?.querySelector('[data-field="mid"] strong');
+    const epoch = row?.getAttribute('data-quote-epoch');
+    if (!visible(row) || row.getAttribute('data-quote-state') !== 'current' || !epoch
+      || ![mid, mark, oracle, openInterest].every(node => visible(node) && /^\d+(?:\.\d+)?$/.test(node.textContent.trim()))) return false;
+    const values = { open_interest: openInterest.textContent.trim() };
+    if (previous && (generation !== previous.generation || epoch !== previous.epoch
+      || values.open_interest === previous.values.open_interest)) return false;
+    return { generation, epoch, values };
+  }, { scope, previous }, { timeout: WAIT_MS, polling: 'raf' });
+  const observed = performance.now();
+  try { return { observed, ...await handle.jsonValue() }; }
+  finally { await handle.dispose(); }
 }
 
 // This document-start observer owns only a closure and reports two small identity
@@ -197,6 +243,8 @@ async function run() {
       'Launch starts at backend spawn after Chromium setup; startup includes health/source safety checks. DOM times include observer delivery overhead.',
       'The same route guards, document-start touch observer and CDP collection apply to baseline and candidate; no app state is patched.',
       'DOM readiness and two animation-frame opportunities are separate from independent WebSocket native evidence.',
+      'Discovery input timing includes sequential HYPE keystrokes; visible result identity is matched to verified catalog metadata.',
+      'Quote touch and derivative context use their own lane ages. Frame receipts, rendered context changes and native book/prints have independent observation clocks.',
       'HTTP bytes are CDP encodedDataLength; WebSocket bytes are decoded payload bytes, not network wire bytes.',
       'CPU is sampled process CPU; RSS is a point-in-time gauge. CDP script/task/layout times are cumulative renderer metrics.',
       'No shared-owner warm switch is claimed. Revisits reacquire native ownership; quote monitoring is not native-depth warmth.',
@@ -204,7 +252,7 @@ async function run() {
     ], measurements: {}, cleanup: {}, errors: [] };
   let stage = 'private runtime setup', backend, browser, context, page, cdp, browserCDP;
   let origin, launchedAt, latest, probe, backendReady = false, syntheticValidated = false, interrupted = false;
-  let closingForInterrupt, deadline, startupTouch;
+  let closingForInterrupt, deadline, startupTouch, quoteProbe, ownershipGuard;
   const counters = { api_requests: 0, http_encoded_bytes: 0, websocket_frames: 0, websocket_decoded_payload_bytes: 0,
     websocket_sent_frames: 0, websocket_sent_decoded_payload_bytes: 0 };
   const apiCounts = {}, driverCounts = {}, violations = new Set();
@@ -268,11 +316,36 @@ async function run() {
       requireThat(!latest || latest.session_id === frame.session_id, 'Document unexpectedly changed its display owner');
       if (latest && BigInt(frame.generation) < BigInt(latest.generation)) return;
       latest = frame;
+      if (ownershipGuard) requireThat(nativeOwnership(frame) === ownershipGuard,
+        'Passive discovery or quote monitoring changed native primary or analytical ownership');
+      if (quoteProbe && frame.session_id === quoteProbe.session && frame.generation === quoteProbe.generation) {
+        const row = frame.monitor?.rows.find(item => item.instrument_id === quoteProbe.id
+          && item.metadata_version === quoteProbe.metadataVersion);
+        const fresh = lane => lane && BigInt(lane.age_ns) >= 0n && BigInt(lane.age_ns) < BigInt(frame.monitor.stale_ns);
+        const now = performance.now();
+        const touch = row?.state === 'current' && fresh(row.touch) && row.touch.channel === 'bbo'
+          && typeof row.touch.mid === 'string';
+        const reference = fresh(row?.context) && row.context.channel === 'activeAssetCtx'
+          && typeof row.context.mark === 'string' && typeof row.context.oracle === 'string'
+          && typeof row.context.open_interest === 'string';
+        if (touch) quoteProbe.touchAt ??= now;
+        if (reference) {
+          quoteProbe.contextAt ??= now;
+          if (!quoteProbe.firstContext) quoteProbe.firstContext = { epoch: row.epoch,
+            received: row.context.received_wall_ns, open_interest: row.context.open_interest };
+          else if (row.epoch === quoteProbe.firstContext.epoch
+            && row.context.received_wall_ns !== quoteProbe.firstContext.received
+            && row.context.open_interest !== quoteProbe.firstContext.open_interest) {
+            quoteProbe.contextChangedAt ??= now;
+          }
+        }
+        if (touch && reference) quoteProbe.jointAt ??= now;
+      }
       if (!probe || frame.selection.instrument_id !== probe.id || probe.previousGeneration === frame.generation) return;
       probe.session ??= frame.session_id;
       probe.generation ??= frame.generation;
       if (probe.session !== frame.session_id || probe.generation !== frame.generation) return;
-      const now = performance.now(), native = evidence(frame);
+      const now = performance.now(), native = evidence(frame, probe.sourceMode);
       if (native.book) probe.bookAt ??= now;
       if (native.trades) probe.tradesAt ??= now;
       if (native.book && native.trades) probe.jointAt ??= now;
@@ -280,8 +353,8 @@ async function run() {
       violations.add(error instanceof MeasurementError ? error.message : 'Malformed presentation stream evidence');
     }
   }
-  function newProbe(id, previousGeneration = null) {
-    probe = { id, previousGeneration, started: performance.now(), session: latest?.session_id ?? null,
+  function newProbe(id, previousGeneration = null, sourceMode = 'ws_delta') {
+    probe = { id, previousGeneration, sourceMode, started: performance.now(), session: latest?.session_id ?? null,
       generation: null, bookAt: null, tradesAt: null, jointAt: null };
     return probe;
   }
@@ -290,7 +363,7 @@ async function run() {
     const dom = await observeDOM(page, { id: active.id, session: active.session, generation: active.generation });
     healthy();
     requireThat(latest.session_id === active.session && latest.generation === active.generation
-      && latest.selection.instrument_id === active.id && evidence(latest).book && evidence(latest).trades,
+      && latest.selection.instrument_id === active.id && evidence(latest, active.sourceMode).book && evidence(latest, active.sourceMode).trades,
     'Native ownership or independent eligibility changed before DOM readiness completed');
     return { frame_book_ms: active.bookAt - active.started, frame_individual_trades_ms: active.tradesAt - active.started,
       frame_joint_ms: active.jointAt - active.started, dom_ready_ms: dom.observed - active.started,
@@ -365,9 +438,41 @@ async function run() {
     requireThat(await choice.isEnabled(), 'Exact discovered market is not selectable');
     return choice;
   }
-  async function switchTo(id, choice, ownership) {
+  async function discoverHype(entry) {
+    const openedAt = performance.now();
+    if (entry === 'slash') await page.keyboard.press('/');
+    else await page.getByRole('button', { name: 'Browse markets', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Market directory', exact: true });
+    const input = dialog.getByLabel('Search instruments', { exact: true });
+    await input.waitFor({ state: 'visible' });
+    requireThat(await dialog.getByRole('button', { name: 'Discover all', exact: true }).getAttribute('aria-pressed') === 'true',
+      'Discovery entry did not open the full catalog');
+    await input.fill('');
+    const inputAt = performance.now();
+    await input.pressSequentially('HYPE', { delay: 35 });
+    const typedAt = performance.now();
+    const result = await page.waitForFunction(id => {
+      const input = document.querySelector('.live-directory input[aria-label="Search instruments"]');
+      const row = document.querySelector(`tr[data-market-row="${id}"]`);
+      const button = row?.querySelector(`button[data-instrument-id="${id}"]`);
+      const meta = row?.querySelector('.live-market-meta');
+      return input?.value === 'HYPE' && !!button && !button.disabled && button.getClientRects().length > 0
+        && getComputedStyle(button).visibility !== 'hidden' && row.textContent.includes('HYPE')
+        && meta?.textContent.includes('Hyperliquid') && meta.textContent.includes('perpetual');
+    }, HYPE, { timeout: WAIT_MS, polling: 'raf' });
+    const visibleAt = performance.now();
+    await result.dispose();
+    await page.evaluate(() => new Promise(resolvePaint => requestAnimationFrame(() => requestAnimationFrame(resolvePaint))));
+    const paintedAt = performance.now();
+    healthy();
+    return { entry, exact_instrument_id: HYPE, metadata_status: 'verified', typing_delay_ms: 35,
+      open_to_search_input_ms: inputAt - openedAt, input_to_visible_result_ms: visibleAt - inputAt,
+      final_keystroke_to_visible_result_ms: visibleAt - typedAt,
+      input_to_result_plus_two_raf_ms: paintedAt - inputAt };
+  }
+  async function switchTo(id, choice, ownership, sourceMode = 'ws_delta') {
     requireThat(latest.selection.instrument_id !== id, 'Selection measurement must change exact primary');
-    const active = newProbe(id, latest.generation); // Immediately before the real UI click, including actionability cost.
+    const active = newProbe(id, latest.generation, sourceMode); // Immediately before the real UI click, including actionability cost.
     await choice.click();
     return { ownership, ...await qualify(active) };
   }
@@ -499,21 +604,97 @@ async function run() {
         ...await switchTo(id, choice, index === 0 ? 'first_native_visit; quote warmth is independent' : 'native_revisit; fresh ownership, not shared-native warmth') });
     }
     if (!options.baseline) {
-      stage = 'previously unmonitored exact native selection';
+      stage = 'authored discovery catalog GET and JSON parse';
+      const catalogAt = performance.now();
       const catalog = await api('/api/v1/instruments?source_id=live');
+      const catalogParsedAt = performance.now();
       validateSource(catalog.sources?.find(item => item.id === 'live'));
       // Hyperliquid has a variable significant-digit rule, not a fixed tick.
       const eligible = catalog.instruments.filter(item => item.status === 'active' && item.metadata_status === 'verified'
         && (item.tick_size !== null || item.venue === 'hyperliquid' && item.api_family === 'info')
         && item.lot_size !== null && !['blocked', 'unsupported'].includes(item.data_access));
+      const hype = eligible.find(item => item.instrument_id === HYPE);
+      const hypeSpot = eligible.find(item => item.instrument_id === HYPE_SPOT);
+      const activeCount = catalog.instruments.filter(item => item.status === 'active').length;
+      requireThat(activeCount === 51 && eligible.length === 51 && hype && hypeSpot
+        && hype.native_symbol === 'HYPE' && hype.market_type === 'perpetual'
+        && hypeSpot.native_symbol === '@107' && hypeSpot.market_type === 'spot',
+      'Authored catalog must supply 51 active verified identities including distinct HYPE perpetual and spot');
+      summary.measurements.discovery = { catalog: { get_and_parse_ms: catalogParsedAt - catalogAt,
+        instruments: catalog.instruments.length, active_instruments: activeCount, eligible_instruments: eligible.length },
+        searches: [] };
+      stage = 'previously unmonitored exact native selection';
       const watched = new Set(latest.monitor.rows.map(row => row.instrument_id));
       const unmonitored = eligible.find(item => item.venue === 'kraken' && !watched.has(item.instrument_id) && item.instrument_id !== latest.selection.instrument_id);
       requireThat(unmonitored, 'No eligible previously unmonitored Kraken market was available');
       summary.measurements.unmonitored_selection = await switchTo(unmonitored.instrument_id,
         await directoryChoice(unmonitored.instrument_id), 'first_native_visit; not previously quote-monitored');
+      stage = 'passive exact HYPE discovery through slash and Browse markets';
+      requirePrimaryOnly(latest, unmonitored.instrument_id);
+      requireThat(latest.monitor.rows.length === 12 && !latest.monitor.rows.some(row => [HYPE, HYPE_SPOT].includes(row.instrument_id)),
+        'HYPE discovery must begin outside the twelve starter quote watches');
+      ownershipGuard = nativeOwnership(latest);
+      summary.measurements.discovery.searches.push(await discoverHype('slash'));
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog', { name: 'Market directory', exact: true }).waitFor({ state: 'hidden' });
+      summary.measurements.discovery.searches.push(await discoverHype('Browse markets'));
+      const hypeRow = page.locator(`tr[data-market-row="${HYPE}"]`);
+      await hypeRow.getByRole('button', { name: `Inspect ${HYPE}`, exact: true }).click();
+      const inspection = page.getByRole('region', { name: `Exact market ${HYPE}`, exact: true });
+      await inspection.waitFor({ state: 'visible' });
+      requireThat(await inspection.locator('dt').filter({ hasText: /^Metadata version$/ }).evaluate(node =>
+        node.nextElementSibling?.textContent) === `${hype.metadata_version} · verified`,
+      'Visible exact HYPE result does not match verified catalog metadata');
+      requireThat(latest.monitor.rows.length === 12 && nativeOwnership(latest) === ownershipGuard,
+        'Passive discovery or inspection changed subscriptions');
+
+      stage = 'explicit UI HYPE monitoring and independent quote context observations';
+      const monitorBefore = resources(latest);
+      const watchRequestsBefore = apiCounts['POST /api/v1/display/watch'] ?? 0;
+      quoteProbe = { id: HYPE, metadataVersion: hype.metadata_version, session: latest.session_id,
+        generation: latest.generation, started: performance.now(),
+        touchAt: null, contextAt: null, jointAt: null, contextChangedAt: null, firstContext: null };
+      const quoteScope = { id: HYPE, session: quoteProbe.session, generation: quoteProbe.generation };
+      // Arm the rendered observer before the click, not after a frame qualifies.
+      const firstDOMPending = observeQuoteContext(page, quoteScope);
+      void firstDOMPending.catch(() => {}); // Context cleanup cancels it if the click fails.
+      await hypeRow.getByRole('button', { name: `Monitor ${HYPE}`, exact: true }).click();
+      const firstDOMContext = await firstDOMPending;
+      const changedDOMContext = await observeQuoteContext(page, quoteScope, firstDOMContext);
+      await until(() => quoteProbe.jointAt !== null && latest.monitor.rows.length === 13
+        && latest.monitor.connections === 4, 'explicitly monitored HYPE current touch and independently fresh derivative context');
+      await until(() => quoteProbe.contextChangedAt !== null, 'subsequent same-epoch HYPE open-interest context change with mark and oracle');
+      healthy();
+      requireThat(firstDOMContext.generation === quoteProbe.generation
+        && firstDOMContext.epoch === String(quoteProbe.firstContext.epoch),
+      'Rendered HYPE quote context did not match the independently observed owner generation and epoch');
+      requireThat((apiCounts['POST /api/v1/display/watch'] ?? 0) - watchRequestsBefore === 1
+        && await hypeRow.getByRole('button', { name: `Stop monitoring ${HYPE}`, exact: true }).getAttribute('aria-pressed') === 'true'
+        && nativeOwnership(latest) === ownershipGuard,
+      'Explicit monitoring must issue one quote mutation without acquiring native ownership');
+      summary.measurements.discovery.monitoring = { exact_instrument_id: HYPE,
+        same_epoch_context_change_field: 'open_interest', context_required_fields: ['mark', 'oracle', 'open_interest'],
+        frame_current_touch_ms: quoteProbe.touchAt - quoteProbe.started,
+        frame_current_context_ms: quoteProbe.contextAt - quoteProbe.started,
+        frame_current_touch_and_context_ms: quoteProbe.jointAt - quoteProbe.started,
+        frame_subsequent_context_change_ms: quoteProbe.contextChangedAt - quoteProbe.started,
+        frame_context_change_after_first_ms: quoteProbe.contextChangedAt - quoteProbe.contextAt,
+        dom_current_touch_and_context_ms: firstDOMContext.observed - quoteProbe.started,
+        dom_subsequent_context_change_ms: changedDOMContext.observed - quoteProbe.started,
+        dom_context_change_after_first_ms: changedDOMContext.observed - firstDOMContext.observed,
+        resources_before: monitorBefore, resources_after: resources(latest), native_ownership_unchanged: true };
+      quoteProbe = null;
+      stage = 'exact discovered HYPE native primary book and print readiness';
+      ownershipGuard = null;
+      summary.measurements.discovery.native_selection = { exact_instrument_id: HYPE, source_mode: 'ws_snapshot',
+        ...await switchTo(HYPE, hypeRow.getByRole('button', { name: `Open ${HYPE}`, exact: true }),
+          'first_native_visit; explicitly quote-monitored, not native-depth warmth', 'ws_snapshot') };
+      requirePrimaryOnly(latest, HYPE);
+      ownershipGuard = nativeOwnership(latest);
+
       stage = 'explicit bounded 48-market quote stress';
       const selected = eligible.find(item => item.instrument_id === latest.selection.instrument_id);
-      const candidates = [selected, ...eligible.filter(item => item !== selected)].filter(Boolean).slice(0, 48);
+      const candidates = [selected, hypeSpot, ...eligible.filter(item => item !== selected && item !== hypeSpot)].slice(0, 48);
       const ids = candidates.map(item => item.instrument_id);
       requireThat(ids.length === 48 && new Set(ids).size === 48 && new Set(candidates.map(item => item.venue)).size === 4,
         'Catalog cannot supply 48 unique eligible identities across the four authored venues');
@@ -534,10 +715,13 @@ async function run() {
           && BigInt(row.touch.age_ns) < BigInt(latest.monitor.stale_ns)), '48 current quote rows admitted by the actual presentation stream');
       requireThat(JSON.stringify(nativeKeys(latest)) === JSON.stringify(keysBefore), 'Quote watch acquired or changed native depth subscriptions');
       summary.measurements.quote_stress = { eligible_catalog_count: eligible.length, instruments: 48, quote_readers: 4,
+        venue_instruments: Object.fromEntries([...new Set(candidates.map(item => item.venue))]
+          .map(venue => [venue, candidates.filter(item => item.venue === venue).length])),
         admission_ms: performance.now() - watchAt, native_before: nativeBefore, observation: await interval(1000) };
       requireThat(JSON.stringify(nativeKeys(latest)) === JSON.stringify(keysBefore)
         && latest.monitor.connections === 4 && latest.monitor.subscriptions === 48,
       'Active quote stress changed native ownership or exceeded its quote-reader contract');
+      ownershipGuard = null;
     }
     healthy();
     summary.measurements.total_observation_ms = performance.now() - launchedAt;
@@ -598,6 +782,8 @@ async function run() {
     summary.success = summary.errors.length === 0;
     latest = null;
     startupTouch = null;
+    quoteProbe = null;
+    ownershipGuard = null;
     process.off('SIGINT', stopForInterrupt);
     process.off('SIGTERM', stopForInterrupt);
     await writeFile(join(output, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
