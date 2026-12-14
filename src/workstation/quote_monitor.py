@@ -361,6 +361,162 @@ class QuoteMonitor:
         group.terminal = failure.terminal
         group.invalidate(failure.state, failure.reason)
 
+    async def _heartbeat_pause(self) -> None:
+        await asyncio.sleep(_HYPERLIQUID_HEARTBEAT_SECONDS)
+
+    async def _hyperliquid_stream(
+        self, socket: _Socket, protocol: QuoteProtocol, venue: str, group: _Group
+    ) -> _Failure:
+        activity = asyncio.Event()
+        failure: _Failure | None = None
+        cancelled: asyncio.CancelledError | None = None
+        sender: asyncio.Task[None] | None = None
+
+        def record(candidate: _Failure) -> None:
+            nonlocal failure
+            if failure is None:
+                failure = candidate
+                self._fault(group, candidate)
+            elif candidate.terminal and not failure.terminal:
+                # Concurrent receive/send failures describe one failed epoch.
+                # A provider refusal wins without charging another retry.
+                failure = candidate
+                group.terminal = True
+                group.invalidate(candidate.state, candidate.reason)
+
+        def completed(task: asyncio.Task[None]) -> None:
+            if not task.cancelled():
+                error = task.exception()
+                if error is not None:
+                    record(self._failure(error))
+                elif task is receiver:
+                    record(_Failure("connection_closed"))
+
+        def elapsed(task: asyncio.Task[None]) -> None:
+            if task.cancelled():
+                return
+            error = task.exception()
+            if error is not None:
+                record(self._failure(error))
+            elif sender is not None and (not sender.done() or not activity.is_set()):
+                # Invalidate at the deadline, before joining a blocked send.
+                record(self._failure(TimeoutError()))
+
+        receiver = asyncio.create_task(
+            self._receive(socket, protocol, venue, group, activity)
+        )
+        receiver.add_done_callback(completed)
+        timer = asyncio.create_task(self._heartbeat_pause())
+        timer.add_done_callback(elapsed)
+        tasks = {receiver, timer}
+        try:
+            while failure is None:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                if failure is not None:
+                    break
+                if receiver in done:
+                    raise asyncio.CancelledError
+                if sender is not None and sender in done:
+                    tasks.remove(sender)
+                if timer in done:
+                    tasks.remove(timer)
+                    activity.clear()
+                    # One shared ping. Require an inbound frame or pong by the
+                    # next tick, never count transport activity as fresh prices.
+                    sender = asyncio.create_task(socket.send('{"method":"ping"}'))
+                    sender.add_done_callback(completed)
+                    tasks.add(sender)
+                    timer = asyncio.create_task(self._heartbeat_pause())
+                    timer.add_done_callback(elapsed)
+                    tasks.add(timer)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+        except Exception as exc:
+            record(self._failure(exc))
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            try:
+                await join_owned(asyncio.gather(*tasks, return_exceptions=True))
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        # Completion callbacks observe real failures even when retirement races
+        # their delivery. Cancellation must not replace a classified refusal.
+        if failure is not None:
+            return failure
+        assert cancelled is not None
+        raise cancelled
+
+    async def _receive(
+        self,
+        socket: _Socket,
+        protocol: QuoteProtocol,
+        venue: str,
+        group: _Group,
+        activity: asyncio.Event | None = None,
+    ) -> None:
+        healthy_since: int | None = None
+        last_touch: int | None = None
+        async for payload in socket:
+            try:
+                self._messages += 1
+                size = (
+                    len(payload.encode("utf-8"))
+                    if isinstance(payload, str)
+                    else len(payload)
+                )
+                self._payload_bytes += size
+                if (
+                    not group.active
+                    or self._desired.get(venue) is not group
+                    or group.state != "waiting"
+                ):
+                    raise asyncio.CancelledError
+                if size > _MAX_PAYLOAD_BYTES:
+                    raise ValueError("quote payload exceeds size bound")
+                received_ns = self._clock_ns()
+                received_wall_ns = time.time_ns()
+                updates = protocol.consume(payload)
+                if activity is not None:
+                    activity.set()
+                touched = withdrawn = False
+                for update in updates:
+                    key = (update.instrument_id, update.lane)
+                    if update.values:
+                        group.observations[key] = _Observation(
+                            update, received_ns, received_wall_ns
+                        )
+                        if update.lane == "touch":
+                            touched = True
+                    else:
+                        # An explicit empty native touch clears prior
+                        # sides; it is not fresh price evidence.
+                        group.observations.pop(key, None)
+                        if update.lane == "touch":
+                            withdrawn = True
+                # Judge the whole frame before ending a failure
+                # streak: a withdrawal breaks continuity even when
+                # another row is usable. Independent quiet rows do
+                # not prevent sustained venue-level touch delivery.
+                if group.failures:
+                    if withdrawn:
+                        healthy_since = last_touch = None
+                    elif touched:
+                        if (
+                            healthy_since is None
+                            or last_touch is None
+                            or received_ns - last_touch >= self._stale_ns
+                        ):
+                            healthy_since = received_ns
+                        last_touch = received_ns
+                        if received_ns - healthy_since >= _STABLE_QUOTING_NS:
+                            group.failures = 0
+            finally:
+                del payload
+            # Buffered socket iterators need not yield on every frame.
+            await asyncio.sleep(0)
+
     async def _session(self, venue: str, group: _Group) -> _Failure:
         failure: _Failure | None = None
         try:
