@@ -9,8 +9,11 @@ synthetic, not recordings or evidence of live adapter verification.
 
 ## Identity and discovery
 
-Discovery reads `spotMeta` and `meta`. All listed default perpetuals, including
-BTC, ETH, SOL, HYPE and PURR when listed, and all metadata spot pairs are represented.
+Named catalog and display discovery use `metadata_only=True` and read only
+`spotMeta` and `meta`; they do not acquire analytical contexts as a metadata
+fallback. Ordinary discovery retains its historical fallback described below.
+All listed default perpetuals, including BTC, ETH, SOL, HYPE and PURR when listed,
+and all metadata spot pairs are represented.
 Delisted perpetuals retain delisted status. Data/execution access remain unknown
 until independently established; successful metadata retrieval alone is not a
 healthy book or permission to trade.
@@ -18,8 +21,13 @@ healthy book or permission to trade.
 Spot tokens are resolved by the `tokens` indices into `spotMeta.tokens`.
 `AssetIdentity.asset_id` includes the HyperCore `tokenId`, `native_token_id`
 retains the integer token index, and any metadata EVM contract address is retained
-without equating HyperCore and EVM assets. The spot instrument native asset ID is
-`10000 + universe.index`, not the token index. Native subscription symbols are
+without equating HyperCore and EVM assets. The official SDK declares optional
+string `evmContract`: this is a code contract, not an observed provider payload.
+The adapter accepts a string address of exactly `0x` plus 40 hexadecimal digits,
+and retains support for the `address` member of the existing object form.
+An address does not establish cross-chain equivalence. The spot instrument
+native asset ID is `10000 + universe.index`, not the token index.
+Native subscription symbols are
 `PURR/USDC` for pair zero and `@{index}` for other pairs. UBTC remains UBTC with its
 own token identity; the frontend alias BTC does not make it Bitcoin. Likewise,
 HYPE spot and HYPE perpetual remain different instruments. No equivalence or
@@ -31,9 +39,13 @@ denominates BTC, ETH, SOL and other ordinary default contracts in **USDT**; HYPE
 and PURR are the documented **USDC** exceptions. Quote identities are the canonical
 denomination (`USDT` or `USDC`), not invented HyperCore token mappings.
 Settlement independently resolves the exact native token from `collateralToken`,
-including its token ID, index, network and contract address. If `meta` omits that
-field, discovery requests `metaAndAssetCtxs` and uses its metadata instead.
-Unknown collateral references fail discovery rather than inventing a currency.
+including its token ID, index, network and contract address. In named catalog and
+display discovery, missing `collateralToken` fails closed without a
+`metaAndAssetCtxs` request. The official perpetual metadata documentation's
+example does not guarantee this field. Ordinary discovery
+(`metadata_only=False`) retains its historical `metaAndAssetCtxs` fallback when
+`meta` lacks `collateralToken`; that path is not permission to broaden named or
+display acquisition. Unresolved collateral fails closed, never guessed.
 
 The default contract multiplier is one underlying base unit, explicitly recorded
 with `contract_value_currency=base.asset_id` and `quantity_unit="base"`.
@@ -94,8 +106,8 @@ Use `SubscriptionKey.for_instrument(instrument, channel=...)` with these channel
 | --- | --- | --- | --- |
 | `book` | `l2Book` | `l2Book` | `BookUpdate(kind="snapshot")` |
 | `trades` | `trades` | None | `Trade` |
-| `reference` | `allMids` | `allMids` | `ReferencePrice(kind="mid")` |
-| `context` | `activeAssetCtx` | `metaAndAssetCtxs` / `spotMetaAndAssetCtxs` | `AssetContext` |
+| `reference` | `allMids` (deprecated) | `allMids` | `ReferencePrice(kind="mid")` |
+| `context` | `activeAssetCtx` (spot response: `activeSpotAssetCtx`) | `metaAndAssetCtxs` / `spotMetaAndAssetCtxs` | `AssetContext` |
 
 The default book is **slow20**, a bounded replacement of up to twenty levels per
 side, block-triggered at least about 0.5 seconds apart. Depth may be omitted or
@@ -111,7 +123,12 @@ locked, duplicate-price, off-lot, invalid-price and oversized books fail closed.
 The feed promises neither a sequence nor checksum; no delta or exact-event-flow
 capability is advertised. Central `event_ofi` eligibility therefore rejects it.
 Snapshot-difference analytics must remain separately labeled estimates.
+The newer incremental `l2` channel is distinct from `l2Book` and is unsupported;
+it is not silently selected or interpreted as replacement snapshots.
 
+Fast5 is implemented and covered by authored inputs, but its `fast` option is
+not listed in the current official WebSocket subscription documentation. It is
+not a documented current-feed capability or live-verified promise.
 Explicit fast selection is `depth=5, aggregation=(("fast", "true"),)`. Depth may
 also be omitted with `fast=true`, in which case reconstruction resolves it to
 five while retaining the omitted-depth physical key. Fast book coverage is five
@@ -160,16 +177,23 @@ history; deduplication does not fill a disconnect gap.
 
 ## Non-executable references and context
 
-`allMids` emits only a labeled reference for the selected exact native coin. The
-venue may substitute the last trade when a book is empty; it is never a bid or
-ask and does not make a reducer executable or synchronized. No exchange timestamp
-is invented for untimed references or context.
+WebSocket `allMids` is deprecated in the current official documentation; the
+implemented reference path still uses it. The display's optional **Add context**
+acquires this reference topic in addition to analytical `activeAssetCtx`; it is
+not a lightweight quote watch. `allMids` emits only a labeled reference for the
+selected exact native coin. The venue may substitute the last trade when a book
+is empty; it is never a bid or ask and does not make a reducer executable or
+synchronized. No exchange timestamp is invented for untimed references or context.
 Reference prices use the corrected instrument quote currency. Context mark/oracle
 prices inherit that same denomination through the envelope's immutable instrument
 metadata version; neither values nor funding rates undergo a stablecoin conversion.
 
-Perpetual `activeAssetCtx` and Info contexts retain mark, oracle, signed funding
-rate with the actual **one-hour interval**, and open interest in **base units**.
+Analytical context subscribes to `activeAssetCtx` for either market type; spot
+responses use `activeSpotAssetCtx`. Both WebSocket response schemas contain
+`coin` and `ctx`, not an exchange `time`; no venue timestamp is fabricated from
+receive time. Perpetual `activeAssetCtx` and Info contexts retain mark, oracle,
+signed funding rate with the actual **one-hour interval**, and open interest
+in **base units**.
 The raw `funding` value is preserved unchanged: no division/multiplication by
 eight and no annualization. The official formula is described on an eight-hour
 basis, with hourly payments at one eighth of that computed rate. The Info context
@@ -183,6 +207,24 @@ prices, and are not subjected to book tick constraints. Spot context is distinct
 mark only in the current normalized model, without fabricated oracle, funding or
 open interest; perpetual-only fields on a spot context are rejected. Capabilities
 reflect this distinction. Neither context nor references mutate the book.
+
+### Display quote lane and keepalive
+
+The separate [display quote monitor](live-display/README.md#hyperliquid-scope-and-operator-note)
+uses `bbo` and `activeAssetCtx` for both spot and perpetuals, not full analytical depth.
+`bbo` requires venue `time` and two nullable sides; each present side has
+`n`, `px` and `sz`. A null side stays absent: no last/mark substitute or fake
+two-sided midpoint is produced. Untimed context retains receive-clock provenance,
+not invented exchange time; context and touch freshness remain independent.
+
+The server may close a connection after 60 seconds without sending a message
+to the client. To keep quiet subscriptions open, the shared quote connection
+sends `{"method":"ping"}` every 30 seconds, charged to the existing message and
+payload budgets. A stalled send or a full interval without a valid inbound
+message after a ping consumes the ordinary recovery allowance.
+`{"channel":"pong"}`, acknowledgements and keepalive traffic are transport
+controls only: they add no market observations and refresh no quote or context.
+These controls do not expand connection, retry or acquisition authority.
 
 ### Observed OI/funding history and financial gates
 
@@ -216,7 +258,9 @@ exclusions.
 
 ## Sources and verification boundary
 
-- [Official subscriptions and wire types](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions)
+- [Official subscriptions and wire types](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions.md)
+- [Official timeouts and heartbeats](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/timeouts-and-heartbeats.md)
+- [Official Python SDK token schema at the reviewed revision](https://github.com/hyperliquid-dex/hyperliquid-python-sdk/blob/8d8e554faf30b53be91deb69679aba4ee8cdf626/hyperliquid/utils/types.py#L19-L32)
 - [Official Info endpoint, coin names and UBTC remapping](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint)
 - [Perpetual metadata and contexts](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals)
 - [Spot metadata and contexts](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/spot)
