@@ -123,10 +123,28 @@ def validate_quote_instrument(instrument: Instrument) -> bool:
         }[instrument.venue]
         if re.fullmatch(pattern, symbol, re.ASCII) is None:
             raise ValueError("invalid native quote symbol")
-    if instrument.venue == "coinbase" and symbol.endswith("-USDC"):
-        # Unified-book aliases do not identify independent native liquidity.
-        # Distinct exceptions require a separately documented admission.
-        raise ValueError("unsupported Coinbase unified alias")
+    if instrument.venue == "coinbase":
+        base, quote = symbol.split("-")
+        if (
+            instrument.native_asset_id != symbol
+            or instrument.base.ticker != base
+            or instrument.quote.ticker != quote
+            or instrument.base.native_token_id not in (None, base)
+            or instrument.quote.native_token_id not in (None, quote)
+        ):
+            raise ValueError("invalid Coinbase native metadata identity")
+        if symbol.endswith("-USDC"):
+            # Advanced public channels mirror USD books except these two
+            # documented distinct products. Require native currency metadata,
+            # not ticker equivalence, before admitting either exception.
+            # https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-endpoints.md
+            if symbol not in ("USDT-USDC", "EURC-USDC"):
+                raise ValueError("unsupported Coinbase unified alias")
+            if (
+                instrument.base.native_token_id != base
+                or instrument.quote.native_token_id != quote
+            ):
+                raise ValueError("Coinbase distinct product metadata unavailable")
     return (
         instrument.status == "active"
         and instrument.data_access not in ("blocked", "unsupported")

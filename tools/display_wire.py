@@ -23,7 +23,10 @@ from tools.display_prices import base_price, price_step
 
 
 _PERIOD = 0.25
-_MAX_LANES = 96
+# Physical quote sockets carry the union of up to four owners. The display
+# service, not this native wire fixture, enforces each owner's 48-watch limit.
+_MAX_SYMBOLS = 64
+_MAX_LANES = 2 * _MAX_SYMBOLS
 
 
 def _wire(value: object) -> str:
@@ -130,7 +133,7 @@ class _Market:
     def symbols(self, values) -> list[str]:
         if (
             not isinstance(values, list)
-            or not 1 <= len(values) <= 48
+            or not 1 <= len(values) <= _MAX_SYMBOLS
             or any(not isinstance(symbol, str) for symbol in values)
             or len(set(values)) != len(values)
             or any(symbol not in self.instruments for symbol in values)
@@ -267,7 +270,7 @@ class _Market:
         streams = request["params"]
         if (
             not isinstance(streams, list)
-            or not 1 <= len(streams) <= 48
+            or not 1 <= len(streams) <= _MAX_SYMBOLS
             or any(not isinstance(stream, str) for stream in streams)
             or len(set(streams)) != len(streams)
         ):
@@ -649,7 +652,13 @@ class _Market:
                 }
             )
         else:
-            ctx = {"markPx": str(middle)}
+            # Native context has no exchange timestamp. Preserve the documented
+            # quote-denominated rolling volume as an exact nonnegative string.
+            ctx = {
+                "markPx": str(middle),
+                "prevDayPx": str(middle - step),
+                "dayNtlVlm": "1234567.890000",
+            }
             # Adapter context requires its complete native context; only the
             # separately multiplexed quote lane exercises optional-field updates.
             quote_context = ("bbo", lane.symbol) in self.lanes
@@ -707,7 +716,7 @@ async def serve_market(socket, venue: str, instruments: dict[str, Instrument]) -
     """Serve requested native lanes until peer close; never contact a provider."""
     if (
         venue not in ("kraken", "coinbase", "binance-us", "hyperliquid")
-        or not 1 <= len(instruments) <= 48
+        or not 1 <= len(instruments) <= _MAX_SYMBOLS
         or any(
             symbol != instrument.native_symbol
             or instrument.venue != venue

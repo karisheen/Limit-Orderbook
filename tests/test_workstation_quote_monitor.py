@@ -53,6 +53,17 @@ class Socket:
         self.ping_finished = asyncio.Event()
         self.ping_error: Exception | None = None
         self.ping_cancel_error: Exception | None = None
+        self.blocked_subscription: int | None = None
+        self.subscription_count = 0
+        self.subscribing = asyncio.Event()
+        self.allow_subscription = asyncio.Event()
+        self.allow_subscription.set()
+        self.subscription_cancelled = asyncio.Event()
+        self.allow_subscription_cleanup = asyncio.Event()
+        self.allow_subscription_cleanup.set()
+        self.subscription_finished = asyncio.Event()
+        self.subscription_error: Exception | None = None
+        self.subscription_cancel_error: Exception | None = None
 
     async def __aenter__(self) -> "Socket":
         self.entered.set()
@@ -82,6 +93,22 @@ class Socket:
                 raise
             finally:
                 self.ping_finished.set()
+        else:
+            self.subscription_count += 1
+            if self.subscription_count == self.blocked_subscription:
+                self.subscribing.set()
+                try:
+                    await self.allow_subscription.wait()
+                    if self.subscription_error is not None:
+                        raise self.subscription_error
+                except asyncio.CancelledError:
+                    self.subscription_cancelled.set()
+                    await self.allow_subscription_cleanup.wait()
+                    if self.subscription_cancel_error is not None:
+                        raise self.subscription_cancel_error
+                    raise
+                finally:
+                    self.subscription_finished.set()
 
     def __aiter__(self) -> "Socket":
         return self
@@ -165,6 +192,8 @@ async def running(*, stale_ns=100):
                 socket.allow_close.set()
                 socket.allow_ping.set()
                 socket.allow_ping_cleanup.set()
+                socket.allow_subscription.set()
+                socket.allow_subscription_cleanup.set()
             await monitor.close()
 
 
@@ -196,13 +225,23 @@ def instrument(symbol: str = "BTC", *, venue: str = "kraken") -> Instrument:
         venue=venue,
         api_family=families[venue],
         native_symbol=native,
-        base=AssetIdentity(AssetId(symbol), symbol),
-        quote=AssetIdentity(AssetId(quote), quote),
+        base=AssetIdentity(
+            AssetId(symbol),
+            symbol,
+            native_token_id=symbol if venue == "coinbase" else None,
+        ),
+        quote=AssetIdentity(
+            AssetId(quote),
+            quote,
+            native_token_id=quote if venue == "coinbase" else None,
+        ),
         tick_size=Decimal("0.01"),
         lot_size=Decimal("0.01"),
         market_type=market,
         dex_namespace="default" if venue == "hyperliquid" else None,
-        native_asset_id="0" if venue == "hyperliquid" else None,
+        native_asset_id=(
+            "0" if venue == "hyperliquid" else native if venue == "coinbase" else None
+        ),
         settlement=(
             AssetIdentity(AssetId("USDC"), "USDC") if venue == "hyperliquid" else None
         ),
@@ -470,6 +509,296 @@ async def test_context_freshness_is_independent_and_never_substitutes_for_touch(
         assert row(monitor)["state"] == "stale"
         assert row(monitor)["touch"] is None
         assert row(monitor)["context"]["mark"] == "102.00"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_subscription", [2, 5, 96])
+async def test_hyperliquid_large_union_receives_and_expires_during_paced_startup(
+    monkeypatch, blocked_subscription
+):
+    members = tuple(
+        instrument(symbol, venue="hyperliquid")
+        for symbol in ("BTC", *(f"COIN{index:02}" for index in range(47)))
+    )
+    timer = HeartbeatTimer()
+    async with running() as (monitor, factory, clock):
+        monkeypatch.setattr(monitor, "_heartbeat_pause", timer.pause)
+        socket = factory.plan()
+        socket.blocked_subscription = blocked_subscription
+        socket.allow_subscription.clear()
+        await monitor.replace("desk", members)
+        await factory.ready()
+        await socket.subscribing.wait()
+        deadline = await timer.ready()
+        await monitor.replace("peer", (members[0],))
+        assert socket.subscription_count == blocked_subscription
+        assert all(item["state"] == "waiting" for item in rows(monitor))
+
+        await socket.publish(hyperliquid_bbo())
+        initial = row(monitor, "peer")
+        assert initial["state"] == "current"
+        assert initial["touch"]["age_ns"] == "0"
+        assert all(item["touch"] is None for item in rows(monitor)[1:])
+        # Acknowledgements, including a later member, are not observations.
+        await socket.publish(
+            {
+                "channel": "subscriptionResponse",
+                "data": {
+                    "method": "subscribe",
+                    "subscription": {
+                        "type": "bbo",
+                        "coin": members[-1].native_symbol,
+                    },
+                },
+            }
+        )
+        assert all(item["state"] == "waiting" for item in rows(monitor)[1:])
+        clock.now += 99
+        assert row(monitor, "peer")["touch"]["age_ns"] == "99"
+        clock.now += 1
+        assert row(monitor, "peer")["state"] == "stale"
+        assert row(monitor, "peer")["touch"] is None
+        assert not socket.subscription_finished.is_set()
+
+        # Keepalive is already owned exactly once while later sends are paced.
+        deadline.set_result(None)
+        await socket.pinging.wait()
+        deadline = await timer.ready()
+        await socket.publish({"channel": "pong"})
+        assert socket.sent.count('{"method":"ping"}') == 1
+        assert row(monitor, "peer")["state"] == "stale"
+        socket.allow_subscription.set()
+        await socket.subscription_finished.wait()
+        await turn()
+        assert socket.subscription_count == 96
+        assert row(monitor, "peer")["state"] == "stale"
+        assert row(monitor, "peer")["epoch"] == initial["epoch"]
+        assert monitor.snapshot("desk")["attempts"] == 1
+        assert monitor.snapshot("desk")["connections"] == 1
+        await monitor.release("desk")
+        # The changed union retires the old receiver and heartbeat together.
+        assert socket.closed.is_set()
+        assert deadline.cancelled()
+        fresh = await factory.ready()
+        assert row(monitor, "peer")["touch"] is None
+        await fresh.publish(hyperliquid_bbo())
+        assert row(monitor, "peer")["state"] == "current"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_subscription", [1, 2, 5])
+@pytest.mark.parametrize("withdraw", [False, True])
+async def test_hyperliquid_blocked_subscription_retirement_joins_before_replacement(
+    monkeypatch, blocked_subscription, withdraw
+):
+    members = tuple(
+        instrument(symbol, venue="hyperliquid") for symbol in ("BTC", "ETH", "SOL")
+    )
+    timer = HeartbeatTimer()
+    async with running() as (monitor, factory, _):
+        monkeypatch.setattr(monitor, "_heartbeat_pause", timer.pause)
+        socket = factory.plan()
+        socket.blocked_subscription = blocked_subscription
+        socket.allow_subscription.clear()
+        socket.allow_subscription_cleanup.clear()
+        socket.allow_close.clear()
+        await monitor.replace("desk", members)
+        assert await factory.started.get() is socket
+        await socket.subscribing.wait()
+        deadline = None
+        if blocked_subscription > 1:
+            await socket.reading.wait()
+            deadline = await timer.ready()
+            await socket.publish(hyperliquid_bbo())
+            assert rows(monitor)[0]["state"] == "current"
+        else:
+            assert not socket.reading.is_set()
+            assert all(item["state"] == "connecting" for item in rows(monitor))
+        epoch = rows(monitor)[0]["epoch"]
+        ingress = monitor.snapshot("desk")["messages"]
+        mutation = asyncio.create_task(
+            monitor.release("desk")
+            if withdraw
+            else monitor.replace("desk", (members[1],))
+        )
+        await socket.subscription_cancelled.wait()
+        assert not socket.subscription_finished.is_set()
+        assert not socket.closing.is_set()
+        assert all(item["touch"] is None for item in rows(monitor))
+        if deadline is not None:
+            assert deadline.cancelled()
+        # Queued old-epoch input cannot revive a retired or still-unsent row.
+        socket.incoming.put_nowait((json.dumps(hyperliquid_bbo()), None))
+        mutation.cancel()
+        await turn()
+        assert not mutation.done()
+        assert monitor.snapshot("desk")["messages"] == ingress
+        socket.allow_subscription_cleanup.set()
+        await socket.closing.wait()
+        assert socket.subscription_finished.is_set()
+        assert socket.subscription_count == blocked_subscription
+        assert not socket.closed.is_set()
+        socket.allow_close.set()
+        with pytest.raises(asyncio.CancelledError):
+            await mutation
+        assert socket.closed.is_set()
+        if withdraw:
+            assert rows(monitor) == []
+            assert monitor.snapshot("desk")["connections"] == 0
+        else:
+            fresh = await factory.ready()
+            assert fresh is not socket
+            assert row(monitor)["epoch"] > epoch
+            assert row(monitor)["instrument_id"] == members[1].instrument_id
+            assert row(monitor)["touch"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_subscription", [1, 2, 5])
+async def test_hyperliquid_subscription_refusal_aborts_remaining_startup(
+    monkeypatch, blocked_subscription
+):
+    members = tuple(
+        instrument(symbol, venue="hyperliquid") for symbol in ("BTC", "ETH", "SOL")
+    )
+    timer = HeartbeatTimer()
+    async with running() as (monitor, factory, _):
+        monkeypatch.setattr(monitor, "_heartbeat_pause", timer.pause)
+        socket = factory.plan()
+        socket.blocked_subscription = blocked_subscription
+        socket.allow_subscription.clear()
+        socket.allow_close.clear()
+        socket.subscription_error = PublicTransportError("blocked", status=403)
+        await monitor.replace("desk", members)
+        assert await factory.started.get() is socket
+        await socket.subscribing.wait()
+        deadline = None
+        if blocked_subscription > 1:
+            deadline = await timer.ready()
+            await socket.publish(hyperliquid_bbo())
+        socket.allow_subscription.set()
+        await socket.closing.wait()
+        assert socket.subscription_count == blocked_subscription
+        assert all(
+            item["state"] == "blocked"
+            and item["reason"] == "blocked"
+            and item["touch"] is None
+            for item in rows(monitor)
+        )
+        if deadline is not None:
+            assert deadline.cancelled()
+        socket.allow_close.set()
+        await socket.closed.wait()
+        await monitor.replace("peer", (members[0],))
+        await monitor.replace("desk", (members[1],))
+        assert monitor.snapshot("desk")["attempts"] == 1
+        assert monitor.snapshot("desk")["connections"] == 0
+        assert row(monitor, "peer")["state"] == "blocked"
+        assert row(monitor)["state"] == "blocked"
+        await monitor.release("desk")
+        await monitor.release("peer")
+        await monitor.replace("desk", (members[0],))
+        await factory.ready()
+        assert row(monitor)["state"] == "waiting"
+        assert row(monitor)["touch"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_refusal", [False, True])
+async def test_hyperliquid_startup_refusal_wins_during_subscription_cleanup(
+    monkeypatch, late_refusal
+):
+    btc, eth = (instrument(symbol, venue="hyperliquid") for symbol in ("BTC", "ETH"))
+    timer = HeartbeatTimer()
+    async with running() as (monitor, factory, _):
+        monkeypatch.setattr(monitor, "_heartbeat_pause", timer.pause)
+        socket = factory.plan()
+        socket.blocked_subscription = 2
+        socket.allow_subscription.clear()
+        socket.allow_subscription_cleanup.clear()
+        if late_refusal:
+            socket.subscription_cancel_error = PublicTransportError(
+                "blocked", status=403
+            )
+        await monitor.replace("desk", (btc, eth))
+        await factory.ready()
+        await socket.subscribing.wait()
+        deadline = await timer.ready()
+        await socket.publish(hyperliquid_bbo())
+        socket.incoming.put_nowait(
+            (
+                OSError("private-receive-failure")
+                if late_refusal
+                else '{"channel":"error","data":"private-refusal"}',
+                None,
+            )
+        )
+        await socket.subscription_cancelled.wait()
+        assert rows(monitor)[0]["reason"] == (
+            "network_error" if late_refusal else "blocked"
+        )
+        assert all(item["touch"] is None for item in rows(monitor))
+        assert not socket.closing.is_set()
+        await monitor.replace("peer", (btc,))
+        # Change the union without releasing the venue's final lease.
+        replacement = asyncio.create_task(
+            monitor.replace("desk", (eth, instrument("SOL", venue="hyperliquid")))
+        )
+        await turn()
+        assert not replacement.done()
+        socket.allow_subscription_cleanup.set()
+        await replacement
+        assert socket.closed.is_set()
+        assert deadline.cancelled()
+        assert socket.subscription_count == 2
+        for owner in ("desk", "peer"):
+            assert all(
+                item["state"] == "blocked"
+                and item["reason"] == "blocked"
+                and item["touch"] is None
+                for item in rows(monitor, owner)
+            )
+        assert monitor.snapshot("desk")["attempts"] == 1
+        assert monitor.snapshot("desk")["connections"] == 0
+
+
+@pytest.mark.asyncio
+async def test_hyperliquid_concurrent_startup_faults_charge_one_retry_per_epoch(
+    monkeypatch,
+):
+    btc = instrument(venue="hyperliquid")
+    timer = HeartbeatTimer()
+    async with running() as (monitor, factory, _):
+        monkeypatch.setattr(monitor, "_heartbeat_pause", timer.pause)
+        for _ in range(4):
+            socket = factory.plan()
+            socket.blocked_subscription = 2
+            socket.allow_subscription.clear()
+            socket.subscription_cancel_error = OSError("private-send-failure")
+            socket.allow_close.clear()
+        await monitor.replace("desk", (btc,))
+        for attempt in range(4):
+            socket = await factory.ready()
+            await socket.subscribing.wait()
+            deadline = await timer.ready()
+            await socket.publish(hyperliquid_bbo())
+            socket.incoming.put_nowait((OSError("private-receive-failure"), None))
+            await socket.closing.wait()
+            assert socket.subscription_cancelled.is_set()
+            assert socket.subscription_finished.is_set()
+            assert deadline.cancelled()
+            failed = row(monitor)
+            assert failed["state"] == ("unavailable" if attempt == 3 else "recovering")
+            assert failed["reason"] == (
+                "retry_exhausted:network_error" if attempt == 3 else "network_error"
+            )
+            assert failed["touch"] is None
+            assert monitor.snapshot("desk")["attempts"] == attempt + 1
+            socket.allow_close.set()
+            await socket.closed.wait()
+        await monitor.replace("desk", (btc, instrument("ETH", venue="hyperliquid")))
+        assert monitor.snapshot("desk")["attempts"] == 4
+        assert all(item["state"] == "unavailable" for item in rows(monitor))
 
 
 @pytest.mark.asyncio

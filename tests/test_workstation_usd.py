@@ -12,6 +12,7 @@ from src.workstation.adapters.base import parse_rfc3339_ns, wrap_decoded
 from src.workstation.adapters.coinbase import CoinbaseAdapter, CoinbaseReducer
 from src.workstation.adapters.kraken import KrakenAdapter, kraken_checksum
 from src.workstation.book import BookCheckpoint, BookReducer, Level
+from src.workstation.display_transport import DisplayTransport
 from src.workstation.events import (
     BookUpdate,
     ChecksumInfo,
@@ -33,6 +34,8 @@ from src.workstation.instruments import (
 )
 from src.workstation.precision import exact_json_loads
 from src.workstation.quality import ClockReading, evaluate
+from src.workstation.quote_protocol import validate_quote_instrument
+from src.workstation.transport import PublicTransportError
 from src.workstation.wire import dumps, loads
 
 
@@ -1354,6 +1357,214 @@ def test_coinbase_discovery_native_advanced_metadata_and_pagination(monkeypatch)
     catalog = InstrumentCatalog()
     catalog.apply_metadata(snapshot)
     catalog.apply_metadata(asyncio.run(CoinbaseAdapter().discover()))
+
+
+def _coinbase_listing(base="BTC", quote="USD", **fields):
+    return {
+        "product_id": f"{base}-{quote}",
+        "product_type": "SPOT",
+        "base_currency_id": base,
+        "quote_currency_id": quote,
+        "price_increment": "0.000001",
+        "base_increment": "0.00000001",
+        "base_min_size": "0.00000001",
+        "base_max_size": "1000000",
+        "quote_min_size": "0",
+        "quote_max_size": "1000000",
+        "status": "online",
+        **fields,
+    }
+
+
+async def _display_coinbase_discover():
+    transport = DisplayTransport(("coinbase",))
+    try:
+        with transport.http_scope():
+            return await CoinbaseAdapter().discover()
+    finally:
+        await transport.close()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"base_currency_id": "ETH"},
+        {"quote_currency_id": "USDC"},
+        {"price_increment": "NaN"},
+        {"price_increment": "0"},
+        {"base_increment": "-1"},
+        {"trading_disabled": "false"},
+        {"alias": False},
+    ],
+)
+def test_coinbase_display_rejected_metadata_row_does_not_poison_valid_listing(
+    monkeypatch, fault
+):
+    from src.workstation.adapters import coinbase
+
+    async def fetch(request):
+        return json.dumps(
+            {
+                "products": [
+                    _coinbase_listing(**fault),
+                    _coinbase_listing("EURC", "USDC"),
+                ],
+                "pagination": {"has_next": False},
+            }
+        ).encode()
+
+    monkeypatch.setattr(coinbase, "fetch_public", fetch)
+    snapshot = asyncio.run(_display_coinbase_discover())
+    assert [item.native_symbol for item in snapshot.instruments] == ["EURC-USDC"]
+    assert validate_quote_instrument(snapshot.instruments[0])
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"status": "offline"},
+        {"status": "delisted"},
+        {"status": "unexpected"},
+        {"status": None},
+        {"status": True},
+        {"is_disabled": True},
+        {"trading_disabled": True},
+        {"cancel_only": True},
+        {"view_only": True},
+        {"alias": "USDT-USD"},
+    ],
+)
+def test_coinbase_display_unavailable_distinct_product_cannot_acquire_quotes(fields):
+    item = CoinbaseAdapter()._metadata_instrument(
+        _coinbase_listing("USDT", "USDC", **fields), "authored", 1, True
+    )
+    assert not validate_quote_instrument(item)
+
+
+def test_coinbase_metadata_offset_advances_by_returned_rows(monkeypatch):
+    from src.workstation.adapters import coinbase
+
+    requests = []
+
+    async def fetch(request):
+        requests.append(request.endpoint_id)
+        return json.dumps(
+            {
+                "products": [_coinbase_listing("BTC" if len(requests) == 1 else "ETH")],
+                "pagination": {"has_next": len(requests) == 1},
+            }
+        ).encode()
+
+    monkeypatch.setattr(coinbase, "fetch_public", fetch)
+    snapshot = asyncio.run(CoinbaseAdapter().discover())
+    assert "offset=0" in requests[0] and "offset=1" in requests[1]
+    assert [item.native_symbol for item in snapshot.instruments] == [
+        "BTC-USD",
+        "ETH-USD",
+    ]
+
+
+@pytest.mark.parametrize("fault", ["cursor", "duplicate", "empty", "invalid_next"])
+def test_coinbase_metadata_rejects_nonprogressing_or_invalid_pages(monkeypatch, fault):
+    from src.workstation.adapters import coinbase
+
+    calls = 0
+
+    async def fetch(request):
+        nonlocal calls
+        calls += 1
+        rows = [
+            _coinbase_listing("BTC" if calls == 1 or fault == "duplicate" else "ETH")
+        ]
+        pagination = {"has_next": True, "next_cursor": "same"}
+        if fault == "empty":
+            rows = []
+        elif fault == "invalid_next":
+            pagination["has_next"] = "false"
+        return json.dumps({"products": rows, "pagination": pagination}).encode()
+
+    monkeypatch.setattr(coinbase, "fetch_public", fetch)
+    with pytest.raises(ValueError):
+        asyncio.run(CoinbaseAdapter().discover())
+    assert calls == (1 if fault in ("empty", "invalid_next") else 2)
+
+
+@pytest.mark.parametrize("last_count", [96, 97])
+def test_coinbase_display_metadata_bounds_do_not_limit_ordinary_discovery(
+    monkeypatch, last_count
+):
+    from src.workstation.adapters import coinbase
+
+    calls = 0
+
+    async def fetch(request):
+        nonlocal calls
+        start = calls * 1000
+        calls += 1
+        count = last_count if calls == 5 else 1000
+        return json.dumps(
+            {
+                "products": [
+                    _coinbase_listing(f"ASSET{index}")
+                    for index in range(start, start + count)
+                ],
+                "pagination": {"has_next": calls < 5},
+            }
+        ).encode()
+
+    monkeypatch.setattr(coinbase, "fetch_public", fetch)
+
+    if last_count == 97:
+        with pytest.raises(ValueError, match="capacity"):
+            asyncio.run(_display_coinbase_discover())
+    else:
+        snapshot = asyncio.run(_display_coinbase_discover())
+        assert len(snapshot.instruments) == 4096
+        assert snapshot.instruments[-1].native_symbol == "ASSET4095-USD"
+    assert calls == 5
+    calls = 0
+    snapshot = asyncio.run(CoinbaseAdapter().discover())
+    assert len(snapshot.instruments) == 4000 + last_count
+
+
+@pytest.mark.parametrize(
+    ("extra", "error"),
+    [
+        ({"error": "UNAUTHORIZED"}, PublicTransportError),
+        ({"success": False}, PublicTransportError),
+        ({"pagination": []}, ValueError),
+        ({"pagination": {"has_next": None}}, ValueError),
+        ({"products": {"BTC-USD": {}}}, ValueError),
+        ({"products": [_coinbase_listing(), _coinbase_listing()]}, ValueError),
+    ],
+)
+def test_coinbase_display_refusal_and_ambiguous_envelopes_fail_closed(
+    monkeypatch, extra, error
+):
+    from src.workstation.adapters import coinbase
+
+    async def fetch(request):
+        return json.dumps({"products": [_coinbase_listing()], **extra}).encode()
+
+    monkeypatch.setattr(coinbase, "fetch_public", fetch)
+    with pytest.raises(error):
+        asyncio.run(_display_coinbase_discover())
+
+
+def test_coinbase_display_page_byte_limit_precedes_metadata_accumulation(monkeypatch):
+    from src.workstation.adapters import coinbase
+
+    payload = json.dumps({"products": [_coinbase_listing()]}).encode()
+    payload += b" " * (8 * 1024 * 1024 + 1 - len(payload))
+
+    async def fetch(request):
+        return payload
+
+    monkeypatch.setattr(coinbase, "fetch_public", fetch)
+    with pytest.raises(ValueError, match="size exceeded"):
+        asyncio.run(_display_coinbase_discover())
+    snapshot = asyncio.run(CoinbaseAdapter().discover())
+    assert snapshot.instruments[0].native_symbol == "BTC-USD"
 
 
 @pytest.mark.parametrize("adapter", [KrakenAdapter(), CoinbaseAdapter()])

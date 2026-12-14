@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from src.workstation.adapters.coinbase import CoinbaseAdapter
 from src.workstation.adapters.hyperliquid import HyperliquidAdapter
 from src.workstation.instruments import (
     Instrument,
@@ -56,7 +57,7 @@ def _instrument(venue: str, base: str = "BTC", quote: str = "USD") -> Instrument
         "coinbase": f"{base}-{quote}",
         "binance-us": f"{base}{quote}",
     }[venue]
-    return synthetic_instrument(
+    instrument = synthetic_instrument(
         venue=venue,
         base=base,
         quote=quote,
@@ -67,6 +68,13 @@ def _instrument(venue: str, base: str = "BTC", quote: str = "USD") -> Instrument
         native_asset_id=symbol,
         instrument_id=InstrumentId(f"{venue}:{family}:spot:{symbol}"),
     )
+    if venue == "coinbase":
+        instrument = replace(
+            instrument,
+            base=replace(instrument.base, native_token_id=base),
+            quote=replace(instrument.quote, native_token_id=quote),
+        )
+    return instrument
 
 
 def _message(venue: str, **fields: Any) -> dict[str, Any]:
@@ -349,7 +357,7 @@ def test_explicit_refusals_are_blocked_not_empty_quotes(
 
 
 @pytest.mark.parametrize("venue", VENUES)
-@pytest.mark.parametrize("status", ["suspended", "delisted", "unavailable"])
+@pytest.mark.parametrize("status", ["suspended", "delisted", "unavailable", "unknown"])
 def test_inactive_metadata_is_refused(venue: str, status: str):
     with pytest.raises(ValueError):
         QuoteProtocol((replace(_instrument(venue), status=status),))
@@ -360,6 +368,131 @@ def test_inactive_metadata_is_refused(venue: str, status: str):
 def test_denied_metadata_is_refused(venue: str, access: str):
     with pytest.raises(ValueError):
         QuoteProtocol((replace(_instrument(venue), data_access=access),))
+
+
+@pytest.mark.parametrize("base", ["USDT", "EURC"])
+def test_coinbase_distinct_usdc_products_require_native_nonalias_metadata(base):
+    row = {
+        "product_id": f"{base}-USDC",
+        "base_currency_id": base,
+        "quote_currency_id": "USDC",
+        "price_increment": "0.000001",
+        "base_increment": "0.00000001",
+        "base_min_size": "0.00000001",
+        "base_max_size": "1000000",
+        "quote_min_size": "0",
+        "quote_max_size": "1000000",
+        "status": "online",
+        "alias": "",
+    }
+    adapter = CoinbaseAdapter()
+    item = adapter._metadata_instrument(row, "authored", 1, True)
+    protocol = QuoteProtocol((item,))
+    (update,) = _decode(
+        protocol,
+        _message(
+            "coinbase",
+            product_id=f"{base}-USDC",
+            best_bid="0.999999",
+            best_ask="1.000001",
+            price="1",
+        ),
+    )
+    assert update.instrument_id == f"coinbase:advanced-trade:spot:{base}-USDC"
+    assert update.values["spread"] == "0.000002"
+    assert update.values["mid"] == "1.000000"
+    for bad in (
+        replace(item, native_asset_id=f"{base}-USD"),
+        replace(item, base=replace(item.base, native_token_id=None)),
+        replace(item, base=replace(item.base, native_token_id="BTC")),
+        replace(item, quote=replace(item.quote, native_token_id="USD")),
+        replace(item, quote=replace(item.quote, ticker="USD")),
+        adapter._metadata_instrument(
+            {**row, "alias": f"{base}-USD"}, "authored", 1, True
+        ),
+    ):
+        with pytest.raises(ValueError):
+            QuoteProtocol((bad,))
+
+
+@pytest.mark.parametrize("base", ["BTC", "ETH", "SOL", "HYPE"])
+def test_coinbase_other_usdc_products_remain_refused_without_alias_flag(base):
+    item = _instrument("coinbase", base, "USDC")
+    item = replace(
+        item,
+        base=replace(item.base, native_token_id=base),
+        quote=replace(item.quote, native_token_id="USDC"),
+    )
+    with pytest.raises(ValueError, match="unified alias"):
+        QuoteProtocol((item,))
+
+
+@pytest.mark.parametrize(
+    ("base", "quote"), [("DOGE", "EUR"), ("PEPE", "USDT"), ("ETH", "BTC")]
+)
+def test_coinbase_broad_non_usd_quotes_keep_exact_native_identity(base, quote):
+    item = _instrument("coinbase", base, quote)
+    protocol = QuoteProtocol((item,))
+    (update,) = _decode(protocol, _message("coinbase", product_id=f"{base}-{quote}"))
+    assert update.instrument_id == f"coinbase:advanced-trade:spot:{base}-{quote}"
+    assert update.values["bid_size"] == "0.12345"
+    assert update.values["spread"] == "2"
+
+
+def test_hyperliquid_scaled_native_name_is_not_remapped_to_another_asset():
+    snapshot = HyperliquidAdapter().parse_metadata(
+        {
+            "collateralToken": 0,
+            "universe": [{"name": "kPEPE", "szDecimals": 0}],
+        },
+        {
+            "tokens": [
+                {"name": "USDC", "index": 0, "tokenId": "0x01", "szDecimals": 8}
+            ],
+            "universe": [],
+        },
+        fetch_wall_ns=1,
+        payload_hash="authored-scaled-name",
+    )
+    (item,) = snapshot.instruments
+    assert item.base.asset_id == "kPEPE"
+    assert item.base.reference_asset_id is None
+    assert item.reference_multiplier is None
+    protocol = QuoteProtocol((item,))
+    (update,) = _decode(
+        protocol,
+        _message(
+            "hyperliquid",
+            coin="kPEPE",
+            bbo=[
+                {"px": "100", "sz": "1", "n": 1},
+                {"px": "102", "sz": "2", "n": 1},
+            ],
+        ),
+    )
+    assert update.instrument_id == "hyperliquid:info:perpetual:kPEPE"
+    assert update.values["bid"] == "100"
+    assert update.values["bid_size"] == "1"
+
+
+def test_coinbase_rejected_alias_row_cannot_consume_sequence_for_distinct_product():
+    item = _instrument("coinbase", "USDT", "USDC")
+    item = replace(
+        item,
+        base=replace(item.base, native_token_id="USDT"),
+        quote=replace(item.quote, native_token_id="USDC"),
+    )
+    protocol = QuoteProtocol((item,))
+    message = _message("coinbase", product_id="USDT-USDC")
+    message["events"][0]["tickers"].append(
+        {**message["events"][0]["tickers"][0], "product_id": "BTC-USDC"}
+    )
+    with pytest.raises(ValueError, match="outside scope"):
+        protocol.consume(json.dumps(message))
+    message["events"][0]["tickers"].pop()
+    (update,) = protocol.consume(json.dumps(message))
+    assert update.instrument_id == item.instrument_id
+    assert update.values["bid"] == "100"
 
 
 def test_unverified_metadata_empty_scope_and_ambiguous_native_mapping_are_refused():

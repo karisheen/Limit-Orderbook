@@ -1,0 +1,15 @@
+.saved-watches { min-width: 0; max-width: 100%; }
+.saved-watches[data-open] { flex: 1 0 100%; }
+.saved-watches > button[aria-expanded="true"] { color: var(--text-primary); border-color: var(--text-secondary); }
+.saved-watches .saved-watches-panel { display: block; min-width: 0; max-width: 100%; margin-top: 6px; padding: 9px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-panel-alt); color: var(--text-secondary); }
+.saved-watches-commands { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.saved-watches-panel p { margin: 6px 0; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.saved-watches-panel .saved-watches-notice { color: var(--text-primary); }
+.saved-watches-favorites { max-height: 180px; overflow: auto; overscroll-behavior: contain; }
+.saved-watches-favorites ul { display: block; margin: 0; padding: 0; list-style: none; }
+.saved-watches-favorites li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block: 5px; border-top: 1px solid var(--border); }
+.saved-watches-favorites li > span { min-width: 0; }
+.saved-watches-favorites code { color: var(--text-primary); font-family: var(--font-mono, monospace); font-size: 11px; white-space: normal; overflow-wrap: anywhere; }
+.saved-watches-favorites small { display: block; margin-top: 3px; font-size: 10px; }
+.saved-watches-favorites button { flex: none; }
+.saved-watches :is(button, section):focus-visible { outline: 2px solid var(--text-primary); outline-offset: -2px; }

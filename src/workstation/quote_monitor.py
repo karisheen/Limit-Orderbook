@@ -367,6 +367,16 @@ class QuoteMonitor:
     async def _hyperliquid_stream(
         self, socket: _Socket, protocol: QuoteProtocol, venue: str, group: _Group
     ) -> _Failure:
+        requests = iter(protocol.requests)
+        if not group.active or self._desired.get(venue) is not group:
+            raise asyncio.CancelledError
+        first = next(requests)
+        if first.body is not None:
+            await socket.send(first.body.decode("utf-8"))
+        if not group.active or self._desired.get(venue) is not group:
+            raise asyncio.CancelledError
+        group.state, group.reason = "waiting", None
+
         activity = asyncio.Event()
         failure: _Failure | None = None
         cancelled: asyncio.CancelledError | None = None
@@ -402,13 +412,25 @@ class QuoteMonitor:
                 # Invalidate at the deadline, before joining a blocked send.
                 record(self._failure(TimeoutError()))
 
+        async def subscribe() -> None:
+            for request in requests:
+                if not group.active or failure is not None or receiver.done():
+                    return
+                if request.body is not None:
+                    await socket.send(request.body.decode("utf-8"))
+
+        # Begin receipt after the first permitted send, not after the entire
+        # paced union. Later subscriptions share this epoch's receiver,
+        # heartbeat and failure arbitration, including retirement joins.
         receiver = asyncio.create_task(
             self._receive(socket, protocol, venue, group, activity)
         )
         receiver.add_done_callback(completed)
+        subscriptions = asyncio.create_task(subscribe())
+        subscriptions.add_done_callback(completed)
         timer = asyncio.create_task(self._heartbeat_pause())
         timer.add_done_callback(elapsed)
-        tasks = {receiver, timer}
+        tasks = {receiver, subscriptions, timer}
         try:
             while failure is None:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -416,6 +438,8 @@ class QuoteMonitor:
                     break
                 if receiver in done:
                     raise asyncio.CancelledError
+                if subscriptions in done:
+                    tasks.remove(subscriptions)
                 if sender is not None and sender in done:
                     tasks.remove(sender)
                 if timer in done:
@@ -524,18 +548,18 @@ class QuoteMonitor:
             self._attempts += 1
             async with self._socket(protocol.endpoint) as socket:
                 try:
-                    for request in protocol.requests:
-                        if not group.active:
-                            return _Failure("scope_changed", "unavailable")
-                        if request.body is not None:
-                            await socket.send(request.body.decode("utf-8"))
-                    group.state = "waiting"
-                    group.reason = None
                     if venue == "hyperliquid":
                         failure = await self._hyperliquid_stream(
                             socket, protocol, venue, group
                         )
                     else:
+                        for request in protocol.requests:
+                            if not group.active:
+                                return _Failure("scope_changed", "unavailable")
+                            if request.body is not None:
+                                await socket.send(request.body.decode("utf-8"))
+                        group.state = "waiting"
+                        group.reason = None
                         await self._receive(socket, protocol, venue, group)
                         failure = _Failure("connection_closed")
                         self._fault(group, failure)

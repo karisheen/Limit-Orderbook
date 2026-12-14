@@ -52,6 +52,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
   const capturePage = useRef<HTMLElement | null>(null);
   const transportHeading = useRef<HTMLHeadingElement | null>(null);
   const [captureTransportHost, setCaptureTransportHost] = useState<HTMLElement | null>(null);
+  const [directoryView, setDirectoryView] = useState<'monitored' | 'all' | 'favorites'>('all');
   const closeDetails = useCallback((details: HTMLDetailsElement, restoreFocus = false) => {
     details.open = false;
     if (details === watchlist.current) {
@@ -100,7 +101,10 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
     };
     const rememberMarketInvoker = (event: MouseEvent) => {
       const invoker = event.target instanceof Element ? event.target.closest<HTMLElement>('#desk-markets-trigger, #quote-monitor-trigger') : null;
-      if (invoker) watchlistInvoker.current = invoker;
+      if (invoker) {
+        watchlistInvoker.current = invoker;
+        setDirectoryView(invoker.id === 'quote-monitor-trigger' ? 'monitored' : 'all');
+      }
     };
     document.addEventListener('click', rememberMarketInvoker, true);
     document.addEventListener('pointerdown', dismissOutside, true);
@@ -151,6 +155,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
       }
       if (event.key === '/' && inMarketDialog && documentTarget) {
         event.preventDefault();
+        setDirectoryView('all');
         search.current?.focus({ preventScroll: true });
         return;
       }
@@ -158,6 +163,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
         || target.closest(liveDirectory ? '[role="application"],canvas,.price-chart,.chart-panel' : 'button'))) return;
       if (event.key === '/') {
         watchlistInvoker.current = liveDirectory && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setDirectoryView('all');
         event.preventDefault(); update({ leftOpen: true });
         if (watchlist.current) watchlist.current.open = true;
         search.current?.focus({ preventScroll: true });
@@ -178,6 +184,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
     if (invoker instanceof HTMLElement && invoker.matches('#desk-markets-trigger, #quote-monitor-trigger')) {
       watchlistInvoker.current = invoker;
     }
+    setDirectoryView(watchlistInvoker.current?.id === 'quote-monitor-trigger' ? 'monitored' : 'all');
     update({ leftOpen: true });
     if (watchlist.current) watchlist.current.open = true;
     search.current?.focus({ preventScroll: true });
@@ -256,10 +263,10 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
       <details ref={watchlist} className="market-directory-disclosure" open={p.leftOpen} onToggle={event => {
         if (!event.currentTarget.open) watchlistInvoker.current = null;
         if (event.currentTarget.open !== p.leftOpen) update({ leftOpen: event.currentTarget.open });
-      }}><summary onClick={event => { watchlistInvoker.current = event.currentTarget; }}>Watchlist</summary><div id="desk-markets-panel" className="native-control-body market-directory-popover" data-live-directory={liveDirectory || undefined} role={liveDirectory ? 'dialog' : 'region'} aria-label="Market directory">
+      }}><summary onClick={event => { watchlistInvoker.current = event.currentTarget; setDirectoryView('all'); }}>Watchlist</summary><div id="desk-markets-panel" className="native-control-body market-directory-popover" data-live-directory={liveDirectory || undefined} role={liveDirectory ? 'dialog' : 'region'} aria-label="Market directory">
         <header className="market-directory-heading"><strong>Markets</strong><span className="caption">Select an exact native market · / to search</span><button aria-label="Close market directory" onClick={() => { if (watchlist.current) closeDetails(watchlist.current, true); }}>Close <kbd>Esc</kbd></button></header>
         {liveDirectory
-          ? <LiveDirectory active={p.leftOpen} searchRef={search} onSelect={() => { if (watchlist.current) closeDetails(watchlist.current, true); }} />
+          ? <LiveDirectory active={p.leftOpen} view={directoryView} onViewChange={setDirectoryView} searchRef={search} onSelect={() => { if (watchlist.current) closeDetails(watchlist.current, true); }} />
           : <MarketDirectory active={p.leftOpen} searchRef={search} onSelect={() => { if (watchlist.current) closeDetails(watchlist.current, true); }} />}
       </div></details>
     </div>

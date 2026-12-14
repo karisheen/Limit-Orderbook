@@ -14,12 +14,12 @@ function LaneTimes({ lane, name }: { lane: QuoteLane | null; name: string }) {
   </>;
 }
 
-export function MarketRow({ item, row, watched, primary, compared, context, expanded, groupStart, disabled, watchDisabled, refusal, comparisonReason, contextReason, readiness, book, connected, receivedAt, now, onOpen, onWatch, onInspect, onCompare }: {
-  item: Instrument; row: QuoteRow | null; watched: boolean; primary: boolean; compared: boolean; context: boolean;
-  expanded: boolean; groupStart: boolean; disabled: boolean; watchDisabled: boolean; refusal: string | null;
+export function MarketRow({ item, row, watched, primary, compared, context, favorite, expanded, groupStart, groupSize, disabled, watchDisabled, refusal, comparisonReason, contextReason, readiness, book, connected, receivedAt, now, onOpen, onWatch, onInspect, onCompare, onFavorite }: {
+  item: Instrument; row: QuoteRow | null; watched: boolean; primary: boolean; compared: boolean; context: boolean; favorite: boolean;
+  expanded: boolean; groupStart: boolean; groupSize: number; disabled: boolean; watchDisabled: boolean; refusal: string | null;
   comparisonReason: string | null; contextReason: string | null; readiness: MarketReadiness | undefined;
   book: Frame['book'] | undefined; connected: boolean; receivedAt: number | null; now: number;
-  onOpen: () => void; onWatch: () => void; onInspect: () => void; onCompare: (scope: 'market' | 'context') => void;
+  onOpen: () => void; onWatch: () => void; onInspect: () => void; onCompare: (scope: 'market' | 'context') => void; onFavorite: () => void;
 }) {
   const id = item.instrument_id;
   const touch = row?.touch;
@@ -27,41 +27,49 @@ export function MarketRow({ item, row, watched, primary, compared, context, expa
   const state = row?.state ?? (watched ? 'waiting' : 'not monitored');
   const reason = refusal ?? row?.reason;
   const quantityUnit = item.quantity_unit === 'base' ? item.base.ticker : item.quantity_unit === 'quote' ? item.quote.ticker : item.quantity_unit;
-  const noMid = touch?.mid == null ? touch
+  const noMid = watched && touch?.mid == null ? touch
     ? (touch.bid != null) !== (touch.ask != null) ? 'One-sided · no mid' : 'No midpoint reported'
     : 'Quote unavailable' : null;
   const variableTick = item.tick_size === null && item.venue === 'hyperliquid' && item.api_family === 'info' && item.metadata_status === 'verified';
   const contextSupported = item.venue === 'hyperliquid' && item.api_family === 'info' &&
     (item.market_type === 'perpetual' && item.dex_namespace === 'default' || item.market_type === 'spot' && item.dex_namespace === 'spot');
   return <Fragment>
+    {groupStart && groupSize > 1 && <tr className="live-group-heading"><th scope="row" colSpan={8}>{item.base.ticker} <span>· {groupSize} listings</span></th></tr>}
     <tr data-market-row={id} data-quote-state={state} data-quote-epoch={row?.epoch} data-quote-received-ns={touch?.received_wall_ns}
-      data-market-role={primary ? 'current' : compared ? 'comparison' : context ? 'context' : 'candidate'} data-comparison={compared} data-context={context} className={groupStart ? 'live-group-start' : undefined}>
+      data-market-role={primary ? 'current' : compared ? 'comparison' : context ? 'context' : 'candidate'}>
       <th scope="row" className="live-identity">
         <button className="live-open" data-row-action="open" data-instrument-id={id} aria-label={`Open ${id}`} aria-pressed={primary} disabled={disabled || !!refusal} onClick={onOpen} title={id}>
-          <strong><AssetLogo symbol={item.base.ticker} size={16} /><span className="live-symbol">{item.native_symbol}</span>{primary && <span className="live-role">Primary</span>}{compared && <span className="live-role">Compare</span>}{context && <span className="live-role">Context</span>}</strong>
-          <small className="live-market-meta"><span className="live-venue"><VenueLogo venue={item.venue} size={12} />{venueLabel(item.venue)}</span><span>{label(item.market_type)}</span><span>{item.quote.ticker} quote</span>{item.settlement && <span>{item.settlement.ticker} settle</span>}</small>
+          <strong><AssetLogo symbol={item.base.ticker} size={16} /><span className="live-symbol">{item.native_symbol}{item.native_symbol.startsWith('@') && <span className="live-native-base"> · {item.base.ticker} / {item.quote.ticker}</span>}</span>{primary && <span className="live-role">Primary</span>}{compared && <span className="live-role">Compare</span>}{context && <span className="live-role">Context</span>}</strong>
+          <small className="live-market-meta" title={`${venueLabel(item.venue)} · ${label(item.market_type)} · ${item.quote.ticker} quote${item.settlement ? ` · ${item.settlement.ticker} settle` : ''} · ${refusal ?? 'Available listing'}${contextSupported ? ` · Native ${item.market_type === 'perpetual' ? 'funding / reference' : 'reference'}` : ''}`}>
+            <span>{item.quote.ticker} quote</span>{item.settlement && <span>{item.settlement.ticker} settle</span>}
+            <span className="live-venue"><VenueLogo venue={item.venue} size={12} />{venueLabel(item.venue)}</span><span>{label(item.market_type)}</span>
+            <span className="live-listing-state" data-available={!refusal}>{refusal ? 'Unavailable' : 'Listed'}</span>{contextSupported && <span className="live-context-cue">{item.market_type === 'perpetual' ? 'Funding + ref' : 'Reference'}</span>}
+          </small>
         </button>
         {reason && <small className="live-row-reason" title={reason}>{reason}</small>}
       </th>
-      <td className="live-mid" data-field="mid"><strong>{exact(touch?.mid)}</strong><small>{item.quote.ticker}</small>{noMid && <span className="live-mid-note">{noMid}</span>}<span className="live-narrow-state">{state} · {quoteAge(touch ?? null)}</span></td>
-      <td className="live-secondary" data-field="spread">{exact(touch?.spread)}</td>
-      <td className="live-secondary live-bid" data-field="bid"><span>{exact(touch?.bid)}</span><small data-field="bid_size">{exact(touch?.bid_size)} <span>{quantityUnit}</span></small></td>
-      <td className="live-secondary live-ask" data-field="ask"><span>{exact(touch?.ask)}</span><small data-field="ask_size">{exact(touch?.ask_size)} <span>{quantityUnit}</span></small></td>
-      <td className="live-secondary" data-field="last">{exact(touch?.last)}</td>
-      <td className="live-age" data-field="state"><span>{state} · {quoteAge(touch ?? null)}</span><small>Epoch {row?.epoch ?? '—'} · {timestamp(touch?.exchange_ns)} UTC</small></td>
-      <td className="live-actions">
-        <button data-row-action="watch" data-market-id={id} aria-label={`${watched ? 'Stop monitoring' : 'Monitor'} ${id}`} aria-pressed={watched} disabled={watchDisabled} onClick={onWatch} title={watched ? 'Remove quote watch; keep primary and analytical scope unchanged' : 'Request quotes only; no book, tape or analytical subscription'}>{watched ? 'Monitoring' : '+ Monitor'}</button>
+      <td className="live-mid" data-field="mid">{watched ? <><strong>{exact(touch?.mid)}</strong><small>{item.quote.ticker}</small>{noMid && <span className="live-mid-note">{noMid}</span>}<span className="live-narrow-state">{state}{touch && ` · ${quoteAge(touch)}`}</span></> : <span className="live-unwatched">Not monitored</span>}</td>
+      <td className="live-secondary" data-field="spread">{watched && exact(touch?.spread)}</td>
+      <td className="live-secondary live-bid" data-field="bid"><span>{watched && exact(touch?.bid)}</span><small data-field="bid_size">{watched && <>{exact(touch?.bid_size)} <span>{quantityUnit}</span></>}</small></td>
+      <td className="live-secondary live-ask" data-field="ask"><span>{watched && exact(touch?.ask)}</span><small data-field="ask_size">{watched && <>{exact(touch?.ask_size)} <span>{quantityUnit}</span></>}</small></td>
+      <td className="live-secondary" data-field="last">{watched && exact(touch?.last)}</td>
+      <td className="live-age" data-field="state">{watched && <><span>{state}{touch && ` · ${quoteAge(touch)}`}</span>{row && <small>Epoch {row.epoch}{touch?.exchange_ns && ` · ${timestamp(touch.exchange_ns)} UTC`}</small>}</>}</td>
+      <td className="live-actions"><div className="live-row-actions">
+        <button className="live-favorite" data-row-action="favorite" aria-label={`Favorite ${id}`} aria-pressed={favorite} title={favorite ? 'Remove favorite; no subscription change' : 'Favorite this exact market; no subscription request'} onClick={onFavorite}><span aria-hidden="true">{favorite ? '★' : '☆'}</span></button>
+        {!primary && <button data-row-action="comparison" aria-label={`Compare ${id}`} aria-pressed={compared} disabled={!!comparisonReason} title={comparisonReason ?? 'Explicitly compare native book and tape; separate from quote monitoring'} onClick={() => onCompare('market')}><span className="live-action-label">{compared ? 'Comparing' : 'Compare'}</span><span className="live-action-icon" aria-hidden="true"><Icon.Gauge /></span></button>}
+        <button data-row-action="watch" data-market-id={id} aria-label={`${watched ? 'Stop monitoring' : 'Monitor'} ${id}`} aria-pressed={watched} disabled={watchDisabled} onClick={onWatch} title={watched ? 'Stop monitoring quotes; keep primary and analytical scope unchanged' : 'Monitor quotes only; no book, tape or analytical subscription'}><span className="live-action-label">{watched ? 'Monitoring' : '+ Monitor'}</span><span className="live-action-icon" aria-hidden="true"><Icon.Pulse /></span></button>
         <button className="live-inspect-toggle" data-row-action="inspect" data-market-id={id} aria-label={`Inspect ${id}`} aria-expanded={expanded} aria-controls={`inspect-${id}`} onClick={onInspect} title="Inspect exact market and analytical scope"><span>Inspect</span><Icon.Chevron /></button>
-      </td>
+      </div></td>
     </tr>
     {expanded && <tr className="live-inspection-row" data-market-inspection={id}><td colSpan={8}>
       <section id={`inspect-${id}`} className="live-inspection" tabIndex={0} aria-label={`Exact market ${id}`}>
-        <header><strong>{id}</strong><span>{state} · epoch {row?.epoch ?? '—'}</span></header>
+        <header><strong>{id}</strong><span>{watched ? `${state}${row ? ` · epoch ${row.epoch}` : ''}` : 'Not monitored · no quote watch'}</span></header>
         <div className="live-inspection-columns">
           <dl><dt>Base ticker</dt><dd>{item.base.ticker}</dd><dt>Exact base</dt><dd>{item.base.asset_id}</dd><dt>Quote ticker</dt><dd>{item.quote.ticker}</dd><dt>Exact quote</dt><dd>{item.quote.asset_id}</dd>
             <dt>Settlement ticker</dt><dd>{item.settlement?.ticker ?? 'Not declared'}</dd><dt>Settlement ID</dt><dd>{item.settlement?.asset_id ?? 'Not declared'}</dd>
             <dt>Product / API</dt><dd>{label(item.market_type)} · {item.api_family} · {item.dex_namespace ?? 'No namespace'}</dd><dt>Metadata version</dt><dd>{item.metadata_version} · {label(item.metadata_status)}</dd>
             <dt>Listing / data access</dt><dd>{item.status} · {item.data_access}</dd>
+            <dt>Availability / quote reason</dt><dd>{reason ?? 'Available listing; no quote refusal reported'}</dd>
             <dt>Price tick ({item.quote.ticker})</dt><dd>{variableTick ? 'Variable · native significant-digit rule' : item.tick_size ?? 'Not declared'}</dd>
             <dt>Quantity lot ({quantityUnit})</dt><dd>{item.lot_size ?? 'Not declared'}</dd>
             <dt>Quantity unit</dt><dd>{quantityUnit}<small>Native unit: {item.quantity_unit}</small></dd>

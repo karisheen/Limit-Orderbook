@@ -28,6 +28,7 @@ _POST = frozenset(
         "subscriptions",
         "comparisons",
         "display/watch",
+        "display/listings",
         "replay",
         "market-data",
         "visualization",
@@ -67,6 +68,13 @@ _SAFE_DETAILS = frozenset(
         "visualization source changed during query",
         "unknown or obsolete visualization publication",
         "visualization publication expired",
+        "display listings require idle live owners",
+        "display listings refresh in progress",
+        "display listings throttled",
+        "display listings unavailable",
+        "display listings capacity reached",
+        "display listings metadata rejected",
+        "display listings authority unavailable",
     )
 )
 

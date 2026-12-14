@@ -62,35 +62,54 @@ explicit `--authored` mode denies non-loopback networking. Ctrl-C stops the serv
 No capture directory, credentials or ordinary network flag belongs in this command.
 
 Startup selects exactly **Kraken BTC/USD spot**,
-`kraken:spot-v2:spot:BTC/USD`. The authored catalog contains **49 active verified
+`kraken:spot-v2:spot:BTC/USD`. The authored catalog contains **51 active verified
 instruments**, plus unavailable suspended ADA metadata. “Verified” here describes
-the authored metadata contract, not a verified current exchange listing. There
-are **12 starter watches**: BTC, ETH and SOL on Kraken USD spot, Coinbase Advanced
-USD spot, Binance.US USDT spot and Hyperliquid perpetuals. The primary owns its
-native analytical book/trades separately; the other quote watches do not acquire
-full depth, tape or analytical context.
+the authored metadata contract, not a verified current exchange listing. The two
+additional authored listings are Hyperliquid HYPE perpetual and `@107` HYPE/USDC
+spot; neither is evidence of a current provider listing. There are still **12
+starter watches**: BTC, ETH and SOL on Kraken USD spot, Coinbase Advanced USD spot,
+Binance.US USDT spot and Hyperliquid perpetuals. The primary owns its native
+analytical book/trades separately; the other quote watches do not acquire full
+depth, tape or analytical context.
+
+The small starter view was not the full native universe. Authorized display
+startup already obtains broad metadata from the named native venue catalogs;
+the earlier directory opened on **Monitored**, hiding other admitted listings
+behind the starter view. **Discover all** exposes that existing local catalog,
+not a new provider scan or a claim that every listed market has a current quote.
 
 ## Select, monitor and inspect
 
 - **Monitored markets** is the compact quote ribbon. Each market button selects
-  that exact venue/product/quote as primary; **Open market monitor**, **Watchlist**
-  or **Browse markets** opens the **Markets** dialog. `/` opens market search when
-  not typing into an input. Opening or searching the dialog does not discover a
-  provider or subscribe to a market.
-- **Monitored** shows the current quote scope; **Discover all** browses the admitted
-  catalog, not an all-provider scan. Search by exact ID, asset/base, symbol or
-  venue; combine **Filter venue**, **Filter quote** and **Filter market**. A catalog
-  row, even with verified metadata, is not proof of a current quote, book or tape.
+  that exact venue/product/quote as primary. **Open market monitor** opens
+  **Markets → Monitored**; **Browse markets** and `/` outside text entry open
+  **Discover all**. Opening, changing views, paging or searching never discovers
+  a provider or subscribes to a market.
+- **Monitored** shows current quote ownership; **Discover all** browses the
+  admitted catalog; **Favorites** is a passive set of exact IDs. The primary and
+  explicit comparisons remain distinguishable from both favorites and watches.
+  Search exact IDs, asset/base, native symbols (including `@107` and `kPEPE`) or
+  venue/product words. Combine **Filter venue**, **Filter quote**, **Filter market**,
+  **Filter settlement** and **Filter availability**, or clear the filters.
+  Quote and settlement filters use exact asset identities, not ticker aliases.
+  Available metadata is not proof of a fresh quote, book or tape; blocked and
+  unavailable entries retain their reasons.
+- Pages contain at most **48 rows**. Same-base-ticker groups help browse across
+  venues; they do not assert shared asset identity or economic equivalence.
+  Price/quantity sorting stays within matching exact economic legs, including
+  quote, settlement and contract units. Missing prices sort last, not as zero;
+  order is held during updates until explicitly re-sorted.
 - **Open** selects the exact row and closes the dialog. **Monitor / Stop monitoring**
   explicitly changes bounded quote ownership; it is not a passive pin, a primary
   selection or an analytical subscription. **Add comparison / Remove comparison**
   and **Add context / Remove context** are separate explicit analytical actions
   where eligible. Enabling a study does not acquire its missing inputs.
 - Use Tab to reach controls and Enter/Space to activate buttons. The ribbon
-  supports Left/Right and Home/End; the directory supports arrow-key row navigation.
-  Escape closes the dialog and restores focus. Sortable column headings expose
-  their direction; exact decimal sorting does not make different native products
-  economically comparable. Missing values remain missing, not zero.
+  supports Left/Right and Home/End; the directory supports Up/Down and Home/End
+  across row actions. Down from search moves into results; Enter opens only an
+  unambiguous exact or deliberately focused choice, not an arbitrary first match.
+  Escape closes the dialog and restores focus. Sortable headings expose direction;
+  keyboard navigation, filters and focus do not change subscriptions.
 - Midnight is the price-first starting presentation; all six themes remain
   available. On narrow screens, prioritize price and native Book/Tape; scroll
   the monitor locally rather than treating clipped text as an exact readout.
@@ -100,6 +119,58 @@ Selection never silently substitutes another venue, USD/USDT/USDC, or spot/perpe
 product. For example, Hyperliquid BTC perpetual is **USDT-quoted / USDC-settled**, not
 Kraken USD spot. These are separate indicative observations without FX conversion,
 not a consolidated book, executable cross-venue spread or arbitrage signal.
+Hyperliquid HYPE/PURR perpetuals are documented **USDC-denominated exceptions**;
+quote denomination still does not establish collateral-token identity. In the
+authored example, `hyperliquid:info:perpetual:HYPE` and
+`hyperliquid:info:spot:@107` are distinct native products even when displayed
+under HYPE. `@107` is the native spot subscription symbol, not a perpetual alias.
+Mixed-case `kPEPE` remains its native identity; searching PEPE does not supply a
+multiplier, conversion or permission to merge it with PEPE.
+
+Coinbase Advanced's [documented WebSocket exceptions](https://docs.cdp.coinbase.com/coinbase-app/advanced-trade-apis/websocket/websocket-endpoints.md)
+are **USDT-USDC** and **EURC-USDC**, admitted only with matching verified,
+distinct, non-alias native metadata and applicable venue authorization.
+Other Coinbase `-USDC` aliases remain refused, not redirected to a USD product.
+These exceptions do not make USD, USDT, USDC or EURC interchangeable.
+
+### Favorites and explicitly saved lists
+
+Stars only change passive favorites; they never monitor, select a primary, add
+comparison/context or write storage automatically. Missing saved IDs remain
+legible and removable rather than silently resolving to another listing.
+
+- **Save list** explicitly writes the current favorite IDs and ordered monitored
+  IDs to optional browser-local storage. Only a format version and exact IDs are
+  stored: no prices, observations, timestamps, source metadata or credentials.
+- **Restore list** explicitly replaces quote watches only after current eligible
+  metadata validates the whole list. Missing/unavailable IDs or an incompatible
+  source prevent restoration; no partial list or substitute is requested.
+  Primary selection and analytical comparison/context scope remain independent.
+- **Forget list** removes the saved local list; it is not a stop-monitoring command.
+
+Remembered favorites may appear on mount, but saved watches never auto-subscribe.
+Startup, browsing, stars, source changes and another tab's state do not save or
+restore subscriptions. Storage failure is reported; ordinary terminal settings
+are untouched.
+
+### Explicit listing refresh
+
+Select exactly one venue in **Filter venue**, then choose **Refresh listings**.
+This first step exposes the warning; **Refresh and reconnect** confirms the
+operation. It releases this document's live owner before requesting that named
+venue's metadata. Every other live owner must be closed first; an active owner
+or an in-progress live-session reservation prevents the update. It does not
+close another tab or refresh all providers.
+
+Only confirmed success reconnects the **same exact primary**, with starter quote
+watches instead of the old monitored list and without restoring optional
+comparison/context scopes. If that primary is no longer eligible, selection is
+unavailable: there is no substitute. This is metadata refresh, not book/trade
+qualification, a provider probe or generic discovery. Existing venue
+authorization, refusals, traffic accounting and the original absolute acquisition
+deadline continue unchanged. A refusal, timeout or other failure is shown without
+automatic retry or automatic reconnection; inspect the reason before any explicit
+recovery. Browsing, search, favorites and catalog polling never trigger this action.
 
 ### Prices, precision and clocks
 

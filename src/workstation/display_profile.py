@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+import time
 from typing import Any, Protocol
 
 from .adapter_catalog import AdapterCatalog, DiscoveryReceipt, VenueStatus
@@ -110,7 +111,11 @@ def _native_identity(identity: str, venues: tuple[str, ...]) -> None:
         pattern = _SYMBOLS[venue]
     if re.fullmatch(pattern, symbol, re.ASCII) is None:
         raise ValueError("invalid native display symbol")
-    if venue == "coinbase" and symbol.endswith("-USDC"):
+    if (
+        venue == "coinbase"
+        and symbol.endswith("-USDC")
+        and symbol not in ("USDT-USDC", "EURC-USDC")
+    ):
         raise ValueError("Coinbase unified aliases are not admitted")
 
 
@@ -172,6 +177,7 @@ class DisplayProfile:
         self._close_task: asyncio.Task[None] | None = None
         self._display_book_executor: ThreadPoolExecutor | None = None
         self._eligible: dict[str, Instrument] = {}
+        self._listing_metadata: dict[str, Instrument] = {}
         self.starter_ids: tuple[str, ...] = ()
         if duration_seconds is None:
             duration_seconds = 900 if self.synthetic else 3600
@@ -233,8 +239,10 @@ class DisplayProfile:
             **kwargs,
         )
 
-    def _scope_metadata(self) -> None:
-        catalog = self.registry.catalog
+    def _scope_metadata(
+        self, catalog: AdapterCatalog | None = None
+    ) -> dict[str, Instrument]:
+        catalog = self.registry.catalog if catalog is None else catalog
         admitted = InstrumentCatalog()
         rows = catalog.instruments.list()
         eligible: dict[str, Instrument] = {}
@@ -318,7 +326,7 @@ class DisplayProfile:
         catalog.discovery_receipts = {
             venue: catalog.discovery_receipts[venue] for venue in self.venues
         }
-        self._eligible = eligible
+        return eligible
 
     def _starters(self) -> tuple[str, ...]:
         candidates = [self.primary]
@@ -360,12 +368,221 @@ class DisplayProfile:
                     with self.transport.http_scope():
                         for venue in self.venues:
                             await self.registry.catalog.discover_venue(venue)
-                self._scope_metadata()
+                self._eligible = self._scope_metadata()
+                self._listing_metadata = {
+                    str(item.instrument_id): item
+                    for item in self.registry.catalog.instruments.list()
+                }
                 self.starter_ids = self._starters()
                 self._started = True
         except BaseException:
             await self.close()
             raise
+
+    def _listings_owned(self) -> bool:
+        # Logical release precedes physical retirement. Both must settle before
+        # replacing the descriptors used to construct native workers/decoders.
+        registry, monitor = self.registry, self.monitor
+        budget = self.transport.status()
+        return bool(
+            registry._entries
+            or registry._leases
+            or registry._closing
+            or registry._client_operations
+            or monitor._owners
+            or monitor._running
+            or monitor._desired
+            or (monitor._transition is not None and not monitor._transition.done())
+            or budget["connections"]
+            or budget["opening"]
+        )
+
+    def _publish_listings(self, venue: str, staged: AdapterCatalog) -> None:
+        catalog = self.registry.catalog
+        previous = catalog.instruments.list()
+        old = {item.instrument_id: item for item in previous if item.venue == venue}
+        incoming = tuple(
+            item for item in staged.instruments.list() if item.venue == venue
+        )
+        present = {item.instrument_id for item in incoming}
+        if len(present | old.keys()) > _MAX_VENUE_INSTRUMENTS:
+            raise PublicTransportError("metadata_capacity")
+        # Keep the last provider descriptor separately from unavailable display
+        # overlays. A failed refresh cannot erase immutable-version evidence.
+        validated = InstrumentCatalog()
+        validated.apply_metadata(
+            MetadataSnapshot(
+                "display-scope",
+                0,
+                "old",
+                tuple(self._listing_metadata[identity] for identity in old),
+            )
+        )
+        for item in incoming:
+            prior = self._listing_metadata.get(item.instrument_id)
+            if prior is not None:
+                _native_identity(str(item.instrument_id), self.venues)
+                validate_quote_instrument(item)
+                if item.metadata_source == "unspecified":
+                    raise ValueError("verified metadata source is required")
+            if prior is not None and (
+                prior.base != item.base
+                or prior.quote != item.quote
+                or prior.settlement != item.settlement
+                or item.metadata_asof_wall_ns < prior.metadata_asof_wall_ns
+            ):
+                raise ValueError("stable native asset identity changed")
+        validated.apply_metadata(MetadataSnapshot("display-scope", 0, "new", incoming))
+        available = staged.statuses[venue].state in ("available", "degraded")
+        stamp = time.time_ns()
+        # Tombstones are presentation metadata, never edits to frozen evidence.
+        # Refuse excess retained identities instead of forgetting an absent
+        # product and permitting its exact ID to be repurposed on a later refresh.
+        retired = tuple(
+            replace(
+                item,
+                status="unavailable",
+                metadata_version=f"display-unavailable:{stamp}",
+            )
+            for item in old.values()
+            if item.instrument_id not in present
+        )
+        current = tuple(
+            item
+            if available or item.status != "active"
+            else replace(
+                item,
+                status="unavailable",
+                metadata_version=f"display-unavailable:{stamp}",
+            )
+            for item in incoming
+        )
+        candidate = _ScopedCatalog(self.venues)
+        candidate.instruments.apply_metadata(
+            MetadataSnapshot(
+                "display-scope",
+                0,
+                "display-scope",
+                tuple(item for item in previous if item.venue != venue)
+                + current
+                + retired,
+            )
+        )
+        candidate.adapters = dict(catalog.adapters)
+        if venue in staged.adapters:
+            candidate.adapters[venue] = staged.adapters[venue]
+        candidate.statuses = {**catalog.statuses, venue: staged.statuses[venue]}
+        candidate.discovery_receipts = {
+            **catalog.discovery_receipts,
+            venue: staged.discovery_receipts[venue],
+        }
+        eligible = self._scope_metadata(candidate)
+        # One loop-owned commit: no await, no observable half-refreshed catalog.
+        catalog.instruments = candidate.instruments
+        catalog.adapters = candidate.adapters
+        catalog.statuses = candidate.statuses
+        catalog.discovery_receipts = candidate.discovery_receipts
+        catalog._authoritative_families.update(staged._authoritative_families)
+        self._eligible = eligible
+        for item in candidate.instruments.list():
+            if item.venue == venue and item.instrument_id in present:
+                self._listing_metadata[str(item.instrument_id)] = validated.get(
+                    item.instrument_id
+                )
+        self.starter_ids = self._starters()
+
+    async def refresh_listings(self, venue: str) -> dict[str, str | int]:
+        if not isinstance(venue, str) or venue not in self.venues:
+            raise ValueError("venue is not admitted for display")
+        catalog = self.registry.catalog
+        if catalog._discovery_active or self._listings_owned():
+            raise PublicTransportError("discovery_in_progress")
+        remaining = catalog._discovery_next.get(venue, 0) - time.monotonic()
+        if remaining > 0:
+            raise PublicTransportError("rate_limited", retry_after=remaining)
+        async with self._lifecycle:
+            if self._closing or not self._started:
+                raise PublicTransportError("closed")
+            if catalog._discovery_active or self._listings_owned():
+                raise PublicTransportError("discovery_in_progress")
+            catalog._discovery_active = True
+            staged = _ScopedCatalog((venue,))
+            staged._discovery_next = dict(catalog._discovery_next)
+            staged._discovery_denied = set(catalog._discovery_denied)
+            try:
+                self.transport.check(venue)
+                if venue in catalog._discovery_denied:
+                    raise PublicTransportError("blocked")
+                # Synthetic refresh is exclusively the authored population path.
+                # Neither branch starts probes, subscriptions or generic discovery.
+                if self._fixture is not None:
+                    self.transport._start()
+                    self._fixture.populate(staged)
+                else:
+                    with self.transport.http_scope():
+                        await staged.discover_venue(
+                            venue,
+                            metadata_timeout=min(20, self.transport.remaining_time()),
+                        )
+                self.transport.check(venue)
+                if staged.statuses[venue].state not in ("available", "degraded"):
+                    raise PublicTransportError("unavailable")
+                self._publish_listings(venue, staged)
+            except (Exception, asyncio.CancelledError) as exc:
+                if isinstance(exc, PublicTransportError):
+                    staged._discovery_next[venue] = max(
+                        staged._discovery_next.get(venue, 0),
+                        time.monotonic() + max(30, exc.retry_after),
+                    )
+                budget = self.transport.status()
+                blocked = (
+                    venue in staged._discovery_denied
+                    or venue in budget["blocked"]
+                    or isinstance(exc, PublicTransportError)
+                    and (exc.reason == "blocked" or exc.status in (401, 403, 451))
+                )
+                if blocked:
+                    staged._discovery_denied.add(venue)
+                failed = _ScopedCatalog((venue,))
+                failed.statuses[venue] = VenueStatus(
+                    venue,
+                    "blocked" if blocked else "unavailable",
+                    "metadata_unavailable",
+                    (("metadata", "blocked" if blocked else "unavailable"),),
+                    time.time_ns(),
+                )
+                failed.discovery_receipts[venue] = replace(
+                    staged.discovery_receipts[venue],
+                    state=failed.statuses[venue].state,
+                    detail="metadata_unavailable",
+                    settled_wall_ns=time.time_ns(),
+                )
+                self._publish_listings(venue, failed)
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                reason = (
+                    "blocked"
+                    if blocked
+                    else budget["state"]
+                    if budget["state"] != "open"
+                    else "metadata_invalid"
+                    if isinstance(exc, ValueError)
+                    else exc.reason
+                    if isinstance(exc, PublicTransportError)
+                    else "unavailable"
+                )
+                raise PublicTransportError(reason) from None
+            finally:
+                catalog._discovery_denied.update(staged._discovery_denied)
+                catalog._discovery_next[venue] = max(
+                    staged._discovery_next.get(venue, 0), time.monotonic() + 30
+                )
+                catalog._discovery_active = False
+        return {
+            "venue": venue,
+            "active": sum(item.venue == venue for item in self._eligible.values()),
+            "total": sum(item.venue == venue for item in catalog.instruments.list()),
+        }
 
     def resolve(self, ids: list[str] | tuple[str, ...]) -> tuple[Instrument, ...]:
         if self._closing or not self._started:
@@ -447,6 +664,7 @@ class DisplayProfile:
                                 self._temporary.cleanup()
                                 self._temporary = None
                             self._eligible.clear()
+                            self._listing_metadata.clear()
                             self.starter_ids = ()
 
     async def close(self) -> None:

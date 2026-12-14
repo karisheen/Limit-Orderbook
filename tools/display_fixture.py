@@ -135,8 +135,13 @@ class AuthoredMarkets:
             raw = _encoded({"products": products, "pagination": {"has_next": False}})
             parsed: list[dict] = []
             coinbase = cast("CoinbaseAdapter", adapter)
-            coinbase._metadata_page(raw, set(), parsed)
-            snapshot = coinbase._metadata_snapshot([raw], parsed, _METADATA_TIME)
+            coinbase._metadata_page(raw, set(), parsed, 4096, 8 * 1024 * 1024)
+            digest = sha256()
+            digest.update(len(raw).to_bytes(8, "big"))
+            digest.update(raw)
+            snapshot = coinbase._metadata_snapshot(
+                digest.hexdigest(), parsed, _METADATA_TIME, True
+            )
         elif venue == "binance-us":
             binance_rows = [
                 {
@@ -165,8 +170,11 @@ class AuthoredMarkets:
             meta = {
                 "collateralToken": 0,
                 "universe": [
-                    {"name": base, "szDecimals": 3, "maxLeverage": 10}
-                    for base in AUTHORED_BASES
+                    *(
+                        {"name": base, "szDecimals": 3, "maxLeverage": 10}
+                        for base in AUTHORED_BASES
+                    ),
+                    {"name": "HYPE", "szDecimals": 2, "maxLeverage": 10},
                 ],
             }
             spot = {
@@ -176,9 +184,17 @@ class AuthoredMarkets:
                         "name": "USDC",
                         "tokenId": "authored-usdc-collateral",
                         "szDecimals": 6,
-                    }
+                    },
+                    {
+                        "index": 150,
+                        "name": "HYPE",
+                        "tokenId": "authored-hype-token",
+                        "szDecimals": 2,
+                    },
                 ],
-                "universe": [],
+                "universe": [
+                    {"index": 107, "name": "@107", "tokens": [150, 0]},
+                ],
             }
             snapshot = cast("HyperliquidAdapter", adapter).parse_metadata(
                 meta,

@@ -106,18 +106,22 @@ export default function TopBar({ children }: { children?: ReactNode }) {
   const optionFor = useCallback((item: Instrument): PickerOption<string> => ({
     value: item.instrument_id,
     label: `${displaySymbol(item)} · ${venueLabel(item.venue)} · ${item.native_symbol}`,
-    sub: `${item.market_type} · quote ${item.quote.ticker} · settlement ${item.settlement?.ticker ?? "none"} · ${item.instrument_id}`,
+    sub: displayLive
+      ? `${item.market_type} · base ${item.base.ticker} (${item.base.asset_id}) · quote ${item.quote.ticker} (${item.quote.asset_id}) · settlement ${item.settlement?.asset_id ?? "none"} · ${item.instrument_id}`
+      : `${item.market_type} · quote ${item.quote.ticker} · settlement ${item.settlement?.ticker ?? "none"} · ${item.instrument_id}`,
     group: `${item.quote.ticker} · ${item.market_type}`,
     keywords: `${item.base.ticker} ${item.quote.ticker} ${item.native_symbol} ${item.instrument_id}`,
     icon: <AssetLogo symbol={displaySymbol(item)} size={22} />,
     disabled: !canSelect || live && !selectableInstrument(item),
-  }), [canSelect, live]);
+  }), [canSelect, live, displayLive]);
   const instrumentOptions = useMemo(() => available.map(optionFor), [available, optionFor]);
   const productOptions = useMemo(() => {
     const options: Record<"spot" | "perpetual", PickerOption<string>[]> = { spot: [], perpetual: [] };
     if (displayLive && instrument) {
       for (const item of instruments) {
-        if (item.base.asset_id !== instrument.base.asset_id ||
+        // Ticker peers are navigation choices only; exact identities remain
+        // independent and are selected only through this explicit picker.
+        if ((item.base.asset_id !== instrument.base.asset_id && item.base.ticker !== instrument.base.ticker) ||
           (item.market_type !== "spot" && item.market_type !== "perpetual")) continue;
         options[item.market_type].push({ ...optionFor(item), icon: <VenueLogo venue={item.venue} size={18} /> });
       }
@@ -173,7 +177,7 @@ export default function TopBar({ children }: { children?: ReactNode }) {
           renderValue={(option) => instrument ? <span className="market-identity" title={`${identityPending ? "Confirmed: " : ""}${venueLabel(instrument.venue)} · ${instrument.native_symbol} · ${instrument.market_type} · quote ${instrument.quote.ticker}`}>
             {displayLive && <AssetLogo symbol={displaySymbol(instrument)} size={22} />}
             {identityPending && <span className="market-identity-state">Confirmed:</span>}
-            <strong className="market-native-symbol">{instrument.native_symbol}</strong>
+            <strong className="market-native-symbol">{instrument.native_symbol}{displayLive && instrument.native_symbol.startsWith("@") ? ` · ${instrument.base.ticker}` : ""}</strong>
             {displayLive ? <>
               <VenueLogo venue={instrument.venue} size={14} />
               <span className="market-product">{venueLabel(instrument.venue)}</span>

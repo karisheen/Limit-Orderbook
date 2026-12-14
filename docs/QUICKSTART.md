@@ -27,19 +27,45 @@ env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
 ### Display-only controls and boundaries
 
 - Authored startup is exact **Kraken BTC/USD spot**, with **12 starter quote watches**.
-  **Open market monitor / Watchlist / Browse markets** opens **Markets**;
-  **Monitored** and **Discover all** separate watched rows from the admitted catalog.
-  Search exact ID, asset/symbol or venue and filter venue, quote and product.
-  **Open** selects an exact primary; **Monitor / Stop monitoring** changes quote
-  ownership only. Analytical **Add comparison** and **Add context** remain separate
-  explicit actions. Browsing is not a provider scan or subscription.
-- `/` opens market search outside text entry; Tab and Enter/Space operate controls,
-  arrows navigate rows/ribbon, Home/End navigate the ribbon, and Escape closes the
-  dialog with focus restored. Six themes remain available; display preferences are
-  tab-local, separate from ordinary saved layouts.
+  **Open market monitor** opens **Markets → Monitored**; **Browse markets** and `/`
+  outside text entry open **Discover all**. Startup already obtains broad named
+  native metadata; the earlier starter-only view hid that local catalog, not a
+  missing discovery mechanism. The authored catalog has **51 active listings**,
+  including HYPE perpetual and `@107` HYPE/USDC spot; ADA remains suspended.
+  These are generated fixtures, not live listing evidence.
+- Search exact ID, asset, native symbol or venue/product words. Combine venue,
+  quote, product, settlement and availability filters; quote/settlement use exact
+  asset IDs. Pages contain at most **48 rows**. Same-base-ticker groups aid browsing,
+  not economic equivalence; price sorting stays within exact native economic legs.
+  **Favorites** is passive. **Open** selects an exact primary;
+  **Monitor / Stop monitoring** changes quote ownership only. Analytical
+  **Add comparison** and **Add context** remain separate explicit actions.
+  Browsing, filters, favorites and tab state never acquire provider data.
+- **Save list**, **Restore list** and **Forget list** are explicit actions.
+  Optional local storage contains only a version, favorite IDs and ordered watch
+  IDs—no prices, observations, timestamps or source metadata. Remembered stars
+  may load passively; subscriptions never auto-restore. Restore validates the whole
+  current list and changes only quote watches; unavailable IDs are not substituted
+  or silently omitted. Forgetting storage does not stop current watches.
+- Choose one **Filter venue**, then **Refresh listings → Refresh and reconnect**.
+  Confirmation releases this document's live owner; other live owners or pending
+  reservations prevent the update. Confirmed success reconnects the same exact
+  primary with starter watches, not the prior analytical/watch scope. An unavailable
+  primary is never replaced. Existing authorization, traffic budget and absolute
+  deadline continue; failure is visible without automatic retries or reconnects.
+- Tab and Enter/Space operate controls; arrows and Home/End navigate rows/ribbon.
+  Down from search enters results; Enter opens an unambiguous exact or deliberately
+  focused choice. Escape closes with focus restored. Six themes remain available;
+  display preferences are tab-local, separate from ordinary saved layouts and the
+  explicit saved-ID list.
 - Native exact decimal values, quote/settlement units and clocks remain distinct.
   Mid/spread come from valid bid/ask, ticker Last is not an inspected trade,
   and Mark/Oracle/Index are not substitutes. USD, USDT and USDC are not converted.
+  Hyperliquid `@107` spot and HYPE perpetual remain distinct; `kPEPE` is not PEPE
+  by ticker resemblance. HYPE/PURR perpetuals have documented USDC denomination.
+  Coinbase's documented **USDT-USDC / EURC-USDC** exceptions require verified
+  distinct non-alias metadata; other `-USDC` aliases remain refused. See the
+  [native identity cautions](live-display/README.md#select-monitor-and-inspect).
   Touch/context expire independently after five seconds; stale/blocked values are
   unavailable, not zero. A moving price candle does not establish book/tape health.
   Exchange time, receive time and browser update duration are not a verified
