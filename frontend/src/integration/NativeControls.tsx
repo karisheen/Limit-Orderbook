@@ -257,6 +257,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
         const onDemand = displayOnly && source.mode === 'demo' && source.on_demand;
         return <option key={source.id} value={source.id} disabled={source.status !== 'ready' && !onDemand} title={[source.label, ...source.reasons.map(traderReason)].join('; ')}>{abbreviateCaptureLabel(source.label)} · {source.mode} · {onDemand && source.status === 'loading' ? 'on demand' : source.status}{source.synthetic ? ' · SYNTHETIC' : ''}{source.reasons.length ? ` · ${[...new Set(source.reasons.map(traderReason))].join('; ')}` : ''}</option>;
       })}</select></label>
+      <a href="/?study=reservoir">Open historical study</a>
       </div></details>
       <span className="status muted" title="Browser-to-native transport only; source readiness and pane freshness are separate.">{displayOnly ? 'Local transport' : 'Transport'}: {terminal.connection}</span><button onClick={terminal.reconnect} aria-label="Reconnect terminal" title={displayOnly ? 'Restore the local connection. Reconnecting does not renew an expired display budget or establish market readiness.' : undefined} disabled={incident?.recovery === 'choose-source'}>Reconnect</button>
       <button aria-label="Open System diagnostics" onClick={showDiagnostics}>Diagnostics</button>
