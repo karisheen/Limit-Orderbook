@@ -4,6 +4,7 @@ from dataclasses import replace
 from decimal import Decimal
 from hashlib import sha256
 import json
+import re
 from time import time_ns
 
 from ..book import BookReducer
@@ -232,7 +233,15 @@ class HyperliquidAdapter:
             if index in tokens:
                 raise ValueError("duplicate native token index")
             contract = token.get("evmContract")
-            address = _object(contract).get("address") if contract is not None else None
+            address: str | None
+            if isinstance(contract, str):
+                if re.fullmatch(r"0x[0-9a-fA-F]{40}", contract) is None:
+                    raise ValueError("invalid EVM contract address")
+                address = contract
+            else:
+                address = (
+                    _object(contract).get("address") if contract is not None else None
+                )
             identity = AssetIdentity(
                 AssetId(f"hyperliquid:hypercore:token:{token_id}"),
                 text(token["name"]),

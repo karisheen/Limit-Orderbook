@@ -137,8 +137,26 @@ def trade_message(*, side="A", coin="BTC", time=100, tid=77, size="0.00001"):
     }
 
 
-def test_metadata_preserves_native_wrapped_spot_and_perpetual_identity():
-    items = {item.native_symbol: item for item in instruments()}
+@pytest.mark.parametrize(
+    "token_fields,address",
+    [
+        ({}, None),
+        ({"evmContract": None}, None),
+        ({"evmContract": {}}, None),
+        ({"evmContract": {"address": None}}, None),
+        ({"evmContract": {"address": "0xwrapped"}}, "0xwrapped"),
+        ({"evmContract": "0x" + "aBcD012345" * 4}, "0x" + "aBcD012345" * 4),
+    ],
+)
+def test_metadata_preserves_native_wrapped_spot_and_perpetual_identity(
+    token_fields, address
+):
+    meta, spot = metadata()
+    spot["tokens"][2].update(token_fields)
+    snapshot = HyperliquidAdapter().parse_metadata(
+        meta, spot, fetch_wall_ns=123, payload_hash="synthetic"
+    )
+    items = {item.native_symbol: item for item in snapshot.instruments}
     assert {"BTC", "ETH", "SOL", "HYPE", "PURR"} <= items.keys()
     btc, ubtc, hype = items["BTC"], items["@12"], items["@107"]
     assert btc.base.asset_id == "BTC"
@@ -147,6 +165,8 @@ def test_metadata_preserves_native_wrapped_spot_and_perpetual_identity():
     assert ubtc.base.native_token_id == "9"
     assert ubtc.native_asset_id == "10012"
     assert ubtc.base.reference_asset_id is None
+    assert ubtc.base.contract_address == address
+    assert ubtc.base.network == "hypercore"
     assert ubtc.base.asset_id == "hyperliquid:hypercore:token:0xubtc"
     assert hype.base.native_token_id == "150" and hype.native_asset_id == "10107"
     assert items["HYPE"].instrument_id != hype.instrument_id
@@ -234,12 +254,22 @@ def test_size_and_minimum_constraints_preserve_sourced_units():
             assert constraints.min_notional is constraints.min_notional_currency is None
 
 
-def test_spot_minimum_uses_native_quote_and_settlement_keeps_token_provenance():
+@pytest.mark.parametrize(
+    "contract,address",
+    [
+        ({"address": "0xsettlement"}, "0xsettlement"),
+        ("0x" + "aBcD012345" * 4, "0x" + "aBcD012345" * 4),
+        (None, None),
+    ],
+)
+def test_spot_minimum_uses_native_quote_and_settlement_keeps_token_provenance(
+    contract, address
+):
     meta, spot = metadata()
     spot["tokens"][0].update(
         {
             "tokenId": "0xdiscovered",
-            "evmContract": {"address": "0xsettlement"},
+            "evmContract": contract,
         }
     )
     spot["universe"].append({"name": "@200", "index": 200, "tokens": [150, 200]})
@@ -253,7 +283,14 @@ def test_spot_minimum_uses_native_quote_and_settlement_keeps_token_provenance():
         assert item.settlement.asset_id == "hyperliquid:hypercore:token:0xdiscovered"
         assert item.settlement.native_token_id == "0"
         assert item.settlement.network == "hypercore"
-        assert item.settlement.contract_address == "0xsettlement"
+        assert item.settlement.contract_address == address
+        currency = "USDC" if symbol in {"HYPE", "PURR"} else "USDT"
+        assert item.quote.asset_id == currency
+        assert item.settlement_conversion == (
+            "none" if currency == "USDC" else "quanto_no_fx"
+        )
+    btc = items["BTC"]
+    assert loads(dumps(btc), type(btc)) == btc
     native_quote = items["@200"].quote
     assert native_quote.asset_id == "hyperliquid:hypercore:token:0xalt"
     assert native_quote.ticker == "ALTUSD"
@@ -265,6 +302,33 @@ def test_spot_minimum_uses_native_quote_and_settlement_keeps_token_provenance():
     with pytest.raises(KeyError):
         HyperliquidAdapter().parse_metadata(
             meta, spot, fetch_wall_ns=123, payload_hash="unknown-collateral"
+        )
+
+
+@pytest.mark.parametrize(
+    "contract",
+    [
+        "",
+        "0x",
+        "0x" + "a" * 39,
+        "0x" + "a" * 41,
+        "0X" + "a" * 40,
+        "0x" + "g" * 40,
+        "0x" + "a" * 39 + "\n",
+        " " + "0x" + "a" * 40,
+        "0x" + "a" * 40 + " ",
+        "0x" + "Ａ" * 40,
+        [],
+        1,
+        False,
+    ],
+)
+def test_metadata_rejects_malformed_evm_contracts(contract):
+    meta, spot = metadata()
+    spot["tokens"][2]["evmContract"] = contract
+    with pytest.raises(ValueError):
+        HyperliquidAdapter().parse_metadata(
+            meta, spot, fetch_wall_ns=123, payload_hash="malformed-contract"
         )
 
 
