@@ -64,6 +64,7 @@ export function venueLabel(venue: string): string {
     case 'deribit': return 'Deribit';
     case 'coinbase': return 'Coinbase';
     case 'kraken': return 'Kraken';
+    case 'gemini': return 'Gemini';
     case 'all-perps': return 'All perps';
     case 'all-spot': return 'All spot';
     default: return venue;

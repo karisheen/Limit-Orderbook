@@ -8,8 +8,9 @@ names, prices, candles and timestamps—not downloaded or observed market eviden
 
 The historical Phase IV.6 [admission review](admission.md) admitted **no provider**
 for that automated acquisition scope; its evidence remains frozen. The current
-personal-display assessment and bounded three-venue observation below are separate,
-not live qualification or a finding that every public quote requires an account.
+[venue decision guide](venues.md), opt-in Gemini US spot scope and bounded
+three-venue observation below are separate, not live qualification or a finding
+that every public quote requires an account.
 For operator-attested use see
 [human public display](#human-public-use-only-with-independent-permission).
 Software availability, public/no-key APIs and operator attestation do not grant
@@ -73,10 +74,13 @@ analytical book/trades separately; the other quote watches do not acquire full
 depth, tape or analytical context.
 
 The small starter view was not the full native universe. Authorized display
-startup already obtains broad metadata from the named native venue catalogs;
-the earlier directory opened on **Monitored**, hiding other admitted listings
-behind the starter view. **Discover all** exposes that existing local catalog,
-not a new provider scan or a claim that every listed market has a current quote.
+startup obtains metadata from the named native venue catalogs; Gemini instead
+lists candidates and verifies only the bounded starter/primary set, with explicit
+one-symbol verification for other candidates. The earlier directory opened on
+**Monitored**, hiding other admitted listings behind the starter view.
+**Discover all** exposes the existing local catalog, not a new provider scan or
+a claim that every listed market has a current quote. Unverified candidates are
+not eligible catalog entries.
 
 ## Select, monitor and inspect
 
@@ -243,10 +247,13 @@ status and **System**; stop or use offline sources rather than interpreting held
 pixels as current evidence.
 
 Supported quote families are Kraken spot-v2, Coinbase Advanced Trade spot,
-Binance.US spot-v3 and Hyperliquid info native spot/default perpetual. This is not
-support for every product, the Coinbase Exchange API, Binance Global or a regional
-substitute. Suspended, ambiguous, unsupported or denied products remain unavailable.
-A denial is not permission to retry through another host, geography or credential.
+Binance.US spot-v3, Hyperliquid info native spot/default perpetual, and explicitly
+authorized Gemini ws-v1 spot. Gemini does not join ordinary auto-discovery or the
+authored four-venue/twelve-watch default. This is not support for every product,
+Coinbase CDE futures, the Coinbase Exchange API, Binance Global, Gemini derivatives
+or a regional substitute. Suspended, ambiguous, unsupported or denied products
+remain unavailable. A denial is not permission to retry through another host,
+geography or credential.
 
 ## Demo and registered replay
 
@@ -282,9 +289,9 @@ state is not a forensic guarantee against OS/browser artifacts.
 **Do not run a public launch under this guide's authority.** First resolve current
 personal API/display rights, location and any applicable account requirements,
 product-specific and transient analytics rights, and any required prior written
-consent for **every named venue**. Review the current assessment and historical
-record in [admission](admission.md), including Coinbase's AI-use restriction and
-unresolved provider terms. The historical proposed two-request snapshot scope is
+consent for **every named venue**. Review the current [venue decisions](venues.md)
+and the historical record in [admission](admission.md), including Coinbase's AI-use
+restriction and unresolved provider terms. The historical proposed two-request snapshot scope is
 **not** permission for this streaming/analytics service. Independent permission
 does not necessarily mean separate written approval: a mandatory prior written
 approval requirement for this exact Hyperliquid public-client scope has not been
@@ -301,13 +308,80 @@ Only a human independently allowed to run this actual scope may replace
 ```
 
 This is an argument template, not a standalone command or permission grant.
-`VENUE` must be `kraken`, `coinbase`, `binance-us` or `hyperliquid`; repeat
+`VENUE` must be `kraken`, `coinbase`, `binance-us`, `hyperliquid` or `gemini`; repeat
 `--authorized-venue` only for separately permitted venues. `EXACT_ID` is the full
 native identity, never a base-symbol alias. The chosen venues constrain local service
 scope including metadata discovery, eligible BTC/ETH/SOL starter quote watches,
 the primary book/trades and requested candles—not just a single price snapshot.
 Do not combine these public options with `--authored`. The UI and startup label
 identify operator-attested personal display, **not provider approval**.
+
+### Gemini US spot: personal display
+
+**[INFERENCE]** The [official Texas availability](https://www.gemini.com/areas-of-availability/texas-us),
+[royalty-free no-key API grant](https://www.gemini.com/legal/api-agreement) and
+[express personal price/market-analysis permission](https://www.gemini.com/legal/market-data-agreement)
+support this private US **spot** scope, subject to their conditions and applicable
+[User Agreement](https://www.gemini.com/legal/gemini-trust-user-agreement).
+The requested API Use Form is not stated as a public-data precondition.
+No account, key, signed service, OEMS arrangement or paid plan is needed by this
+implementation. The incorporated market-data fee link redirected to a generic
+fees list in research: **no anonymous fee was identified, not a guaranteed zero-fee
+schedule**. Do not accept a charge or changed entitlement silently.
+See [the precise rights and fee caveats](venues.md#current-operational-choice-gemini-us-spot-only).
+
+With the current frontend already built, a human using that permitted scope can
+launch from the repository root:
+
+```sh
+env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
+  "$PWD/.venv/bin/python" -B -m src.workstation.cli display \
+  --authorized-venue gemini --primary gemini:ws-v1:spot:BTCUSD \
+  --confirm-personal-display --duration-seconds 3600 --port 8029
+```
+
+Open **http://127.0.0.1:8029/** in one private local tab. The exact identity is
+`gemini:ws-v1:spot:BTCUSD`, not a base-coin alias. Startup verifies only listed
+BTCUSD/ETHUSD/SOLUSD candidates plus the exact primary; an absent, nonspot or
+ineligible primary is not replaced. Gemini is opt-in display only: the ordinary
+catalog and authored four-venue/twelve-watch launch are unchanged.
+
+- In the Gemini product selector, choose an exact **uppercase native symbol**
+  from the previously fetched candidate list and explicitly request verification.
+  This fetches details for **one** listed symbol and appends verified spot metadata
+  to the catalog; it does not scan all candidates, change existing entries, select
+  a primary, monitor a quote or subscribe. The directory then reloads its local
+  representation. Listing status is not current-market readiness; unavailable
+  products remain unavailable.
+- Use the ordinary **Open** and **Monitor / Stop monitoring** actions separately
+  after eligibility is established. Quotes share one Gemini `@bookTicker` socket;
+  the selected native book and tape use separate `@depth20` and `@trade` lanes.
+  Lowercase subscription symbols do not change uppercase catalog identity.
+- The socket is exactly `wss://ws.gemini.com`, without query parameters. Depth20
+  is a **one-second top-20 replacement** view, not reconstructed full depth or
+  event-complete flow. BBO is not a trade or an invented last; no derivative
+  funding/mark/OI context is supplied.
+- Ticker-history candles support **1m, 5m, 15m, 30m, 1h and 6h** only.
+  Exchange-time candles, session-trade history, receive time and monotonic
+  freshness remain separate. Do not interpret nanosecond timestamp precision as
+  verified exchange-to-screen latency.
+- Public REST is documented at **120 requests/minute**; this client spaces Gemini
+  REST starts by at least **one second**, including metadata verification and
+  candles, within the existing shared budget. It is not an additional allowance
+  for tabs/processes. The absolute one-hour clock starts with first acquisition;
+  verification, selection and reconnection do not renew it.
+- Watch **System → Channels**, lane readiness and refusal/budget reasons. An ACK
+  or recent raw receive does not refresh book, tape or quote evidence; the
+  **five-second** freshness boundary is unchanged. A rejected subscription is
+  terminal. Stop on refusal, fee/rights conflict, expiry or budget exhaustion;
+  no automatic alternative host/product or restart-to-evade policy applies.
+
+This scope is personal viewing and ordinary transient analysis, not Gemini
+Artemis/derivatives, trading, benchmark/reference-rate construction, dissemination,
+AI/model input or provider-data qualification. The Data Agreement's permitted
+personal storage is broader than this profile: **recording/export remain disabled**,
+and public screenshots/video/data-bearing sharing are not authorized. No current
+listing, successful live session, liquidity, latency or reliability result is claimed.
 
 ### Exact three-venue operator launch: Hyperliquid BTC, one hour
 

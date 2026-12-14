@@ -29,6 +29,10 @@
 .live-listing-confirmation { flex: none; padding: 8px; border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); font-size: 11px; line-height: 1.45; }
 .live-listing-confirmation p { margin: 4px 0 7px; max-width: 100%; }
 .live-listing-confirmation > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.live-directory .live-gemini-listings { flex: 1 0 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--border); }
+.live-gemini-listings label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 7px; }
+.live-gemini-listings input { flex: 1 1 140px; min-width: 0; max-width: 240px; min-height: 28px; font: inherit; }
+.live-gemini-listings [role="status"] { overflow-wrap: anywhere; }
 .live-directory .live-directory-note { flex: none; margin: 0; padding: 5px 8px; color: var(--text-secondary); font-size: 11px; line-height: 1.45; }
 .live-directory-note strong { color: var(--text-primary); font-weight: 500; }
 .live-directory .live-directory-message { flex: none; margin: 0; padding: 5px 8px; border-block: 1px solid var(--border); color: var(--text-primary); line-height: 1.4; overflow-wrap: anywhere; }

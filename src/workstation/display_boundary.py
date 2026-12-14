@@ -29,6 +29,7 @@ _POST = frozenset(
         "comparisons",
         "display/watch",
         "display/listings",
+        "display/gemini-product",
         "replay",
         "market-data",
         "visualization",

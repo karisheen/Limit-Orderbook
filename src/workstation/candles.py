@@ -112,6 +112,7 @@ DERIBIT_INTERVALS = {
     },
     "1d": "1D",
 }
+GEMINI_INTERVALS = ("1m", "5m", "15m", "30m", "1h", "6h")
 FAMILIES = {
     "binance-global": "spot-v3",
     "binance-us": "spot-v3",
@@ -124,6 +125,19 @@ FAMILIES = {
 
 
 def supported_intervals(instrument: Instrument) -> tuple[str, ...]:
+    if instrument.venue == "gemini":
+        symbol = instrument.native_symbol
+        if (
+            instrument.api_family == "ws-v1"
+            and instrument.market_type == "spot"
+            and instrument.metadata_status == "verified"
+            and symbol.isascii()
+            and symbol.isalnum()
+            and symbol.isupper()
+            and str(instrument.instrument_id) == f"gemini:ws-v1:spot:{symbol}"
+        ):
+            return GEMINI_INTERVALS
+        return ()
     if instrument.venue == "okx":
         if (instrument.market_type, instrument.api_family) == ("spot", "v5-spot"):
             return tuple(OKX_INTERVALS)
@@ -286,8 +300,12 @@ def native_request(
     venue, symbol = instrument.venue, instrument.native_symbol
     if interval not in supported_intervals(instrument):
         raise ValueError("unsupported candle interval or instrument")
-    if venue == "kraken" and before_ns is not None:
-        raise ValueError("Kraken candles are recent-only")
+    if venue in ("kraken", "gemini") and before_ns is not None:
+        raise ValueError(f"{venue} candles are recent-only")
+    if venue == "gemini":
+        return TransportRequest(
+            "GET", f"https://api.gemini.com/v2/candles/{symbol}/{interval}"
+        )
     limit = min(limit, page_limit(instrument, before_ns))
     end = min(now_ns, before_ns - 1) if before_ns is not None else now_ns
     start = request_start(end, interval, limit)
@@ -406,8 +424,13 @@ def parse_native(
     now_ns: int,
     before_ns: int | None = None,
 ) -> tuple[Candle, ...]:
-    root = exact_json_loads(payload, max_bytes=2 * 1024 * 1024)
     venue = instrument.venue
+    if venue == "gemini":
+        if interval not in supported_intervals(instrument):
+            raise ValueError("unsupported Gemini candle interval or instrument")
+        if before_ns is not None:
+            raise ValueError("gemini candles are recent-only")
+    root = exact_json_loads(payload, max_bytes=2 * 1024 * 1024)
     if venue == "coinbase":
         rows = root["candles"]
     elif venue == "kraken":
@@ -474,6 +497,10 @@ def parse_native(
         elif venue == "kraken":
             item = candle(row[0], [*row[1:5], row[6]], interval, scale=SECOND)
         elif venue == "bybit":
+            item = candle(row[0], row[1:6], interval, scale=1_000_000)
+        elif venue == "gemini":
+            if not isinstance(row, list) or len(row) != 6:
+                raise ValueError("invalid Gemini candle schema")
             item = candle(row[0], row[1:6], interval, scale=1_000_000)
         elif venue == "kucoin":
             item = candle(
@@ -650,7 +677,12 @@ class CandleService:
                     "unsupported_interval" if supported else "unsupported_instrument",
                 ),
             )
-        if instrument.venue == "kraken" and before is not None:
+        if instrument.venue in ("kraken", "gemini") and before is not None:
+            reason = (
+                "kraken_recent_only_720"
+                if instrument.venue == "kraken"
+                else "gemini_recent_only"
+            )
             return self._response(
                 instrument,
                 interval,
@@ -660,7 +692,7 @@ class CandleService:
                 before,
                 identity,
                 state="limited",
-                reasons=("kraken_recent_only_720",),
+                reasons=(reason,),
             )
         key = (identity, interval, limit, before)
         cached = self.cache.get(key)
@@ -832,9 +864,13 @@ class CandleService:
             reasons = list(reasons)
         next_before = None
         if state is None:
-            if instrument.venue == "kraken":
+            if instrument.venue in ("kraken", "gemini"):
                 state = "limited"
-                reasons.append("kraken_recent_only_720")
+                reasons.append(
+                    "kraken_recent_only_720"
+                    if instrument.venue == "kraken"
+                    else "gemini_recent_only"
+                )
             else:
                 end = min(now, before - 1) if before is not None else now
                 start = request_start(end, interval, min(limit, maximum))
@@ -873,7 +909,9 @@ class CandleService:
             "requested_before_ns": None if before is None else str(before),
             "next_before_ns": None if next_before is None else str(next_before),
             "state": state,
-            "pagination": "recent_only" if instrument.venue == "kraken" else "time",
+            "pagination": (
+                "recent_only" if instrument.venue in ("kraken", "gemini") else "time"
+            ),
             "max_bars": maximum,
             "update_mode": "poll",
             "poll_interval_ms": CACHE_SECONDS * 1000,

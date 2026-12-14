@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, RefObject } from 'react';
 import type { Instrument, QuoteLane } from '../api';
 import { label, venueLabel } from '../format';
+import { displayOnly } from '../display-mode';
 import { selectableInstrument } from '../instrument-metadata';
 import { buildUniverse, searchUniverse } from '../market-universe';
 import { useDisplayFavorites } from '../display-favorites';
@@ -11,6 +12,7 @@ import { Icon } from '../orderflow/components/ui/Icons';
 import { useNativeTerminal } from './NativeContext';
 import { MarketRow } from './MarketRows';
 import { SavedWatches } from './SavedWatches';
+import { GeminiListings } from './GeminiListings';
 import './live-directory.css';
 
 const pageSize = 48;
@@ -82,6 +84,9 @@ export function LiveDirectory({ active, view, onViewChange, searchRef, onSelect 
   const sessionReady = !!frame && connected && !['loading', 'seeking', 'unavailable', 'error'].includes(frame.status);
   const removalReason = busy ? 'A market request is pending.' : !sessionReady ? 'Connect a live display session first.' : null;
   const mutationReason = removalReason ?? (!budgetActive ? 'Display budget is unavailable or expired.' : null);
+  const geminiScoped = displayOnly && catalog?.instruments.some(item => item.venue === 'gemini') &&
+    (frame ? frame.source.display_only && frame.source.mode === 'live' :
+      catalog?.sources.some(source => source.display_only && source.mode === 'live'));
   const blockedKey = JSON.stringify(Object.keys(budget?.blocked ?? {}).sort());
   const blocked = useMemo(() => new Set<string>(JSON.parse(blockedKey)), [blockedKey]);
   const counts = useMemo(() => {
@@ -184,6 +189,8 @@ export function LiveDirectory({ active, view, onViewChange, searchRef, onSelect 
       <button aria-label="Reset filters" disabled={!query && !venue && !quote && !market && !settlement && !availability} onClick={resetFilters}>Reset filters</button>
       <button aria-label="Refresh listings" disabled={!venue || busy} aria-expanded={!!refreshVenue} aria-controls="live-listing-confirmation" title={venue ? 'Explicitly refresh this venue’s native listings and reconnect the same primary' : 'Select one venue first'} onClick={() => setRefreshVenue(venue)}>Refresh listings</button>
       <SavedWatches />
+      {active && venue === 'gemini' && geminiScoped && <GeminiListings key={`${scope}:${frame?.generation ?? ''}`}
+        disabledReason={mutationReason ?? budget?.blocked.gemini ?? null} />}
     </div>
     {refreshVenue && <section id="live-listing-confirmation" className="live-listing-confirmation" aria-label="Confirm listings refresh">
       <strong>Refresh {venueLabel(refreshVenue)} listings?</strong>

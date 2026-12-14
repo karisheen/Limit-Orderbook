@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import time
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from .adapter_catalog import AdapterCatalog, DiscoveryReceipt, VenueStatus
 from .adapters.base import Adapter, TransportRequest
@@ -17,15 +17,25 @@ from .candles import CandleService
 from .display_transport import DisplayTransport
 from .events import SubscriptionKey
 from .ingestion import FeedSupervisor, SupervisorConfig
-from .instruments import Instrument, InstrumentCatalog, MetadataSnapshot
+from .instruments import (
+    Instrument,
+    InstrumentCatalog,
+    MetadataSnapshot,
+    UnknownInstrument,
+)
 from .ownership import join_owned
 from .quote_monitor import QuoteMonitor
 from .quote_protocol import validate_quote_instrument
 from .subscriptions import SubscriptionRegistry
-from .transport import PublicTransportError
+from .transport import PublicTransportError, explicit_metadata_requests
+
+
+if TYPE_CHECKING:
+    from .adapters.gemini import GeminiAdapter
 
 
 DISPLAY_VENUES = ("kraken", "coinbase", "binance-us", "hyperliquid")
+PUBLIC_DISPLAY_VENUES = (*DISPLAY_VENUES, "gemini")
 _MAX_VENUE_INSTRUMENTS = 4096
 _MAX_INSTRUMENT_ID = 256
 _DISPLAY_END_REASONS = {
@@ -38,11 +48,13 @@ _FAMILIES = {
     "coinbase": ("advanced-trade", ("spot",)),
     "binance-us": ("spot-v3", ("spot",)),
     "hyperliquid": ("info", ("spot", "perpetual")),
+    "gemini": ("ws-v1", ("spot",)),
 }
 _SYMBOLS = {
     "kraken": r"[A-Z0-9]+/[A-Z0-9]+",
     "coinbase": r"[A-Z0-9]+-[A-Z0-9]+",
     "binance-us": r"[A-Z0-9]+",
+    "gemini": r"[A-Z0-9]{1,32}",
 }
 
 
@@ -76,15 +88,24 @@ class _Fixture(Protocol):
 class _ScopedCatalog(AdapterCatalog):
     """No global bootstrap or lazy allocation outside the operator's permit set."""
 
-    def __init__(self, venues: tuple[str, ...]) -> None:
+    def __init__(self, venues: tuple[str, ...], *, primary: str | None = None) -> None:
         super().__init__(include_binance_us="binance-us" in venues)
         self.statuses = {venue: VenueStatus(venue) for venue in venues}
         self.discovery_receipts = {venue: DiscoveryReceipt(venue) for venue in venues}
         self._venues = frozenset(venues)
+        self._gemini_primary = (
+            primary.split(":", 3)[3]
+            if primary is not None and primary.startswith("gemini:")
+            else None
+        )
 
     def adapter(self, venue: str) -> Adapter:
         if venue not in self._venues:
             raise ValueError("venue is not admitted for display")
+        if venue == "gemini" and venue not in self.adapters:
+            from .adapters.gemini import GeminiAdapter
+
+            self.adapters[venue] = GeminiAdapter(primary_symbol=self._gemini_primary)
         return super().adapter(venue)
 
     def seed_streaming(self) -> tuple[Instrument, ...]:
@@ -157,9 +178,9 @@ class DisplayProfile:
         if (
             not isinstance(venues, tuple)
             or not venues
-            or len(venues) > len(DISPLAY_VENUES)
+            or len(venues) > len(PUBLIC_DISPLAY_VENUES)
             or any(
-                not isinstance(venue, str) or venue not in DISPLAY_VENUES
+                not isinstance(venue, str) or venue not in PUBLIC_DISPLAY_VENUES
                 for venue in venues
             )
             or len(set(venues)) != len(venues)
@@ -191,7 +212,7 @@ class DisplayProfile:
             self.transport.connect,
             reconnect_seconds=0.25 if self.synthetic else 5.0,
         )
-        catalog = _ScopedCatalog(venues)
+        catalog = _ScopedCatalog(venues, primary=primary)
         config = SupervisorConfig(
             ws_failures_before_rest=1000,
             queue_bytes=8 * 1024 * 1024,
@@ -338,6 +359,7 @@ class DisplayProfile:
                     "coinbase": f"{asset}-USD",
                     "binance-us": f"{asset}USDT",
                     "hyperliquid": asset,
+                    "gemini": f"{asset}USD",
                 }[venue]
                 market_type = "perpetual" if venue == "hyperliquid" else "spot"
                 candidates.append(f"{venue}:{family}:{market_type}:{symbol}")
@@ -457,7 +479,7 @@ class DisplayProfile:
             )
             for item in incoming
         )
-        candidate = _ScopedCatalog(self.venues)
+        candidate = _ScopedCatalog(self.venues, primary=self.primary)
         candidate.instruments.apply_metadata(
             MetadataSnapshot(
                 "display-scope",
@@ -505,8 +527,11 @@ class DisplayProfile:
                 raise PublicTransportError("closed")
             if catalog._discovery_active or self._listings_owned():
                 raise PublicTransportError("discovery_in_progress")
+            remaining = catalog._discovery_next.get(venue, 0) - time.monotonic()
+            if remaining > 0:
+                raise PublicTransportError("rate_limited", retry_after=remaining)
             catalog._discovery_active = True
-            staged = _ScopedCatalog((venue,))
+            staged = _ScopedCatalog((venue,), primary=self.primary)
             staged._discovery_next = dict(catalog._discovery_next)
             staged._discovery_denied = set(catalog._discovery_denied)
             try:
@@ -543,7 +568,7 @@ class DisplayProfile:
                 )
                 if blocked:
                     staged._discovery_denied.add(venue)
-                failed = _ScopedCatalog((venue,))
+                failed = _ScopedCatalog((venue,), primary=self.primary)
                 failed.statuses[venue] = VenueStatus(
                     venue,
                     "blocked" if blocked else "unavailable",
@@ -583,6 +608,165 @@ class DisplayProfile:
             "active": sum(item.venue == venue for item in self._eligible.values()),
             "total": sum(item.venue == venue for item in catalog.instruments.list()),
         }
+
+    @property
+    def gemini_symbols(self) -> tuple[str, ...]:
+        """Listed candidates are not verified instruments or subscription permits."""
+        if "gemini" not in self.venues or self._closing or not self._started:
+            return ()
+        adapter = cast(
+            "GeminiAdapter | None", self.registry.catalog.adapters.get("gemini")
+        )
+        return () if adapter is None else adapter.symbols
+
+    def _gemini_product_owned(self, identity: str) -> bool:
+        registry, monitor = self.registry, self.monitor
+        if any(key.instrument_id == identity for key in registry._entries):
+            return True
+        if any(
+            lease.key.instrument_id == identity for lease in registry._leases.values()
+        ):
+            return True
+        if any(
+            item.instrument_id == identity
+            for instruments in monitor._owners.values()
+            for item in instruments
+        ):
+            return True
+        groups = [*monitor._desired.values(), *monitor._running.values()]
+        for group in groups:
+            while True:
+                if any(item.instrument_id == identity for item in group.instruments):
+                    return True
+                if group.retiring is None:
+                    break
+                group = group.retiring
+        return False
+
+    async def verify_gemini_product(self, symbol: str) -> Instrument:
+        """Verify one listed spot product without acquiring or rewriting live owners."""
+        catalog = self.registry.catalog
+        if "gemini" not in self.venues:
+            raise ValueError("Gemini is not admitted for display")
+        if (
+            not isinstance(symbol, str)
+            or re.fullmatch(_SYMBOLS["gemini"], symbol, re.ASCII) is None
+        ):
+            raise ValueError("invalid native Gemini symbol")
+        identity = f"gemini:ws-v1:spot:{symbol}"
+
+        def admit() -> Instrument | None:
+            if self._closing or not self._started:
+                raise PublicTransportError("closed")
+            self.transport.check("gemini")
+            if "gemini" in catalog._discovery_denied:
+                raise PublicTransportError("blocked")
+            if catalog._discovery_active:
+                raise PublicTransportError("discovery_in_progress")
+            if symbol not in self.gemini_symbols:
+                raise ValueError("Gemini symbol was not listed")
+            try:
+                previous = catalog.instruments.get(identity)
+            except UnknownInstrument:
+                previous = None
+            if previous is not None and (
+                previous.status != "unavailable"
+                or not previous.metadata_version.startswith("display-unavailable:")
+                or self._gemini_product_owned(identity)
+            ):
+                raise ValueError("Gemini product is already verified or owned")
+            if (
+                previous is None
+                and sum(
+                    item.venue == "gemini" for item in self._listing_metadata.values()
+                )
+                >= _MAX_VENUE_INSTRUMENTS
+            ):
+                raise PublicTransportError("metadata_capacity")
+            remaining = catalog._discovery_next.get("gemini", 0) - time.monotonic()
+            if remaining > 0:
+                raise PublicTransportError("rate_limited", retry_after=remaining)
+            return previous
+
+        admit()
+        async with self._lifecycle:
+            previous = admit()
+            catalog._discovery_active = True
+            retry_after = 30.0
+            try:
+                self.transport._start()
+                async with asyncio.timeout(min(20, self.transport.remaining_time())):
+                    if self._fixture is not None:
+                        # Authored profiles cannot fall through to provider discovery.
+                        verify = getattr(self._fixture, "verify_gemini_product", None)
+                        if verify is None:
+                            raise PublicTransportError("unsupported")
+                        snapshot = await verify(symbol)
+                    else:
+                        with self.transport.http_scope(), explicit_metadata_requests():
+                            adapter = cast("GeminiAdapter", catalog.adapter("gemini"))
+                            snapshot = await adapter.discover_symbol(symbol)
+                if len(snapshot.instruments) != 1:
+                    raise ValueError("Gemini verification requires one exact product")
+                instrument = snapshot.instruments[0]
+                if (
+                    str(instrument.instrument_id) != identity
+                    or instrument.venue != "gemini"
+                    or instrument.api_family != "ws-v1"
+                    or instrument.market_type != "spot"
+                    or instrument.native_symbol != symbol
+                    or instrument.metadata_status != "verified"
+                    or instrument.metadata_source == "unspecified"
+                ):
+                    raise ValueError("Gemini verification returned unexpected metadata")
+                eligible = validate_quote_instrument(instrument)
+                if previous is not None:
+                    prior = self._listing_metadata[identity]
+                    if (
+                        prior.base != instrument.base
+                        or prior.quote != instrument.quote
+                        or prior.settlement != instrument.settlement
+                        or instrument.metadata_version == prior.metadata_version
+                        or instrument.metadata_asof_wall_ns
+                        < prior.metadata_asof_wall_ns
+                    ):
+                        raise ValueError("stable native asset identity changed")
+                    validated = InstrumentCatalog()
+                    validated.apply_metadata(
+                        MetadataSnapshot("display-scope", 0, "prior", (prior,))
+                    )
+                    validated.apply_metadata(snapshot)
+                    if self._gemini_product_owned(identity):
+                        raise PublicTransportError("discovery_in_progress")
+                # No await after the final admission check or during publication.
+                self.transport.check("gemini")
+                if self._closing:
+                    raise PublicTransportError("closed")
+                if "gemini" in catalog._discovery_denied:
+                    raise PublicTransportError("blocked")
+                catalog.instruments.apply_metadata(snapshot)
+                self._listing_metadata[identity] = instrument
+                if eligible:
+                    self._eligible[identity] = instrument
+                else:
+                    self._eligible.pop(identity, None)
+                # Explicit additions are directory entries, not future default watches.
+                return instrument
+            except PublicTransportError as exc:
+                retry_after = max(retry_after, exc.retry_after)
+                if exc.reason == "blocked" or exc.status in (401, 403, 451):
+                    catalog._discovery_denied.add("gemini")
+                    self.transport._block("gemini")
+                raise
+            except TimeoutError:
+                self.transport.check("gemini")
+                raise PublicTransportError("metadata_timeout") from None
+            finally:
+                catalog._discovery_next["gemini"] = max(
+                    catalog._discovery_next.get("gemini", 0),
+                    time.monotonic() + retry_after,
+                )
+                catalog._discovery_active = False
 
     def resolve(self, ids: list[str] | tuple[str, ...]) -> tuple[Instrument, ...]:
         if self._closing or not self._started:

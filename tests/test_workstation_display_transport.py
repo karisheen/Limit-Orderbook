@@ -174,6 +174,383 @@ def client_for(handler):
     return httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False)
 
 
+GEMINI_WS = "wss://ws.gemini.com"
+GEMINI_SYMBOLS = TransportRequest("GET", "https://api.gemini.com/v1/symbols")
+GEMINI_SUBSCRIBE = '{"id":"1","method":"SUBSCRIBE","params":["btcusd@bookTicker"]}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,payload",
+    [
+        ("/v1/symbols", b'["btcusd","ethusd"]'),
+        ("/v1/symbols/details/BTCUSD", b'{"symbol":"BTCUSD","status":"open"}'),
+        *[
+            (f"/v2/candles/BTCUSD/{interval}", b"[[1700000000000,1,2,1,2,3]]")
+            for interval in ("1m", "5m", "15m", "30m", "1h", "6h")
+        ],
+    ],
+)
+async def test_gemini_exact_public_get_preserves_arrays_and_charges(path, payload):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, content=payload)
+
+    async with (
+        authority(("gemini",)) as (policy, _, _),
+        client_for(respond) as client,
+    ):
+        with policy.http_scope():
+            result = await fetch_public(
+                TransportRequest("GET", "https://api.gemini.com" + path),
+                client=client,
+            )
+        assert result == payload
+        assert len(calls) == policy.status()["http_requests"] == 1
+        assert policy.status()["payload_bytes"] == len(payload)
+        assert calls[0].method == "GET"
+        assert not calls[0].url.query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://api.gemini.com/v1/symbols?",
+        "https://api.gemini.com/v1/symbols?symbol=BTCUSD",
+        "https://api.gemini.com/v1/symbols/details/BTCUSD?limit=1",
+        "https://api.gemini.com/v1/symbols/details/btcusd",
+        "https://api.gemini.com/v1/symbols/details/BTC-USD",
+        "https://api.gemini.com/v1/symbols/details/" + "A" * 33,
+        "https://api.gemini.com/v1/symbols/details/",
+        "https://api.gemini.com/v1/symbols/details/%42TCUSD",
+        "https://api.gemini.com/v1/symbols/details/../balances",
+        "https://api.gemini.com/v1/symbols/details/BTCUSD/",
+        "https://api.gemini.com/v2/candles/BTCUSD/1d",
+        "https://api.gemini.com/v2/candles/BTCUSD/1m?limit=1",
+        "https://api.gemini.com/v1/book/BTCUSD",
+        "https://api.gemini.com/v1/trades/BTCUSD",
+        "https://api.gemini.com/v1/balances",
+        "https://api.gemini.com/v1/orders",
+        "https://api.gemini.com:443/v1/symbols",
+        "https://api.gemini.com.evil.example/v1/symbols",
+        "https://api.sandbox.gemini.com/v1/symbols",
+    ],
+)
+async def test_gemini_http_path_denial_precedes_io_and_charges(endpoint):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, content=b"[]")
+
+    async with (
+        authority(("gemini",)) as (policy, _, _),
+        client_for(respond) as client,
+    ):
+        with policy.http_scope(), pytest.raises((ValueError, PublicTransportError)):
+            await fetch_public(TransportRequest("GET", endpoint), client=client)
+        assert calls == []
+        assert policy.status()["http_requests"] == 0
+        assert policy.status()["payload_bytes"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method,body", [("POST", None), ("POST", b"{}"), ("GET", b"{}")]
+)
+async def test_gemini_http_never_accepts_a_body_or_post(method, body):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, content=b"[]")
+
+    async with (
+        authority(("gemini",)) as (policy, _, _),
+        client_for(respond) as client,
+    ):
+        with policy.http_scope(), pytest.raises((ValueError, PublicTransportError)):
+            await fetch_public(
+                TransportRequest(method, GEMINI_SYMBOLS.endpoint_id, body),
+                client=client,
+            )
+        assert calls == []
+        assert policy.status()["http_requests"] == 0
+        assert policy.status()["payload_bytes"] == 0
+
+
+@pytest.mark.asyncio
+async def test_gemini_requires_explicit_venue_authority_for_both_transports():
+    async with authority() as (policy, connector, _):
+        with pytest.raises(PublicTransportError, match="^blocked$"):
+            await policy.before_http(GEMINI_SYMBOLS)
+        with pytest.raises(PublicTransportError, match="^blocked$"):
+            async with policy.connect(GEMINI_WS):
+                pytest.fail("Gemini was implicitly authorized")
+        assert connector.calls == []
+        assert policy.status()["attempts"] == policy.status()["http_requests"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        GEMINI_WS + "/",
+        GEMINI_WS + "?",
+        GEMINI_WS + "?streams=btcusd@bookTicker",
+        GEMINI_WS + "/v1/marketdata/btcusd",
+        GEMINI_WS + ":443",
+        "wss://ws.gemini.com.evil.example",
+        "wss://api.gemini.com",
+    ],
+)
+async def test_gemini_ws_endpoint_is_exact_before_dial(endpoint):
+    async with authority(("gemini",)) as (policy, connector, _):
+        with pytest.raises(PublicTransportError, match="^blocked$"):
+            async with policy.connect(endpoint):
+                pytest.fail("noncanonical Gemini endpoint opened")
+        assert connector.calls == []
+        assert policy.status()["attempts"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
+        {
+            "id": "1",
+            "method": "SUBSCRIBE",
+            "params": ["btcusd@bookTicker", "ethusd@bookTicker"],
+        },
+        {"id": "1", "method": "SUBSCRIBE", "params": ["btcusd@depth20"]},
+        {"id": "1", "method": "SUBSCRIBE", "params": ["btcusd@trade"]},
+    ],
+)
+async def test_gemini_public_ws_topics_preserve_ack_and_shared_charges(message):
+    payload = json.dumps(message)
+    acknowledgement = b'{"id":"1","status":200}'
+    connector = Connector(Socket(acknowledgement))
+    async with authority(("gemini",), connector=connector) as (policy, _, _):
+        async with policy.connect(GEMINI_WS) as ws:
+            await ws.send(payload)
+            assert await anext(ws) == acknowledgement
+            assert connector.sockets[0].sent == [payload]
+            assert policy.status()["subscriptions"] == 1
+            assert policy.status()["payload_bytes"] == (
+                len(payload) + len(acknowledgement)
+            )
+            assert connector.calls[0][1]["ping_interval"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"method":"ping"}',
+        '{"method":"pong"}',
+        '{"id":"1","method":"UNSUBSCRIBE","params":["btcusd@trade"]}',
+        '{"id":"1","method":"subscribe","params":["btcusd@trade"]}',
+        '{"id":1,"method":"SUBSCRIBE","params":["btcusd@trade"]}',
+        '{"id":"1","type":"subscribe","params":["btcusd@trade"]}',
+        '{"id":"1","method":"SUBSCRIBE","params":[]}',
+        '{"id":"1","method":"SUBSCRIBE","params":"btcusd@trade"}',
+        '{"id":"1","method":"SUBSCRIBE","params":[null]}',
+        '{"id":"1","method":"SUBSCRIBE","params":["BTCUSD@trade"]}',
+        '{"id":"1","method":"SUBSCRIBE","params":["btc-usd@trade"]}',
+        '{"id":"1","method":"SUBSCRIBE","params":["btcusd@depth"]}',
+        '{"id":"1","method":"SUBSCRIBE","params":["btcusd@depth20@100ms"]}',
+        '{"id":"1","method":"SUBSCRIBE","params":["btcusd@bookTicker","orders"]}',
+        '{"id":"1","method":"SUBSCRIBE","params":["btcusd@trade"],"type":"subscribe"}',
+        '{"id":"1","method":"SUBSCRIBE","params":["btcusd@trade"],'
+        '"subscription":{"type":"l2Book"}}',
+        '{"id":"1","method":"SUBSCRIBE","params":["' + "a" * 33 + '@trade"]}',
+        '{"id":"1","method":"SUBSCRIBE","params":["btcusd@trade"],'
+        '"params":["balances"]}',
+    ],
+)
+async def test_gemini_ws_rejects_unsafe_envelopes_without_writes_or_charges(payload):
+    async with authority(("gemini",)) as (policy, connector, _):
+        async with policy.connect(GEMINI_WS) as ws:
+            before = policy.status()
+            with pytest.raises(PublicTransportError, match="^blocked$"):
+                await ws.send(payload)
+            assert connector.sockets[0].sent == []
+            assert policy.status()["subscriptions"] == before["subscriptions"] == 0
+            assert policy.status()["payload_bytes"] == before["payload_bytes"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload,reason",
+    [
+        (b'{"result":"error","reason":"authored-private-detail"}', "blocked"),
+        (b'{"id":"1","status":403}', "blocked"),
+        (b'{"id":"1","status":429}', "rate_limited"),
+        (b'{"id":"1","status":500}', "blocked"),
+        (b'{"id":"1","status":"200"}', "blocked"),
+        (b'{"id":"1","status":200.0}', "blocked"),
+        (b'{"type":"error"}', "blocked"),
+        (b'{"error":"authored-private-detail"}', "blocked"),
+        (b"[]", "invalid_payload"),
+    ],
+)
+async def test_gemini_ws_refusal_is_terminal_only_for_gemini(payload, reason):
+    connector = Connector(Socket(payload), Socket(b"{}"))
+    async with authority(("gemini", "kraken"), connector=connector) as (policy, _, _):
+        async with (
+            policy.connect(GEMINI_WS) as gemini,
+            policy.connect(WS["kraken"]) as kraken,
+        ):
+            with pytest.raises(PublicTransportError, match="^blocked$"):
+                await anext(gemini)
+            assert await anext(kraken) == b"{}"
+            with pytest.raises(PublicTransportError, match="^blocked$"):
+                await policy.before_http(GEMINI_SYMBOLS)
+            with pytest.raises(PublicTransportError, match="^blocked$"):
+                async with policy.connect(GEMINI_WS):
+                    pytest.fail("Gemini refusal was retried")
+            assert policy.status()["state"] == "open"
+            assert policy.status()["blocked"] == {"gemini": reason}
+            assert policy.status()["attempts"] == len(connector.calls) == 2
+            assert policy.status()["payload_bytes"] == len(payload) + 2
+            assert "authored-private-detail" not in json.dumps(policy.status())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 301, 302, 307, 401, 403, 404, 410, 429, 451])
+async def test_gemini_http_refusal_never_retries_or_redirects(status):
+    calls = []
+    payload = b'{"result":"error","reason":"authored-private-detail"}'
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(
+            status,
+            content=payload,
+            headers={"Location": "https://api.gemini.com/v1/symbols/details/BTCUSD"},
+        )
+
+    async with (
+        authority(("gemini", "kraken")) as (policy, connector, _),
+        client_for(respond) as client,
+    ):
+        with policy.http_scope(), pytest.raises(PublicTransportError):
+            await fetch_public(GEMINI_SYMBOLS, client=client)
+        with policy.http_scope(), pytest.raises(PublicTransportError):
+            await fetch_public(GEMINI_SYMBOLS, client=client)
+        with pytest.raises(PublicTransportError):
+            async with policy.connect(GEMINI_WS):
+                pytest.fail("HTTP refusal admitted a Gemini socket")
+        async with policy.connect(WS["kraken"]):
+            policy.check("kraken")
+        assert len(calls) == policy.status()["http_requests"] == 1
+        assert len(connector.calls) == policy.status()["attempts"] == 1
+        assert policy.status()["payload_bytes"] == (
+            len(payload) if status == 200 else 0
+        )
+        assert policy.status()["blocked"] == {
+            "gemini": "rate_limited" if status == 429 else "blocked"
+        }
+        assert "authored-private-detail" not in json.dumps(policy.status())
+
+
+@pytest.mark.asyncio
+async def test_gemini_http_pacing_is_one_second_across_catalog_and_candles():
+    calls = []
+    clock = Clock()
+
+    def respond(request):
+        calls.append((str(request.url), clock()))
+        return httpx.Response(200, content=b"[]")
+
+    async with (
+        authority(("gemini",), paced=True, clock=clock, duration_seconds=10) as (
+            policy,
+            _,
+            _,
+        ),
+        client_for(respond) as client,
+    ):
+        with policy.http_scope():
+            await fetch_public(GEMINI_SYMBOLS, client=client)
+            pending = [
+                asyncio.create_task(
+                    fetch_public(
+                        TransportRequest("GET", "https://api.gemini.com" + path),
+                        client=client,
+                    )
+                )
+                for path in ("/v1/symbols/details/BTCUSD", "/v2/candles/BTCUSD/1m")
+            ]
+            try:
+                await clock.deadlines([101, 101, 110])
+                assert len(calls) == 1
+                clock.advance(101)
+                await clock.deadlines([102, 110])
+                assert len(calls) == 2
+                clock.advance(102)
+                await asyncio.wait_for(asyncio.gather(*pending), 1)
+                assert [started for _, started in calls] == [100, 101, 102]
+                assert policy.status()["http_requests"] == 3
+                assert policy.status()["payload_bytes"] == 6
+            finally:
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", ["bytes", "subscriptions"])
+async def test_gemini_uses_existing_shared_byte_and_subscription_ceilings(budget):
+    acknowledgement = b'{"id":"1","status":200}'
+    bounds = (
+        {
+            "max_payload_bytes": len(acknowledgement)
+            + len(GEMINI_SUBSCRIBE)
+            + len(SUBSCRIBE)
+        }
+        if budget == "bytes"
+        else {"max_subscriptions": 2}
+    )
+    async with authority(
+        ("gemini", "kraken"),
+        connector=Connector(Socket(acknowledgement), Socket()),
+        **bounds,
+    ) as (policy, connector, _):
+        async with (
+            policy.connect(GEMINI_WS) as gemini,
+            policy.connect(WS["kraken"]) as kraken,
+        ):
+            await gemini.send(GEMINI_SUBSCRIBE)
+            assert await anext(gemini) == acknowledgement
+            await kraken.send(SUBSCRIBE)
+            before = policy.status()
+            with pytest.raises(PublicTransportError, match="^exhausted$"):
+                await gemini.send(GEMINI_SUBSCRIBE)
+            assert connector.sockets[0].sent == [GEMINI_SUBSCRIBE]
+            assert connector.sockets[1].sent == [SUBSCRIBE]
+            assert policy.status()["state"] == "exhausted"
+            assert policy.status()["subscriptions"] == before["subscriptions"] == 2
+            assert policy.status()["payload_bytes"] == before["payload_bytes"]
+
+
+@pytest.mark.asyncio
+async def test_gemini_refusal_fields_do_not_expand_other_venue_envelopes():
+    payload = b'{"result":"error","status":403}'
+    async with authority(("kraken",), connector=Connector(Socket(payload))) as (
+        policy,
+        _,
+        _,
+    ):
+        async with policy.connect(WS["kraken"]) as ws:
+            assert await anext(ws) == payload
+            assert policy.status()["blocked"] == {}
+            assert policy.status()["payload_bytes"] == len(payload)
+
+
 @pytest.mark.parametrize("venues", [(), ("kraken", "kraken"), ("bybit",), ("Kraken",)])
 def test_venue_scope_is_validated_before_io(venues):
     connector = Connector()
