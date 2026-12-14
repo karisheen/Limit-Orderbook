@@ -174,6 +174,357 @@ def client_for(handler):
     return httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False)
 
 
+PERPFINDER = TransportRequest(
+    "GET", "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1"
+)
+
+
+@pytest.mark.asyncio
+async def test_perpfinder_requires_separate_opt_in_without_native_or_ws_authority():
+    calls = []
+    async with (
+        authority() as (policy, connector, _),
+        client_for(
+            lambda request: calls.append(request) or httpx.Response(200, content=b"{}")
+        ) as client,
+    ):
+        with pytest.raises(PublicTransportError, match="^blocked$"):
+            policy.check("perpfinder")
+        with (
+            policy.http_scope(),
+            pytest.raises(PublicTransportError, match="^blocked$"),
+        ):
+            await fetch_public(PERPFINDER, client=client)
+        assert calls == []
+        assert policy.status()["http_requests"] == 0
+        assert connector.calls == []
+
+    async with authority(perpfinder=True) as (policy, connector, _):
+        policy.check("perpfinder")
+        assert policy.venues == VENUES
+        for endpoint in (
+            "wss://perpfinder.com",
+            "wss://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1",
+        ):
+            with pytest.raises(PublicTransportError, match="^blocked$"):
+                async with policy.connect(endpoint):
+                    pytest.fail("funding reference admitted a socket")
+        assert connector.calls == []
+        assert policy.status()["attempts"] == 0
+
+    with pytest.raises(ValueError, match="unsupported display venues"):
+        DisplayTransport(("perpfinder",), perpfinder=True, connector=Connector())
+
+
+@pytest.mark.parametrize("enabled", [None, 0, 1, "true"])
+def test_perpfinder_opt_in_requires_a_boolean(enabled):
+    with pytest.raises(ValueError, match="invalid funding reference authority"):
+        DisplayTransport(VENUES, perpfinder=enabled, connector=Connector())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asset", ["BTC", "ETH", "bTc123", "A" * 32])
+async def test_perpfinder_exact_get_preserves_bytes_and_charges_shared_budget(asset):
+    calls = []
+    payload = b'{"data":[{"rate":0.0001000}]}'
+    request = TransportRequest(
+        "GET", f"https://perpfinder.com/api/data/funding-rates?asset={asset}&limit=1"
+    )
+
+    def respond(actual):
+        calls.append(actual)
+        return httpx.Response(200, content=payload)
+
+    async with (
+        authority(perpfinder=True) as (policy, _, _),
+        client_for(respond) as client,
+    ):
+        with policy.http_scope():
+            assert await fetch_public(request, client=client, attempts=1) == payload
+        assert len(calls) == policy.status()["http_requests"] == 1
+        assert str(calls[0].url) == request.endpoint_id
+        assert calls[0].method == "GET"
+        assert calls[0].content == b""
+        assert policy.status()["payload_bytes"] == len(payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1",
+        "https://www.perpfinder.com/api/data/funding-rates?asset=BTC&limit=1",
+        "https://perpfinder.com.evil.test/api/data/funding-rates?asset=BTC&limit=1",
+        "https://PERPFINDER.com/api/data/funding-rates?asset=BTC&limit=1",
+        "https://perpfinder.com./api/data/funding-rates?asset=BTC&limit=1",
+        "https://perpfinder.com:443/api/data/funding-rates?asset=BTC&limit=1",
+        "https://user@perpfinder.com/api/data/funding-rates?asset=BTC&limit=1",
+        "https://perpfinder.com/api/data/funding-rates/?asset=BTC&limit=1",
+        "https://perpfinder.com/api/data/../data/funding-rates?asset=BTC&limit=1",
+        "https://perpfinder.com/api/data/%66unding-rates?asset=BTC&limit=1",
+        "https://perpfinder.com/api/data/funding-rates",
+        "https://perpfinder.com/api/data/funding-rates?limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC",
+        "https://perpfinder.com/api/data/funding-rates?limit=1&asset=BTC",
+        "https://perpfinder.com/api/data/funding-rates?asset=&limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC-USD&limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC_USD&limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC/USDC&limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTＣ&limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=%42TC&limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC+&limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC%0A&limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=" + "A" * 33 + "&limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=0",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=01",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=2",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1&",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1&asset=ETH",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1&limit=1",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1&symbol=BTC",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1&api_key=secret",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1#fragment",
+        "https://perpfinder.com/api/data/funding-rates?asset=BTC&limit=1\n",
+        "https://perpfinder.com/api/data/prices?asset=BTC&limit=1",
+        "https://api.kraken.com/0/public/AssetPairs?asset=BTC&limit=1",
+    ],
+)
+async def test_perpfinder_endpoint_variations_never_reach_io(endpoint):
+    calls = []
+    async with (
+        authority(perpfinder=True) as (policy, _, _),
+        client_for(
+            lambda request: calls.append(request) or httpx.Response(200, content=b"{}")
+        ) as client,
+    ):
+        with policy.http_scope(), pytest.raises((ValueError, PublicTransportError)):
+            await fetch_public(TransportRequest("GET", endpoint), client=client)
+        assert calls == []
+        assert policy.status()["http_requests"] == policy.status()["payload_bytes"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method,body,headers",
+    [
+        ("POST", None, ()),
+        ("POST", b"{}", ()),
+        (
+            "POST",
+            b"asset=BTC&limit=1",
+            (("content-type", "application/x-www-form-urlencoded"),),
+        ),
+        ("GET", b"{}", ()),
+        ("GET", None, (("Authorization", "secret"),)),
+        ("GET", None, (("X-API-Key", "secret"),)),
+    ],
+)
+async def test_perpfinder_rejects_methods_bodies_and_credentials(method, body, headers):
+    calls = []
+    async with (
+        authority(perpfinder=True) as (policy, _, _),
+        client_for(
+            lambda request: calls.append(request) or httpx.Response(200, content=b"{}")
+        ) as client,
+    ):
+        with policy.http_scope(), pytest.raises((ValueError, PublicTransportError)):
+            request = TransportRequest(method, PERPFINDER.endpoint_id, body, headers)
+            await fetch_public(request, client=client)
+        assert calls == []
+        assert policy.status()["http_requests"] == policy.status()["payload_bytes"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status", [200, 301, 302, 307, 308, 401, 403, 404, 410, 429, 451]
+)
+async def test_perpfinder_refusal_is_terminal_without_redirect_or_native_revocation(
+    status,
+):
+    calls = []
+    payload = b'{"error":"authored-private-detail"}'
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(
+            status,
+            content=payload,
+            headers={"Location": "https://api.kraken.com/0/public/AssetPairs"},
+        )
+
+    async with (
+        authority(perpfinder=True) as (policy, connector, _),
+        client_for(respond) as client,
+    ):
+        with policy.http_scope(), pytest.raises(PublicTransportError):
+            await fetch_public(PERPFINDER, client=client)
+        with pytest.raises(PublicTransportError, match="^blocked$"):
+            policy.check("perpfinder")
+        with (
+            policy.http_scope(),
+            pytest.raises(PublicTransportError, match="^blocked$"),
+        ):
+            await fetch_public(PERPFINDER, client=client)
+        async with policy.connect(WS["hyperliquid"]):
+            policy.check("hyperliquid")
+        assert len(calls) == policy.status()["http_requests"] == 1
+        assert len(connector.calls) == 1
+        assert policy.status()["state"] == "open"
+        assert policy.status()["blocked"] == {
+            "perpfinder": "rate_limited" if status == 429 else "blocked"
+        }
+        assert policy.status()["payload_bytes"] == (
+            len(payload) if status == 200 else 0
+        )
+        assert "authored-private-detail" not in json.dumps(policy.status())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [b"null", b"1", b'{"broken":'])
+async def test_perpfinder_invalid_envelope_latches_only_reference_denial(payload):
+    async with (
+        authority(perpfinder=True) as (policy, _, _),
+        client_for(lambda request: httpx.Response(200, content=payload)) as client,
+    ):
+        with policy.http_scope(), pytest.raises(PublicTransportError):
+            await fetch_public(PERPFINDER, client=client, attempts=1)
+        with pytest.raises(PublicTransportError, match="^blocked$"):
+            policy.check("perpfinder")
+        policy.check("hyperliquid")
+        assert policy.status()["blocked"] == {"perpfinder": "invalid_payload"}
+        assert policy.status()["payload_bytes"] == len(payload)
+
+
+@pytest.mark.asyncio
+async def test_perpfinder_http_pacing_is_shared_across_assets():
+    calls = []
+    clock = Clock()
+
+    def respond(request):
+        calls.append(clock())
+        return httpx.Response(200, content=b"{}")
+
+    async with (
+        authority(perpfinder=True, paced=True, clock=clock, duration_seconds=10) as (
+            policy,
+            _,
+            _,
+        ),
+        client_for(respond) as client,
+    ):
+        with policy.http_scope():
+            await fetch_public(PERPFINDER, client=client, attempts=1)
+            pending = [
+                asyncio.create_task(
+                    fetch_public(
+                        TransportRequest(
+                            "GET",
+                            f"https://perpfinder.com/api/data/funding-rates?asset={asset}&limit=1",
+                        ),
+                        client=client,
+                        attempts=1,
+                    )
+                )
+                for asset in ("ETH", "BTC")
+            ]
+            try:
+                await clock.deadlines([101, 101, 110])
+                assert calls == [100]
+                clock.advance(101)
+                await clock.deadlines([102, 110])
+                assert calls == [100, 101]
+                clock.advance(102)
+                await asyncio.wait_for(asyncio.gather(*pending), 1)
+                assert calls == [100, 101, 102]
+            finally:
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_perpfinder_pacing_cannot_extend_the_native_display_deadline():
+    calls = []
+    async with (
+        authority(perpfinder=True, paced=True, duration_seconds=1) as (
+            policy,
+            _,
+            clock,
+        ),
+        client_for(
+            lambda request: calls.append(request) or httpx.Response(200, content=b"{}")
+        ) as client,
+    ):
+        async with policy.connect(WS["hyperliquid"]):
+            with policy.http_scope():
+                await fetch_public(PERPFINDER, client=client, attempts=1)
+                pending = asyncio.create_task(
+                    fetch_public(PERPFINDER, client=client, attempts=1)
+                )
+                try:
+                    await clock.deadlines([101, 101])
+                    clock.advance(101)
+                    with pytest.raises(PublicTransportError, match="^expired$"):
+                        await asyncio.wait_for(pending, 1)
+                finally:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+            assert len(calls) == policy.status()["http_requests"] == 1
+            assert policy.status()["state"] == "expired"
+            with pytest.raises(PublicTransportError, match="^expired$"):
+                policy.check("perpfinder")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reference_first", [False, True])
+async def test_perpfinder_and_native_http_share_request_exhaustion(reference_first):
+    calls = []
+    requests = (PERPFINDER, METADATA["hyperliquid"])
+    if not reference_first:
+        requests = requests[::-1]
+    async with (
+        authority(perpfinder=True, max_http_requests=1) as (policy, connector, _),
+        client_for(
+            lambda request: calls.append(request) or httpx.Response(200, content=b"{}")
+        ) as client,
+    ):
+        with policy.http_scope():
+            await fetch_public(requests[0], client=client, attempts=1)
+            with pytest.raises(PublicTransportError, match="^exhausted$"):
+                await fetch_public(requests[1], client=client, attempts=1)
+        with pytest.raises(PublicTransportError, match="^exhausted$"):
+            async with policy.connect(WS["hyperliquid"]):
+                pytest.fail("shared HTTP exhaustion admitted a native socket")
+        assert len(calls) == policy.status()["http_requests"] == 1
+        assert connector.calls == []
+        assert policy.status()["state"] == "exhausted"
+
+
+@pytest.mark.asyncio
+async def test_perpfinder_and_native_socket_share_application_byte_exhaustion():
+    connector = Connector(Socket(b"{}"))
+    async with (
+        authority(perpfinder=True, max_payload_bytes=3, connector=connector) as (
+            policy,
+            _,
+            _,
+        ),
+        client_for(lambda request: httpx.Response(200, content=b"{}")) as client,
+    ):
+        async with policy.connect(WS["hyperliquid"]) as ws:
+            assert await anext(ws) == b"{}"
+            with (
+                policy.http_scope(),
+                pytest.raises(PublicTransportError, match="^exhausted$"),
+            ):
+                await fetch_public(PERPFINDER, client=client, attempts=1)
+            assert policy.status()["payload_bytes"] == 2
+            assert policy.status()["http_requests"] == 1
+            assert policy.status()["state"] == "exhausted"
+            with pytest.raises(PublicTransportError, match="^exhausted$"):
+                policy.check("perpfinder")
+
+
 GEMINI_WS = "wss://ws.gemini.com"
 GEMINI_SYMBOLS = TransportRequest("GET", "https://api.gemini.com/v1/symbols")
 GEMINI_SUBSCRIBE = '{"id":"1","method":"SUBSCRIBE","params":["btcusd@bookTicker"]}'
@@ -1638,7 +1989,10 @@ async def test_subscription_pacing_is_shared_and_waiters_cannot_take_one_slot():
         {"headers": {"Authorization": "secret"}},
     ],
 )
-async def test_http_injected_credentials_are_rejected_before_attempt(options):
+@pytest.mark.parametrize("public_request", [METADATA["kraken"], PERPFINDER])
+async def test_http_injected_credentials_are_rejected_before_attempt(
+    options, public_request
+):
     calls = []
 
     def respond(request):
@@ -1646,13 +2000,13 @@ async def test_http_injected_credentials_are_rejected_before_attempt(options):
         return httpx.Response(200, content=b"{}")
 
     async with (
-        authority(("kraken",)) as (policy, _, _),
+        authority(("kraken",), perpfinder=True) as (policy, _, _),
         httpx.AsyncClient(
             transport=httpx.MockTransport(respond), trust_env=False, **options
         ) as client,
     ):
         with policy.http_scope(), pytest.raises((PublicTransportError, ValueError)):
-            await fetch_public(METADATA["kraken"], client=client)
+            await fetch_public(public_request, client=client)
         assert calls == []
         assert policy.status()["http_requests"] == 0
 

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import type { Instrument, QuoteRow } from '../api';
 import { label, venueLabel } from '../format';
-import { selectableInstrument } from '../instrument-metadata';
+import { quoteOnlyInstrument, quoteOnlyReason, selectableInstrument } from '../instrument-metadata';
 import { compareDecimal, quoteAge, quoteAt, quoteConnected } from '../quote-model';
 import { useQuoteTime } from '../useQuoteTime';
 import { VenueLogo } from '../orderflow/components/AssetLogo';
@@ -48,19 +48,20 @@ function QuoteButton({ instrument, quote, selected, disabled, now, onSelect }: {
   const movementLabel = direction > 0 ? 'Mid increased' : direction < 0 ? 'Mid decreased'
     : comparableMid === null ? 'Mid movement unavailable' : 'No recent mid movement indicator';
   const state = quote?.state ?? 'waiting';
-  const market = instrument.market_type === 'perpetual' ? 'Perp' : label(instrument.market_type);
+  const quoteOnly = quoteOnlyInstrument(instrument);
+  const market = quoteOnly ? 'Quotes only' : instrument.market_type === 'perpetual' ? 'Perp' : label(instrument.market_type);
   const ageOrState = mid !== null ? quoteAge(quote?.touch ?? null) : state === 'current' ? 'No touch' : label(state);
   return <button type="button" className="quote-ribbon-market"
     data-quote-id={instrument.instrument_id} data-quote-state={state}
-    aria-label={`Select ${instrument.instrument_id}`} aria-pressed={selected} disabled={disabled}
-    aria-description={`${venueLabel(instrument.venue)} · ${market} · Mid ${mid ?? 'unavailable'} · ${ageOrState} · ${movementLabel}`}
-    title={`${instrument.instrument_id}${quote?.reason ? ` · ${label(quote.reason)}` : ''}`}
-    onClick={event => { if (!selected) void onSelect(instrument.instrument_id, event); }}>
+    aria-label={`${quoteOnly ? 'Quotes only' : 'Select'} ${instrument.instrument_id}`} aria-pressed={selected} disabled={disabled || quoteOnly}
+    aria-description={`${venueLabel(instrument.venue)} · ${market} · Mid ${mid ?? 'unavailable'} · ${ageOrState} · ${movementLabel}${quoteOnly ? ` · ${quoteOnlyReason}` : ''}`}
+    title={`${instrument.instrument_id}${quoteOnly ? ` · ${quoteOnlyReason}` : ''}${quote?.reason ? ` · ${label(quote.reason)}` : ''}`}
+    onClick={event => { if (!selected && !quoteOnly) void onSelect(instrument.instrument_id, event); }}>
     <span className="quote-ribbon-identity">
-      <strong>{instrument.base.ticker}/{instrument.quote.ticker}</strong>
+      <strong>{quoteOnly ? instrument.native_symbol : `${instrument.base.ticker}/${instrument.quote.ticker}`}</strong>
       <span className="quote-ribbon-market-type">{market}</span>
     </span>
-    <span className="quote-ribbon-venue"><VenueLogo venue={instrument.venue} size={12} />{venueLabel(instrument.venue)}</span>
+    <span className="quote-ribbon-venue"><VenueLogo venue={instrument.venue} size={12} />{quoteOnly ? `Coinbase US perpetual · ${instrument.quote.ticker}` : venueLabel(instrument.venue)}</span>
     <span className="quote-ribbon-value">
       <span className="quote-ribbon-mid-label">Mid</span>
       <strong data-quote-mid data-direction={direction > 0 ? 'up' : direction < 0 ? 'down' : 'flat'}>{mid ?? '—'}</strong>
@@ -132,6 +133,8 @@ export function QuoteRibbon({ onOpen }: { onOpen: () => void }) {
   }, [connected, frame, monitor, terminal.busy, terminal.requestedInstrumentId, terminal.selectionPending]);
 
   const selectFromRibbon = async (id: string, event: MouseEvent<HTMLButtonElement>) => {
+    const candidate = instrumentById.get(id);
+    if (!candidate || quoteOnlyInstrument(candidate)) return;
     const element = rail.current;
     // Park keyboard focus on the persistent rail, never retain quote rows across cutover.
     const intent: FocusIntent | null = event.detail === 0 && document.activeElement === event.currentTarget && element && frame

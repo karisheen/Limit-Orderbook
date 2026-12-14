@@ -254,6 +254,7 @@ test.describe('authored display budget expiration', () => {
     await expect(headline.locator('.hero-price-value')).toHaveText(/\d/);
     await expect(page.locator('.hero-touch [data-side="bid"] strong')).toHaveText(/\d/);
     await expect(page.locator('.hero-touch [data-side="ask"] strong')).toHaveText(/\d/);
+    await expect(page.locator('.hero-touch [data-side="mid"] strong')).toHaveText(/\d/);
     await expect(quote).toHaveAttribute('data-quote-state', 'current');
     await expect(quote.locator('[data-quote-mid]')).toHaveText(/\d/);
     const admitted = await json<Frame>(api, `/api/v1/sessions/${initial.session_id}`);
@@ -275,7 +276,7 @@ test.describe('authored display budget expiration', () => {
       .toMatchObject({ state: 'expired', remaining_seconds: 0, connections: 0 });
     await expect(headline.locator('.hero-freshness')).toHaveAttribute('data-state', 'unavailable');
     await expect(headline.locator('.hero-price-value')).toHaveText('— USD');
-    await expect(page.locator('.hero-touch [data-side] strong')).toHaveText(['—', '—', '—']);
+    await expect(page.locator('.hero-touch [data-side] strong')).toHaveText(['—', '—', '—', '—']);
     await expect(quote).toHaveAttribute('data-quote-state', 'unavailable');
     const expired = await json<Frame>(api, `/api/v1/sessions/${initial.session_id}`);
 

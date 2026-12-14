@@ -84,8 +84,9 @@ not eligible catalog entries.
 
 ## Select, monitor and inspect
 
-- **Monitored markets** is the compact quote ribbon. Each market button selects
-  that exact venue/product/quote as primary. **Open market monitor** opens
+- **Monitored markets** is the compact quote ribbon. Eligible market buttons select
+  that exact venue/product/quote as primary; CDE price-only watches cannot become
+  primary. **Open market monitor** opens
   **Markets → Monitored**; **Browse markets** and `/` outside text entry open
   **Discover all**. Opening, changing views, paging or searching never discovers
   a provider or subscribes to a market.
@@ -103,7 +104,9 @@ not eligible catalog entries.
   Price/quantity sorting stays within matching exact economic legs, including
   quote, settlement and contract units. Missing prices sort last, not as zero;
   order is held during updates until explicitly re-sorted.
-- **Open** selects the exact row and closes the dialog. **Monitor / Stop monitoring**
+- **Open** selects an analytically eligible exact row and closes the dialog;
+  CDE price-only rows offer monitoring, not primary or analytical actions.
+  **Monitor / Stop monitoring**
   explicitly changes bounded quote ownership; it is not a passive pin, a primary
   selection or an analytical subscription. **Add comparison / Remove comparison**
   and **Add context / Remove context** are separate explicit analytical actions
@@ -178,13 +181,24 @@ recovery. Browsing, search, favorites and catalog polling never trigger this act
 
 ### Prices, precision and clocks
 
-**Bid / Ask** are reported touch prices; their sizes are size at touch, not full
-market depth. **Mid** is the exact midpoint of valid sides; **Spread** is ask minus
+**Bid / Ask** are reported touch prices; where units are established, their sizes
+are size at touch, not full market depth. CDE price-only watches withhold sizes.
+**Mid** is the exact midpoint of valid sides; **Spread** is ask minus
 bid. **Last** in the monitor means a venue-reported ticker last, not the time or
 price of an individually inspected execution. BBO-only channels have no invented
 last. **Mark**, **Oracle**, **Index**, funding and open interest remain separate
 reported context with native units; an absent index is not replaced by oracle.
 The primary tape and analytical depth have their own readiness and provenance.
+
+Hyperliquid primary context and exact inspection show native **24h notional**
+(`dayNtlVlm` → `day_notional_volume`), mark/oracle, funding with its documented
+**1h payment interval**, and OI in **base units** when supplied. The notional is
+the venue's exact string in the instrument's native quote denomination, not
+base volume, reconstructed turnover or an FX-converted USD/USDC value.
+HYPE/PURR use USDC denomination; ordinary default perps use USDT, independently
+of collateral. Context ages separately from touch/book/tape; missing fields
+stay missing. There is no invented index, next-funding timestamp or countdown.
+See the [native context contract and official sources](../ADAPTER_HYPERLIQUID.md#non-executable-references-and-context).
 
 Native decimal strings are authoritative. Use exact labeled values/inspection,
 not shortened ribbon text, chart pixels or visually aligned prices, for precision.
@@ -248,12 +262,13 @@ pixels as current evidence.
 
 Supported quote families are Kraken spot-v2, Coinbase Advanced Trade spot,
 Binance.US spot-v3, Hyperliquid info native spot/default perpetual, and explicitly
-authorized Gemini ws-v1 spot. Gemini does not join ordinary auto-discovery or the
-authored four-venue/twelve-watch default. This is not support for every product,
-Coinbase CDE futures, the Coinbase Exchange API, Binance Global, Gemini derivatives
-or a regional substitute. Suspended, ambiguous, unsupported or denied products
-remain unavailable. A denial is not permission to retry through another host,
-geography or credential.
+authorized Gemini ws-v1 spot. The separate `--coinbase-us-perps` opt-in adds only
+verified BIP/ETP/SLP/XPP CDE price-only watches, not every CDE future.
+Gemini and CDE do not change ordinary discovery or the authored four-family,
+51-active-instrument/twelve-watch default. Coinbase INTX, the Coinbase Exchange
+API, Binance Global, Gemini derivatives and regional substitutes remain excluded.
+Suspended, ambiguous, unsupported or denied products remain unavailable. A denial
+is not permission to retry through another host, geography or credential.
 
 ## Demo and registered replay
 
@@ -382,6 +397,70 @@ AI/model input or provider-data qualification. The Data Agreement's permitted
 personal storage is broader than this profile: **recording/export remain disabled**,
 and public screenshots/video/data-bearing sharing are not authorized. No current
 listing, successful live session, liquidity, latency or reliability result is claimed.
+
+### Integrated opt-in launch: HYPE primary, CDE prices and funding reference
+
+Only an operator independently eligible for **each named venue and this scope**
+may use this command, from the repository root with the current frontend built:
+
+```sh
+env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
+  "$PWD/.venv/bin/python" -B -m src.workstation.cli display \
+  --authorized-venue hyperliquid --authorized-venue kraken \
+  --authorized-venue coinbase --authorized-venue gemini \
+  --coinbase-us-perps --perpfinder \
+  --primary hyperliquid:info:perpetual:HYPE \
+  --confirm-personal-display --duration-seconds 3600 --port 8028
+```
+
+Open **http://127.0.0.1:8028/** in one private local tab. This is a one-hour
+allowance from first acquisition, including metadata, not a renewable session.
+An unavailable exact HYPE primary is not replaced. This command is neither
+provider permission nor a claim of successful connectivity or current coverage;
+all [venue-specific rights and unresolved conditions](venues.md) still apply.
+
+**CDE is quote-only.** `--coinbase-us-perps` requires
+`--authorized-venue coinbase`. Discovery uses Advanced's existing public product
+host with `product_type=FUTURE`; only verified **BIP, ETP, SLP and XPP** roots
+qualify. Exact IDs are
+`coinbase:advanced-cde:perpetual:<opaque-uppercase-native-product-id>`, with the
+native `-CDE` suffix. `BIP-20DEC30-CDE` is an official documentation example,
+not a current listing or an ID to synthesize. The first eligible BIP adds **one**
+starter watch only when opted in; there is no additional watch by default.
+
+The four roots are non-expiring under CDE Notices **26-28 / 26-34**; the
+**30 December 2089** reference date is operational, not economic expiry.
+Date-bearing symbols are preserved, not rewritten. This is not admission of all
+CDE products or Coinbase **INTX**. Rule sizes (0.01 BTC, 0.10 ETH, 5 SOL, 500 XRP
+per contract) do not resolve Advanced WS quantity encoding. Display only genuine
+ticker bid/ask, exact mid/spread and ticker last when supplied: **no assumed
+quantity, volume, trade tape, analytical depth, derivative context, candles or
+primary selection**. Match-triggered ticker receipt is not continuously complete
+BBO coverage. See [lifecycle, official specifications and limitations](venues.md#cde-lifecycle-correction-resolved-rules-unresolved-wire-mapping).
+
+**PerpFinder is a separate supplier, not another exchange.** `--perpfinder`
+enables a manual funding-reference request for the selected verified Hyperliquid
+**default perpetual** only. It does not request data on launch, selection, tab
+change or a timer. The **30-second cooldown** is a local minimum between
+requests, not an automatic refresh/retry schedule or a freshness promise.
+No direct offshore venue access or extra native market watch is granted.
+
+The backend requests only the selected exact native base ticker; supplier symbol
+coverage is not assumed. Aggregated rows retain supplied rate/interval, interval
+source/age, update time and quality; unknowns stay unavailable rather than
+assuming an eight-hour rate, inventing source times or equating a supplier ticker
+with native contract identity. These values do not refresh native HL context,
+book or tape and are not realized funding payments or execution advice.
+The [free/keyless API offer](https://perpfinder.com/docs/api) and
+[numerical-data license](https://perpfinder.com/terms) permit numerical display
+with visible linked [Data: PerpFinder](https://perpfinder.com) credit.
+Published rights are not a new grant to record, export or share this display;
+see [supplier boundaries](venues.md#independent-delivery-and-supplementary-data).
+
+Both options remain within the existing HTTP/connection/payload, refusal and
+absolute-deadline limits. No browser-to-provider request, autonomous supplier
+retry, credentials, capture, execution, legacy permission or demo/replay
+acquisition is enabled.
 
 ### Exact three-venue operator launch: Hyperliquid BTC, one hour
 

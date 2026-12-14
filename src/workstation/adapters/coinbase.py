@@ -44,6 +44,7 @@ from .base import (
     parse_metadata_offloop,
     parse_rfc3339_ns,
 )
+from .coinbase_cde import cde_quote_instrument
 
 
 def _asset(ticker: str) -> AssetIdentity:
@@ -105,43 +106,67 @@ class CoinbaseAdapter:
     metadata_url = "https://api.coinbase.com/api/v3/brokerage/market/products"
     book_url = "https://api.coinbase.com/api/v3/brokerage/market/product_book"
 
+    def __init__(self, *, include_us_perps: bool = False):
+        if type(include_us_perps) is not bool:
+            raise ValueError("include_us_perps must be boolean")
+        self.include_us_perps = include_us_perps
+
     async def discover(self) -> MetadataSnapshot:
         display = _DISPLAY_POLICY.get() is not None
-        max_products = 4096 if display else None
-        max_bytes = 8 * 1024 * 1024 if display else MAX_MARKET_DATA_BYTES
+        max_products = 4096 if display or self.include_us_perps else None
+        max_bytes = (
+            8 * 1024 * 1024
+            if display or self.include_us_perps
+            else MAX_MARKET_DATA_BYTES
+        )
         digest = sha256()
         products: list[dict] = []
         seen: set[str] = set()
-        cursors: set[str] = set()
-        cursor: str | None = None
-        offset = 0
 
-        def parse_page(raw: bytes):
-            result = self._metadata_page(raw, seen, products, max_products, max_bytes)
-            digest.update(len(raw).to_bytes(8, "big"))
-            digest.update(raw)
-            return result
+        families = ("SPOT", "FUTURE") if self.include_us_perps else ("SPOT",)
+        for product_type in families:
+            cursors: set[str] = set()
+            cursor: str | None = None
+            offset = 0
 
-        for _ in range(100):
-            params: dict[str, str | int] = {"product_type": "SPOT", "limit": 1000}
-            params["cursor" if cursor else "offset"] = cursor if cursor else offset
-            raw = await fetch_public(
-                TransportRequest("GET", self.metadata_url + "?" + urlencode(params))
-            )
-            has_next, cursor, count = await parse_metadata_offloop(parse_page, raw)
-            offset += count
-            if not has_next:
-                break
-            if not count:
-                raise ValueError("empty Advanced pagination continuation")
-            if max_products is not None and len(products) >= max_products:
-                raise ValueError(f"Advanced product capacity exceeded ({max_products})")
-            if cursor is not None:
-                if cursor in cursors:
-                    raise ValueError("repeated Advanced pagination cursor")
-                cursors.add(cursor)
-        else:
-            raise ValueError("Advanced product pagination limit exceeded")
+            def parse_page(raw: bytes):
+                result = self._metadata_page(
+                    raw,
+                    seen,
+                    products,
+                    max_products,
+                    max_bytes,
+                    product_type if self.include_us_perps else None,
+                )
+                digest.update(len(raw).to_bytes(8, "big"))
+                digest.update(raw)
+                return result
+
+            for _ in range(100):
+                params: dict[str, str | int] = {
+                    "product_type": product_type,
+                    "limit": 1000,
+                }
+                params["cursor" if cursor else "offset"] = cursor if cursor else offset
+                raw = await fetch_public(
+                    TransportRequest("GET", self.metadata_url + "?" + urlencode(params))
+                )
+                has_next, cursor, count = await parse_metadata_offloop(parse_page, raw)
+                offset += count
+                if not has_next:
+                    break
+                if not count:
+                    raise ValueError("empty Advanced pagination continuation")
+                if max_products is not None and len(products) >= max_products:
+                    raise ValueError(
+                        f"Advanced product capacity exceeded ({max_products})"
+                    )
+                if cursor is not None:
+                    if cursor in cursors:
+                        raise ValueError("repeated Advanced pagination cursor")
+                    cursors.add(cursor)
+            else:
+                raise ValueError("Advanced product pagination limit exceeded")
         return await parse_metadata_offloop(
             self._metadata_snapshot,
             digest.hexdigest(),
@@ -157,6 +182,7 @@ class CoinbaseAdapter:
         products: list[dict],
         max_products: int | None,
         max_bytes: int,
+        product_type: str | None = None,
     ):
         data = exact_json_loads(raw, max_bytes=max_bytes)
         if not isinstance(data, dict):
@@ -184,15 +210,33 @@ class CoinbaseAdapter:
         if cursor is not None:
             text(cursor)
         page_symbols: set[str] = set()
+        accepted = []
         for row in rows:
-            if not isinstance(row, dict):
-                raise ValueError("invalid Advanced product")
-            symbol = text(row["product_id"])
-            if symbol in seen or symbol in page_symbols:
-                raise ValueError("duplicate Advanced product/pagination loop")
+            if (
+                product_type is not None
+                and isinstance(row, dict)
+                and row.get("product_type") != product_type
+            ):
+                continue
+            if product_type == "FUTURE":
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    symbol = text(row["product_id"])
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if symbol in seen or symbol in page_symbols:
+                    continue
+            else:
+                if not isinstance(row, dict):
+                    raise ValueError("invalid Advanced product")
+                symbol = text(row["product_id"])
+                if symbol in seen or symbol in page_symbols:
+                    raise ValueError("duplicate Advanced product/pagination loop")
             page_symbols.add(symbol)
+            accepted.append(row)
         seen.update(page_symbols)
-        products.extend(rows)
+        products.extend(accepted)
         return has_next, cursor, len(rows)
 
     def _metadata_snapshot(
@@ -200,16 +244,22 @@ class CoinbaseAdapter:
     ) -> MetadataSnapshot:
         instruments = []
         for row in products:
-            if row.get("product_type", "SPOT") != "SPOT":
+            future = row.get("product_type") == "FUTURE" and self.include_us_perps
+            if not future and row.get("product_type", "SPOT") != "SPOT":
                 continue
             try:
-                item = self._metadata_instrument(row, digest, now, display)
+                item = (
+                    cde_quote_instrument(row, digest, now, self.metadata_url)
+                    if future
+                    else self._metadata_instrument(row, digest, now, display)
+                )
             except (ValueError, KeyError, TypeError, ArithmeticError):
-                if not display:
+                if not display and not future:
                     raise
                 # One rejected listing cannot erase unrelated native metadata.
                 continue
-            instruments.append(item)
+            if item is not None:
+                instruments.append(item)
         return MetadataSnapshot(self.metadata_url, now, digest, tuple(instruments))
 
     def _metadata_instrument(

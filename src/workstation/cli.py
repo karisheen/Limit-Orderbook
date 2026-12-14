@@ -120,6 +120,16 @@ def parser() -> argparse.ArgumentParser:
         help="required exact native identity for public display; never substituted",
     )
     display.add_argument(
+        "--coinbase-us-perps",
+        action="store_true",
+        help="explicit Coinbase Advanced CDE US perpetual quote-only catalog and one BIP watch",
+    )
+    display.add_argument(
+        "--perpfinder",
+        action="store_true",
+        help="manual on-demand third-party funding comparison for selected Hyperliquid default perps",
+    )
+    display.add_argument(
         "--confirm-personal-display",
         action="store_true",
         help=(
@@ -890,7 +900,12 @@ def _display_profile(args):
     if not 1 <= args.port <= 65535:
         raise ValueError("display port must be 1..65535")
     if args.authored:
-        if args.primary is not None or args.confirm_personal_display:
+        if (
+            args.primary is not None
+            or args.confirm_personal_display
+            or args.coinbase_us_perps
+            or args.perpfinder
+        ):
             raise ValueError(
                 "authored display does not accept public authorization options"
             )
@@ -907,13 +922,22 @@ def _display_profile(args):
             )
         venues = tuple(args.authorized_venue)
         primary = args.primary
+        if args.coinbase_us_perps and "coinbase" not in venues:
+            raise ValueError("--coinbase-us-perps requires --authorized-venue coinbase")
+        if args.perpfinder and "hyperliquid" not in venues:
+            raise ValueError("--perpfinder requires --authorized-venue hyperliquid")
     fixture = None
     if args.authored:
         from tools.display_fixture import AuthoredMarkets
 
         fixture = AuthoredMarkets()
     return DisplayProfile(
-        venues, primary, duration_seconds=args.duration_seconds, fixture=fixture
+        venues,
+        primary,
+        duration_seconds=args.duration_seconds,
+        fixture=fixture,
+        coinbase_us_perps=args.coinbase_us_perps,
+        perpfinder=args.perpfinder,
     )
 
 

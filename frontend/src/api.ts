@@ -20,6 +20,7 @@ export interface Source {
   display_only?: boolean;
   display_primary?: string;
   on_demand?: boolean;
+  perpfinder?: boolean;
 }
 export interface Eligibility { eligible: boolean; reasons: string[] }
 export interface Reference {
@@ -132,6 +133,7 @@ export interface QuoteLane {
   channel: string; exchange_ns: string | null; received_wall_ns: string; age_ns: string;
   bid?: string; ask?: string; bid_size?: string; ask_size?: string; mid?: string; spread?: string;
   last?: string; mark?: string; oracle?: string; index?: string; funding?: string; open_interest?: string;
+  day_notional_volume?: string;
 }
 export interface QuoteRow {
   instrument_id: string; metadata_version: string;
@@ -141,6 +143,14 @@ export interface QuoteRow {
 export interface QuoteMonitor {
   rows: QuoteRow[]; limit: number; stale_ns: string;
   connections: number; subscriptions: number; attempts: number; messages: number; payload_bytes: number;
+}
+export interface FundingReferenceRow {
+  venue: string; rate_1h: string | null; raw_rate: string | null;
+  interval_hours: string | null; interval_source: string | null; interval_age_ms: string | null;
+}
+export interface FundingReferenceResult {
+  session_id: string; generation: string; asset: string; updated_at: string;
+  quality: 'fresh' | 'partial' | 'stale' | 'unavailable'; rows: FundingReferenceRow[];
 }
 export interface DisplayBudget {
   state: 'open' | 'expired' | 'exhausted' | 'closed'; remaining_seconds: number;

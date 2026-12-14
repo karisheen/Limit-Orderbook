@@ -7,6 +7,7 @@ import re
 from typing import Any, Literal
 
 from .adapters.base import TransportRequest, parse_rfc3339_ns
+from .adapters.coinbase_cde import is_cde_quote
 from .adapters.hyperliquid import validate_price as validate_hyperliquid_price
 from .instruments import Instrument
 from .precision import DECIMAL_CONTEXT, decimal, exact_json_loads, nonnegative_int
@@ -93,6 +94,7 @@ def validate_quote_instrument(instrument: Instrument) -> bool:
     if family not in (
         ("kraken", "spot-v2", "spot"),
         ("coinbase", "advanced-trade", "spot"),
+        ("coinbase", "advanced-cde", "perpetual"),
         ("binance-us", "spot-v3", "spot"),
         ("gemini", "ws-v1", "spot"),
         ("hyperliquid", "info", "perpetual"),
@@ -104,7 +106,15 @@ def validate_quote_instrument(instrument: Instrument) -> bool:
         f"{instrument.venue}:{instrument.api_family}:{instrument.market_type}:{symbol}"
     ):
         raise ValueError("invalid quote instrument identity")
-    if instrument.venue == "hyperliquid":
+    if family == ("coinbase", "advanced-cde", "perpetual"):
+        if instrument.status != "active" or instrument.data_access in (
+            "blocked",
+            "unsupported",
+        ):
+            return False
+        if not is_cde_quote(instrument):
+            raise ValueError("unsupported Coinbase CDE quote identity")
+    elif instrument.venue == "hyperliquid":
         if instrument.market_type == "perpetual":
             valid = instrument.dex_namespace == "default" and (
                 re.fullmatch(r"[A-Za-z0-9]+", symbol, re.ASCII) is not None
@@ -137,7 +147,7 @@ def validate_quote_instrument(instrument: Instrument) -> bool:
             or instrument.dex_namespace is not None
         ):
             raise ValueError("invalid Gemini native metadata identity")
-    if instrument.venue == "coinbase":
+    if family == ("coinbase", "advanced-trade", "spot"):
         base, quote = symbol.split("-")
         if (
             instrument.native_asset_id != symbol
@@ -404,13 +414,15 @@ class QuoteProtocol:
                     row = _object(raw)
                     instrument = self._instrument(row["product_id"])
                     fields = {"bid": row.get("best_bid"), "ask": row.get("best_ask")}
-                    for source, target in (
-                        ("best_bid_quantity", "bid_size"),
-                        ("best_ask_quantity", "ask_size"),
-                        ("price", "last"),
-                    ):
-                        if source in row:
-                            fields[target] = row[source]
+                    if instrument.market_type == "spot":
+                        for source, target in (
+                            ("best_bid_quantity", "bid_size"),
+                            ("best_ask_quantity", "ask_size"),
+                        ):
+                            if source in row:
+                                fields[target] = row[source]
+                    if "price" in row:
+                        fields["last"] = row["price"]
                     try:
                         update = _touch(instrument, "ticker", stamp, fields)
                     except (ValueError, ArithmeticError):
@@ -539,12 +551,13 @@ class QuoteProtocol:
             ("oraclePx", "oracle"),
             ("funding", "funding"),
             ("openInterest", "open_interest"),
+            ("dayNtlVlm", "day_notional_volume"),
         ):
             if source in ctx:
                 value = decimal(
                     ctx[source],
                     positive=target in ("mark", "oracle"),
-                    nonnegative=target == "open_interest",
+                    nonnegative=target in ("open_interest", "day_notional_volume"),
                 )
                 values[target] = format(value, "f")
         if not values:

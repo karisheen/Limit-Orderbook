@@ -148,10 +148,20 @@
 .market-context-live .market-context-native { margin-left: auto; }
 .market-context-live .hero-native {
   position: relative;
-  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-columns: minmax(0, 1fr) auto max-content;
   gap: 2px 10px;
   padding-inline: 12px;
   min-height: 54px;
+}
+.market-context-live .hero-primary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  gap: 4px 8px;
 }
 .market-context-live .hero-main { height: 30px; gap: 8px; align-items: baseline; }
 .market-context-live .hero-native .hero-session-details[open] > summary { width: max-content; }
@@ -171,11 +181,13 @@
 .market-context-live .hero-freshness[data-state="disconnected"] { color: var(--warn); }
 .market-context-live .hero-context {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   grid-column: 1 / -1;
   grid-row: 3;
   min-width: 0;
-  gap: 12px;
+  gap: 3px 14px;
+  padding-bottom: 3px;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
   scrollbar-width: thin;
@@ -183,22 +195,23 @@
 }
 .market-context-live .hero-context-price { display: inline-flex; align-items: baseline; gap: 5px; }
 .market-context-live .hero-context-price > span,
+.market-context-live .hero-context-price > small,
 .market-context-live .hero-context > small { color: var(--text-secondary); font-size: 10px; }
 .market-context-live .hero-context-price strong { font: 500 12px var(--font-mono); font-variant-numeric: tabular-nums; }
-.market-context-live .hero-session-details { align-self: start; }
-.market-context-live .hero-session-details[open] { grid-row: 4; }
+.market-context-live .hero-context > * { flex: none; }
+.market-context-live .hero-monitor-action { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.market-context-live .hero-monitor-action button,
+.market-context-live .funding-reference-trigger { min-height: 22px; padding: 2px 5px; border: 1px solid var(--border); background: var(--bg-panel-alt); color: var(--text-secondary); font-size: 10px; white-space: nowrap; }
+.market-context-live .hero-monitor-action button:disabled { opacity: .55; cursor: not-allowed; }
+.market-context-live .hero-monitor-action [role="status"] { color: var(--text-secondary); font-size: 10px; }
+.market-context-live :is(.hero-monitor-action button, .funding-reference-trigger):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.market-context-live .hero-session-details { grid-column: 3; align-self: start; justify-self: end; }
+.market-context-live .hero-session-details[open] { grid-column: 1 / -1; grid-row: 4; justify-self: stretch; }
 .market-context-live .hero-session-details > summary { font-size: 10px; }
 .market-context-live .hero-context:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
-/* Native touch and separate venue references share the second line, not their
-   evidence scope. Long exact values keep their own focusable scroll region. */
-@media (min-width: 1101px) {
-  .market-context-live .hero-native:has(.hero-context) { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
-  .market-context-live .hero-native:has(.hero-context) .hero-touch { grid-column: 1; gap: 6px 10px; }
-  .market-context-live .hero-native .hero-context { grid-column: 2; grid-row: 2; gap: 8px; }
-  .market-context-live .hero-native .hero-session-details:not([open]) { justify-self: end; }
-  .market-context-live .hero-native .hero-session-details[open] { grid-row: 3; }
-}
+/* Independent references use the full third line and wrap ordinary fields.
+   Only unusually long exact values need the focusable local scroll region. */
 
 @media (max-width: 1280px) and (min-width: 901px) {
   .topbar.market-context-live,
@@ -221,7 +234,13 @@
     padding: 2px 0;
   }
   .market-context-live > .topbar-instruments { grid-template-columns: minmax(0, 1fr) max-content; gap: 8px; }
-  .market-context-live .hero-native { padding: 0; border: 0; gap: 0 6px; }
+  .market-context-live .hero-native { grid-template-columns: minmax(0, 1fr) max-content; padding: 0; border: 0; gap: 0 6px; }
+  .market-context-live .hero-main { grid-column: 1 / -1; }
+  .market-context-live .hero-primary-actions { grid-column: 1; grid-row: 2; justify-content: flex-start; }
+  .market-context-live .hero-session-details { grid-column: 2; grid-row: 2; }
+  .market-context-live .hero-session-details[open] { grid-column: 1 / -1; grid-row: 5; }
+  .market-context-live .hero-touch { grid-row: 3; }
+  .market-context-live .hero-context { grid-row: 4; gap: 3px 12px; }
   .market-context-live .market-context-options { width: 100%; justify-content: flex-start; gap: 6px; }
   .market-context-live .market-context-native { margin-left: auto; }
   .market-context-live .hero-touch { gap: 6px 10px; }
