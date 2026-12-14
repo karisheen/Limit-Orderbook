@@ -66,5 +66,30 @@ Additional bundled dependencies/assets:
 - Coin/exchange SVGs from web3icons: licenses/web3icons-MIT.txt
   https://github.com/0xa3k5/web3icons
 
+Historical market-data subset — Hydromancer Reservoir:
+Publisher: Hydromancer B.V.
+https://reservoir.hydromancer.xyz
+https://hydromancer.xyz
+https://docs.hydromancer.xyz/reservoir
+Official Hugging Face mirror pinned at revision
+6b40203b4363771c26d4b1ecfda7dca92263e3d4:
+https://huggingface.co/datasets/Hydromancer/hyperliquid-reservoir/tree/6b40203b4363771c26d4b1ecfda7dca92263e3d4
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+Publisher's specific Reservoir license and attribution grant:
+https://hydromancer.xyz/docs/reservoir/license-and-attribution
+Source partitions: candles_1m/candles_1m_2026-11-17.parquet,
+orderbooks_perps/orderbooks_perps_2026-11-17.parquet, and
+fills_perp/hyperliquid/fills_perp_hyperliquid_2026-11-17.parquet.
+Changes: selected six native Hyperliquid perpetual markets and bounded UTC
+intervals, retained one-minute OHLCV and top-20 L2 snapshots, filtered
+crossed=true fills to side/price/size/time, excluded account and trade IDs,
+projected to offline JSON and rendered own-UI historical and derived studies.
+This is historical sampled data, not a live feed, native replay or complete
+order-event record. Independent presentation; no Hydromancer or Hyperliquid
+endorsement or affiliation. Data provided as-is without warranty. This license
+does not cover the rest of the application or unrelated market feeds.
+More scope, reproduction and terms: docs/live-display/reservoir.md
+
 This notice does not license the rest of this project. Development dependencies
 retain their individual notices in the locked npm packages.
