@@ -1,0 +1,22 @@
+#!/bin/sh
+# Run only the installed checkout, never Python or a module from the caller's cwd.
+set -eu
+unset CDPATH
+PATH=/usr/bin:/bin
+export PATH
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case $link in
+        /*) self=$link ;;
+        *) self=$(dirname "$self")/$link ;;
+    esac
+done
+cd -P "$(dirname "$self")/.."
+python=$PWD/.venv/bin/python
+if [ ! -x "$python" ]; then
+    printf 'lob: Missing %s. Run the locked setup in %s/README.md (Run the terminal).\n' "$python" "$PWD" >&2
+    exit 1
+fi
+umask 077
+exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" "$python" -B -s -E -m src.workstation.lob "$@"

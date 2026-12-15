@@ -219,6 +219,222 @@ class DisplayTransport:
         self._past_subscriptions = 0
         self._blocked: dict[str, str] = {}
         self._next: dict[tuple[str, str], float] = {}
+        self._retired = False
+        self._inherited = False
+        self._http_scopes = 0
+
+    def retirement(self) -> dict:
+        """Return bounded, non-market restrictions after owner shutdown.
+
+        Traffic is recorded as per-second deltas, rounded outwards exactly as
+        the live ledger. Neither retirement nor repeated inheritance ages a
+        charge forward, so idle time earns credit without renewing authority.
+        """
+        if (
+            not self._retired
+            or self._state == "open"
+            or self._opening
+            or self._dials
+            or self._sockets
+            or self._http_scopes
+        ):
+            raise ValueError("display transport is not retired")
+        self._advance_window()
+        previous = [
+            self._past_attempts,
+            self._past_requests,
+            self._past_bytes,
+            self._past_subscriptions,
+        ]
+        traffic: list[list[int | None]] = []
+        for second, *totals in self._checkpoints:
+            delta = [total - prior for total, prior in zip(totals, previous)]
+            if any(delta):
+                traffic.append([second, *delta])
+            previous = totals
+        totals = [
+            self._attempts,
+            self._http_requests,
+            self._payload_bytes,
+            self._subscriptions,
+        ]
+        delta = [total - prior for total, prior in zip(totals, previous)]
+        if any(delta):
+            traffic.append([self._usage_second, *delta])
+        now = self._clock()
+        return {
+            "version": 1,
+            "venues": list(self.venues),
+            "perpfinder": self._perpfinder,
+            "duration_seconds": self.duration_seconds,
+            "retired_at": now,
+            "deadline": (float(self._deadline) if self._deadline is not None else None),
+            "state": (
+                "expired"
+                if self._state == "closed"
+                and self._deadline is not None
+                and now >= self._deadline
+                else self._state
+            ),
+            "blocked": dict(self._blocked),
+            "traffic": traffic,
+            "pacing": [
+                [venue, lane, until]
+                for (venue, lane), until in self._next.items()
+                if until > now
+            ],
+        }
+
+    def inherit(self, receipt: dict, *, restart: bool) -> None:
+        """Apply restrictions once to an unused transport; never grant access."""
+        if (
+            type(restart) is not bool
+            or self._state != "open"
+            or self._deadline is not None
+            or self._inherited
+            or self._http_scopes
+            or self._attempts
+            or self._http_requests
+            or self._payload_bytes
+            or self._subscriptions
+            or self._blocked
+            or self._next
+        ):
+            raise ValueError("display transport is not unused")
+
+        def timestamp(value) -> bool:
+            return type(value) in (int, float) and 0 <= value <= 2**53
+
+        def invalid() -> NoReturn:
+            raise ValueError("invalid display retirement receipt")
+
+        now = self._clock()
+        known_venues = {*_WS.values(), "perpfinder"}
+        if type(receipt) is not dict or set(receipt) != {
+            "version",
+            "venues",
+            "perpfinder",
+            "duration_seconds",
+            "retired_at",
+            "deadline",
+            "state",
+            "blocked",
+            "traffic",
+            "pacing",
+        }:
+            invalid()
+        venues = receipt["venues"]
+        duration = receipt["duration_seconds"]
+        retired_at = receipt["retired_at"]
+        deadline = receipt["deadline"]
+        state = receipt["state"]
+        blocked = receipt["blocked"]
+        traffic = receipt["traffic"]
+        pacing = receipt["pacing"]
+        if (
+            type(receipt["version"]) is not int
+            or receipt["version"] != 1
+            or type(venues) is not list
+            or not 1 <= len(venues) <= len(_WS)
+            or any(
+                type(venue) is not str or venue not in _WS.values() for venue in venues
+            )
+            or len(set(venues)) != len(venues)
+            or type(receipt["perpfinder"]) is not bool
+            or type(duration) is not int
+            or not 1 <= duration <= MAX_DISPLAY_SECONDS
+            or not timestamp(retired_at)
+            or retired_at > now
+            or deadline is not None
+            and (not timestamp(deadline) or deadline > retired_at + duration)
+            or type(state) is not str
+            or state not in ("closed", "expired", "exhausted")
+            or state == "expired"
+            and (deadline is None or deadline > retired_at)
+            or type(blocked) is not dict
+            or len(blocked) > len(known_venues)
+            or any(
+                venue not in known_venues
+                or type(reason) is not str
+                or reason not in ("blocked", "rate_limited", "invalid_payload")
+                for venue, reason in blocked.items()
+            )
+            or type(traffic) is not list
+            or len(traffic) > _TRAFFIC_WINDOW_SECONDS + 1
+            or type(pacing) is not list
+            or len(pacing) > len(known_venues) * 3
+        ):
+            invalid()
+        totals = [0, 0, 0, 0]
+        checkpoints: deque[tuple[int, int, int, int, int]] = deque()
+        previous_second = -1
+        for row in traffic:
+            if (
+                type(row) is not list
+                or len(row) != 5
+                or type(row[0]) is not int
+                or not max(0, int(retired_at) - _TRAFFIC_WINDOW_SECONDS)
+                <= row[0]
+                <= int(retired_at)
+                or row[0] <= previous_second
+                or any(
+                    type(count) is not int or not 0 <= count <= limit
+                    for count, limit in zip(row[1:], (120, 240, 256 * 1024 * 1024, 960))
+                )
+                or not any(row[1:])
+            ):
+                invalid()
+            previous_second = row[0]
+            for index, count in enumerate(row[1:]):
+                totals[index] += count
+            checkpoints.append((row[0], totals[0], totals[1], totals[2], totals[3]))
+        if any(
+            total > limit
+            for total, limit in zip(totals, (120, 240, 256 * 1024 * 1024, 960))
+        ):
+            invalid()
+        next_slots = {}
+        for row in pacing:
+            if (
+                type(row) is not list
+                or len(row) != 3
+                or type(row[0]) is not str
+                or row[0] not in known_venues
+                or type(row[1]) is not str
+                or row[1] not in ("http", "connect", "send")
+                or not timestamp(row[2])
+                or row[2] <= retired_at
+                or (row[0], row[1]) in next_slots
+            ):
+                invalid()
+            next_slots[row[0], row[1]] = row[2]
+        if restart and (
+            state != "closed"
+            or deadline is None
+            or deadline <= now
+            or set(venues) != set(self.venues)
+            or duration != self.duration_seconds
+            or receipt["perpfinder"] != self._perpfinder
+        ):
+            raise ValueError("display retirement cannot be restarted")
+
+        # Rebuild the existing ledger, then age it on the same absolute clock.
+        self._checkpoints = checkpoints
+        (
+            self._attempts,
+            self._http_requests,
+            self._payload_bytes,
+            self._subscriptions,
+        ) = totals
+        if checkpoints:
+            self._usage_second = checkpoints.pop()[0]
+        self._advance_window()
+        self._blocked = dict(blocked)
+        self._next = {key: until for key, until in next_slots.items() if until > now}
+        self._inherited = True
+        if restart:
+            self._deadline = deadline
+            self._timer = asyncio.create_task(self._expire())
 
     def _terminate(self, state: str) -> None:
         if self._state == "open":
@@ -288,10 +504,9 @@ class DisplayTransport:
 
         One cumulative checkpoint per active second, never per message. Rounding
         charges outwards keeps at most 900 checkpoints and grants no early credit.
+        Short sessions also retain ages for retirement into a new process.
         The lifetime totals, deadline, pacing and venue refusals never reset.
         """
-        if self.duration_seconds <= _TRAFFIC_WINDOW_SECONDS:
-            return
         second = int(self._clock())
         if second == self._usage_second:
             return
@@ -367,9 +582,11 @@ class DisplayTransport:
     @contextmanager
     def http_scope(self):
         token = _DISPLAY_POLICY.set(self)
+        self._http_scopes += 1
         try:
             yield
         finally:
+            self._http_scopes -= 1
             _DISPLAY_POLICY.reset(token)
 
     def validate_http(self, request: TransportRequest) -> str:
@@ -626,6 +843,7 @@ class DisplayTransport:
         await self._close_sockets()
         if self._cleanup is not None:
             await self._cleanup
+        self._retired = True
 
 
 class _Socket:

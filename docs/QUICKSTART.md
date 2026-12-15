@@ -7,6 +7,109 @@ is in [STABILITY_REVIEW](STABILITY_REVIEW.md).
 For the shorter PR10 path, use the [offline operator entry](live-market-reliability-pr10/README.md):
 exact market/pins, independent readiness and 2D price-aligned inspection.
 
+## `lob` on macOS
+
+Use the [locked setup](../README.md#fresh-checkout) once. Stop any foreground
+example with Ctrl-C. With `.venv` and `frontend/dist` in that checkout, install
+from its root. The link follows this checkout, including later updates; rebuild
+the frontend after changing frontend sources. Do not replace an existing `lob`
+or point it at an untrusted checkout.
+
+```sh
+mkdir -p "$HOME/.local/bin" "$HOME/.config/lob"
+ln -s "$PWD/tools/lob" "$HOME/.local/bin/lob"
+command -v lob
+lob replay
+```
+
+If `command -v lob` finds nothing, add `export PATH="$HOME/.local/bin:$PATH"`
+to `~/.zprofile` once and open a new Ghostty window. `lob replay` needs no
+configuration or provider permission. It starts the network-fenced display on
+**127.0.0.1:8026** and opens `/?study=reservoir`, not the synthetic root or a
+recording. There is no live acquisition by this workspace. A separately running
+live service is not stopped or renewed; use `lob stop live` to disconnect it.
+
+### Personal live configuration
+
+Read [venue conditions](live-display/venues.md) and the
+[personal display scope](live-display/README.md#human-public-use-only-with-independent-permission).
+Create **`~/.config/lob/config.toml`** as a private, regular, owner-only file
+(`chmod 600 ~/.config/lob/config.toml`). The following example is **not**
+authorization. Only change `confirm_personal_display` to `true` when you affirm
+current personal API, regional, product, display and transient-analysis rights
+and any required prior consent **for each named venue**. Remove other venues
+and their corresponding watch IDs. Do not put secrets in this file.
+
+```toml
+workspace = "live"
+browser = "chrome-private"
+port = 8028
+replay_port = 8026
+duration_seconds = 3600
+venues = ["hyperliquid", "coinbase", "kraken", "gemini"]
+primary = "hyperliquid:info:perpetual:BTC"
+confirm_personal_display = false
+
+[watchlists]
+perps = [
+  "hyperliquid:info:perpetual:BTC", "hyperliquid:info:perpetual:ETH",
+  "hyperliquid:info:perpetual:SOL", "hyperliquid:info:perpetual:HYPE",
+]
+btc = [
+  "hyperliquid:info:perpetual:BTC", "coinbase:advanced-trade:spot:BTC-USD",
+  "kraken:spot-v2:spot:BTC/USD", "gemini:ws-v1:spot:BTCUSD",
+]
+```
+
+`workspace` is `live` or `replay`; `lob live` and `lob replay` select either
+explicitly. The launcher accepts the four venues above or a subset. The primary
+must be an exact admitted native ID; there is no instrument fallback. Additional
+supplier or derivative opt-ins are **not** implicit. Use distinct ports
+1024–65535 and 1–28800 seconds. The live clock starts with the first acquisition,
+including metadata. `browser` accepts `default` (macOS default), `chrome-private`,
+an application name such as `Safari`, or `none`. Prefer a private window for live
+data. No shell command, remote host or arbitrary URL is accepted.
+
+### Everyday controls
+
+- **`lob`** starts the configured display with its own checkout's Python and
+  production frontend. It waits for the application, exact primary and document,
+  not a fixed delay. A ready service does not mean a current book. The browser
+  owns the actual subscriptions. Repeating the command reuses the service;
+  `--open` requests another tab, `--no-open` prints the URL without opening it.
+- **`lob status`** shows only service and market-health counters. Book and tape
+  are independently aged for each live owner. Unavailable or busy evidence
+  cannot be treated as current. No owner means no current-market claim.
+- **`lob watch perps`** replaces the quote list in exactly one connected live
+  tab, without changing the primary or analytical comparisons. Up to 16 names,
+  each with 1–48 distinct IDs. No list is applied on startup or restart. Invalid
+  or missing products are not substituted. Browser **Saved lists** are separate;
+  this file also works across private browsing sessions.
+- **`lob restart`** drains and restarts the running service. With both running,
+  choose **`lob restart live`** or **`lob restart replay`**. A live restart
+  preserves the absolute deadline, rolling traffic and pacing; it cannot clear
+  a refusal. Close obsolete browser tabs. Use **`lob stop live`** before changing
+  live scope or ports. **`lob stop`** stops both managed services; it never
+  signals another app merely because it occupies the same port.
+- **`lob new`** explicitly requests a separate live session after expiry. It
+  cannot replace a healthy session. Review your permissions first. Do not
+  restart to avoid a limit. For an exhausted display, stop it and allow
+  traffic to age out. After an unclean exit, review access and wait for the
+  stated quiet period before a new session. Never retry a refused venue.
+- If startup reports another collector or a busy port, stop the original service
+  using its own controls. If the browser cannot open, use the printed loopback
+  URL or change `browser`. With a missing frontend, run the documented build.
+  **`lob --help`** works without config. **`lob status`** and **`lob stop`**
+  remain usable even if a configuration edit is invalid.
+
+The launcher never runs at login or supervises provider retries. Private control
+sockets and a restricted transport receipt live in `~/.local/state/lob/`. This
+retains only local limits, clocks, pacing and refusal state, not market payloads,
+prices, ledger entries or credentials. Do not delete state to reset authority.
+The [display-only controls](#display-only-controls-and-boundaries) still apply.
+
+### Manual display launch
+
 For the separate **display-only desk**, use the
 [exact authored localhost launch](live-display/README.md#exact-offline-launch).
 The guide uses this publication checkout's `.venv` and existing

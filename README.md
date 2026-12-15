@@ -171,6 +171,27 @@ Sessions default to one hour and can run up to eight hours within rolling traffi
 
 ## Run the terminal
 
+**On macOS, [install `lob` once](docs/QUICKSTART.md#lob-on-macos)** after the
+locked setup below. Then use it from any directory in Ghostty. No activation,
+repository navigation, browser URL or background login job is needed.
+
+| Command | What opens or changes |
+| --- | --- |
+| `lob` | Your configured workspace and browser. An authorized live display defaults to Hyperliquid BTC perpetual. |
+| `lob status` | Readiness, time left, socket count and independent quote, book and trade health. |
+| `lob watch perps` | Explicitly replace the one connected live tab's quote watches with a configured list. |
+| `lob replay` | The offline Reservoir study pictured above, without contacting providers. |
+| `lob restart` | Gracefully restart a running display, not its acquisition allowance. |
+| `lob stop` | Close the managed displays and release subscriptions. |
+| `lob --help` | Commands, browser options and configuration path. |
+
+No live authority ships with the repository. Configure only venues you are
+permitted to view privately. `lob` reuses a running service; it never renews an
+expired session. After expiry, review access before explicitly using `lob new`.
+Provider refusals and rolling limits remain in force.
+
+### Fresh checkout
+
 From a fresh checkout's root, with **uv 0.8.4** and **Node 22.22.0 / npm 10.9.4**
 installed, run this POSIX shell block on macOS, Linux or WSL. It installs locked
 dependencies and builds the frontend. Installation needs network access; the authored

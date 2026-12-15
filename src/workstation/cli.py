@@ -941,7 +941,7 @@ def _display_profile(args):
     )
 
 
-async def _display(args) -> int:
+async def _display(args, *, serve=None, frontend_dist: Path | None = None) -> int:
     import logging
 
     profile = _display_profile(args)
@@ -966,7 +966,11 @@ async def _display(args) -> int:
             deny_network()
 
         runtime = TerminalRuntime(display=profile, captures=args.replay, max_sessions=4)
-        app = create_app(runtime, allowed_origins=(f"http://127.0.0.1:{args.port}",))
+        app = create_app(
+            runtime,
+            allowed_origins=(f"http://127.0.0.1:{args.port}",),
+            frontend_dist=frontend_dist,
+        )
         config = uvicorn.Config(
             app,
             host="127.0.0.1",
@@ -994,7 +998,10 @@ async def _display(args) -> int:
             }
         )
         server = uvicorn.Server(config)
-        await server.serve()
+        if serve is None:
+            await server.serve()
+        else:
+            await serve(server, runtime)
         if not server.started:
             raise RuntimeError("display_service_unavailable")
         return COMPLETE
