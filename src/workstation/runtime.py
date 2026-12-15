@@ -1069,20 +1069,25 @@ class ClientSession:
             self._freeze_live_loss(self.live_loss)
 
     def _readiness(
-        self, books: tuple[Book, ...], now: ClockReading | None
+        self,
+        books: tuple[Book, ...],
+        now: ClockReading | None,
+        *,
+        statuses: dict[SubscriptionKey, SubscriptionStatus] | None = None,
     ) -> list[MarketReadiness]:
+        statuses = self.readiness_statuses if statuses is None else statuses
         rows = market_readiness(
             self.instrument_id,
             self.streams,
             books,
             self.engine,
             now,
-            status_by_key=self.readiness_statuses if self.mode == "live" else None,
+            status_by_key=statuses if self.mode == "live" else None,
         )
         redacted_reasons = (
             {
                 status.reason
-                for status in self.readiness_statuses.values()
+                for status in statuses.values()
                 if status.reason not in _DISPLAY_STATUS_REASONS
             }
             if self.runtime.display is not None and self.mode == "live"
