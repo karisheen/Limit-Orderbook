@@ -395,8 +395,9 @@ This scope is personal viewing and ordinary transient analysis, not Gemini
 Artemis/derivatives, trading, benchmark/reference-rate construction, dissemination,
 AI/model input or provider-data qualification. The Data Agreement's permitted
 personal storage is broader than this profile: **recording/export remain disabled**,
-and public screenshots/video/data-bearing sharing are not authorized. No current
-listing, successful live session, liquidity, latency or reliability result is claimed.
+and public screenshots/video/data-bearing sharing are not authorized. The
+[observed quote scope](#observed-scope-and-limits) below does not establish
+Gemini analytical readiness, current listings, liquidity, latency or reliability.
 
 ### Integrated opt-in launch: HYPE primary, CDE prices and funding reference
 
@@ -509,7 +510,19 @@ nor infer that no-key access removes data-use, location or application restricti
 
 ### Observed scope and limits
 
-The owner's existing three-venue session showed **nine simultaneous current
+In a four-venue personal session on **14 December 2026**, the operator counters
+showed **13 simultaneous current quotes**: BTC/ETH/SOL USD spots on Coinbase
+Advanced, Kraken and Gemini plus BTC/ETH/SOL/HYPE Hyperliquid default perpetuals.
+Four quote readers and HYPE's two native readers used **six sockets**. All four
+perpetual contexts were present. The HYPE tape was current while depth was stale;
+both book queues were empty at that observation, which does not explain the gap.
+The CDE option yielded no admitted listings; PerpFinder was not exercised.
+After expiry the terminal showed zero active sockets and no current watches.
+These observations do not qualify Gemini depth or trades, other listed markets
+or sustained availability. The public visuals use [separately licensed historical
+data](reservoir.md), not this session.
+
+The owner's earlier three-venue session showed **nine simultaneous current
 quotes**: Hyperliquid BTC/ETH/SOL default perpetuals and Coinbase Advanced/Kraken
 BTC/ETH/SOL USD spots. Hyperliquid BTC native book and individual prints, plus
 all three Hyperliquid quote contexts, were observed across **five sockets**:

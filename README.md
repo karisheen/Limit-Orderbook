@@ -1,42 +1,83 @@
 # Crypto Limit Order Book
 
 A self-hosted terminal for **crypto market microstructure and quantitative research**.
-Watch live prices across exchanges, inspect a single venue’s order book and trades,
-and test ideas offline with deterministic replay.
+Browse native markets, compare permitted venue quotes, inspect a selected book and
+tape, or work offline with historical studies and deterministic recording replay.
 
-<a href="docs/media/terminal-midnight.png"><img src="docs/media/terminal-midnight.png" width="1920" alt="Authored synthetic Midnight terminal: price and volume, native depth ladder and individual prints, multi-venue BTC, ETH and SOL watches, and flow studies"></a>
+<a href="docs/media/terminal-midnight.png"><img src="docs/media/terminal-midnight.png" width="1920" alt="Midnight terminal showing the HYPE perpetual historical study from Hydromancer Reservoir, 17 November 2026 UTC: candles, sampled L2 and crossed fills"></a>
 
-*Actual terminal UI in Chromium · Midnight · authored synthetic data only.*
+*HYPE perpetual · actual Midnight UI · Hydromancer Reservoir, 2026-11-17 UTC.
+Historical 1m candles, once-per-minute top-20-per-side L2 and `crossed=true` fills;
+not live delivery, full depth or a complete tape.*
+
+Data: [Hydromancer Reservoir](https://reservoir.hydromancer.xyz), published by
+[Hydromancer B.V.](https://hydromancer.xyz), under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Changes: filtered markets/time intervals, omitted account/order/trade identifiers,
+projected an offline subset, and rendered charts and derived summaries in this UI.
+[Source revision, exact scope and attribution](docs/live-display/reservoir.md).
+Independent presentation; no Hydromancer or Hyperliquid endorsement.
 
 [Start locally](#run-the-terminal) · [Operator manual](docs/QUICKSTART.md) · [Display guide](docs/live-display/README.md) · [System contracts](docs/CONTRACTS.md)
 
 ## Terminal features
 
-- **Compare venues.** Watch BTC/USD, ETH/USD and SOL/USD on Coinbase Advanced
-  and Kraken together. Select a market to inspect its native spread, depth and
-  individual trades without building full books for every quote.
+- **Browse native markets.** Press `/` outside text entry for **Discover all**:
+  search the admitted local catalog by exact identity, symbol, venue or product,
+  with quote/settlement/availability filters. This broad market modal is separate
+  from the compact **Monitored** quote list; browsing does not acquire data.
+- **Compare venues.** Monitor exact spot/perpetual listings, including Coinbase
+  Advanced and Kraken USD spots and Hyperliquid native products where permitted.
+  **Open** selects a primary; **Monitor**, analytical comparisons and context are
+  separate actions. Quote watches do not acquire every market's book or tape.
 - **Read order flow.** Follow price and volume alongside the ladder and tape.
   Inspect footprint, volume profile, VWAP, cumulative delta and book imbalance.
-- **Replay the evidence.** Step through an authorized recording, seek to a delivery
-  and inspect which observations were available at that moment.
+- **Study history.** Open the bundled Reservoir study without a provider connection,
+  or replay a separately authorized recording with its original delivery evidence.
+  The sampled historical study does not invent a delivery sequence.
 - **Test a hypothesis.** Did the spread widen before a burst of buying, or after?
   Develop a discretionary view, then use separately authorized data to test it
   systematically under explicit cost and latency assumptions.
 
 <details>
-<summary>Workflow: compare native USD quotes and switch markets</summary>
+<summary>Historical workflow: switch BTC → HYPE and play at 4×</summary>
 
-![Synthetic workflow comparing Coinbase Advanced and Kraken native USD quotes, then explicitly switching the selected market](docs/media/market-switch.gif)
+![Midnight historical study switching from BTC to HYPE perpetual and playing through the 04:10 UTC sampled book, using Hydromancer Reservoir data from 17 November 2026](docs/media/market-switch.gif)
 
-*Authored synthetic workflow in the real UI; no provider observations.*
-Quote monitoring does not acquire every watched market's depth or individual trades.
+*Actual UI · BTC → HYPE · 4× historical playback across the 04:10 UTC book sample,
+2026-11-17 · [Hydromancer Reservoir](https://reservoir.hydromancer.xyz).
+Once-per-minute top-20-per-side L2 and crossed fills, not continuous depth or live
+delivery; the source, CC BY 4.0 attribution and changes above apply to both assets.*
 
 </details>
 
+The offline study offers exactly **BTC, ETH, SOL, HYPE, AAVE and PENDLE**
+Hyperliquid default perpetuals (`hyperliquid:info:perpetual:<symbol>`).
+All are USDC-settled; HYPE is USDC-quoted, the other five USDT-quoted.
+The playhead covers **2026-11-17 04:06:00–04:10:30 UTC**, initially paused at
+04:09:31. Books retain their source sample time between replacements; fills retain
+source timestamps, including ties. No intervening L2, receipt clock, complete
+order history, account data, mark or funding series is fabricated.
+[Open it locally](#run-the-terminal); it is neither a live feed nor native exchange
+recording replay.
+
+**Lists and refresh are explicit.** Favorites are passive exact IDs. Optional
+**Save list / Restore list / Forget list** store only a version and favorite/monitor
+IDs in browser-local storage, not observations; saved watches never auto-subscribe.
+Restore validates the whole list against current eligible metadata without
+substituting missing products. **Refresh listings → Refresh and reconnect** refreshes
+one selected venue only, after releasing this document's live owner and requiring
+other live owners to close. Success retains the exact eligible primary but resets
+to starter watches, not old comparisons/context; failure does not auto-reconnect.
+Neither action renews acquisition rights or the deadline.
+[Selection, saved lists and refresh](docs/live-display/README.md#select-monitor-and-inspect).
+
 **Precision is part of the evidence.** Native decimal strings and backend Decimal
-calculations are authoritative, not shortened labels or chart pixels. USD, USDT and
-USDC, spot/perpetual products and wrapped assets remain distinct. Indicative comparisons
-supply neither FX conversion nor executable spreads.
+calculations are authoritative, not shortened labels or chart pixels. Quantities retain
+native base/contract units and pinned contract specifications; sorting/comparison
+requires matching economic legs, not just a shared ticker. USD, USDT and USDC,
+spot/perpetual products and wrapped assets remain distinct. Indicative comparisons
+supply neither FX conversion, consolidated liquidity nor executable spreads.
 
 **Fresh quotes are not fresh depth.** Bid/ask and ticker last have their own
 freshness and provenance. Ticker last is not an individually inspected execution.
@@ -46,18 +87,62 @@ Missing, stale or unknown evidence stays unavailable—not zero or a silent subs
 
 ### Public crypto coverage
 
-**Observed in personal live display:** six simultaneous **USD spot quotes** for
-BTC, ETH and SOL on Coinbase Advanced and Kraken. The selected Coinbase BTC-USD
-book and trade tape were intermittently current. This observation does not establish
-Kraken book or tape readiness, continuous availability or performance guarantees.
+**Observed in private display, not a live availability guarantee.** One bounded
+session showed **13 simultaneously current quotes over six sockets**: BTC, ETH
+and SOL USD spot on Coinbase Advanced, Kraken and Gemini, plus BTC, ETH, SOL and
+HYPE default perpetuals on Hyperliquid. All four perpetuals had derivative
+context. HYPE was the selected market; individual trades were current while
+its native book was stale. No Coinbase US perpetual passed discovery in that
+session. These are operational counters, not permission to publish the feeds.
+
+An earlier [three-venue session](docs/live-display/README.md#observed-scope-and-limits)
+showed nine current quotes over five sockets and Hyperliquid BTC book and tape.
+Book age sometimes exceeded five seconds before recovering on the same
+connection. Neither session establishes uninterrupted depth, complete execution
+history, analytical readiness on every venue, latency guarantees or legal clearance.
 
 **Qualified on synthetic feeds:** four display families—Coinbase Advanced spot,
 Kraken spot-v2, Binance.US spot-v3 and Hyperliquid native spot/default perpetuals.
-The demo’s Hyperliquid BTC/ETH/SOL perpetuals are USDT-quoted and USDC-settled.
-A synthetic listing does not establish live access.
+The authored catalog has 51 active instruments and 12 starter watches, not the
+entire native universe. Synthetic listings do not establish current listings or
+live access.
+
+**Hyperliquid native products and context.** Spot symbols such as `@107` HYPE/USDC
+remain distinct from HYPE perpetual; wrapped spot assets do not become their
+underlyings. Ordinary default perpetuals are USDT-denominated with independently
+resolved settlement collateral; **HYPE/PURR are USDC-denominated exceptions**.
+No stablecoin FX equivalence follows. Where supplied, **mark**, **oracle**, **OI in
+base units**, **funding with a one-hour payment interval**, and **24h native
+quote-denominated notional** (`dayNtlVlm`) are separate context, not ticker last,
+executable prices or base volume. An absent index is not replaced by oracle;
+no funding countdown is invented. Context, BBO, book and individual prints age
+independently. [Native contracts and limits](docs/ADAPTER_HYPERLIQUID.md).
+
+**Additional opt-ins and limits:**
+
+- **Gemini US spot** (`ws-v1`): explicit venue authorization and bounded candidate
+  verification; broader candidates require one-symbol verification. Quote BBO,
+  selected one-second top-20 replacement depth and individual trades are separate
+  lanes—not full depth, event-complete flow or derivatives. No invented ticker
+  last or funding/OI context. Ordinary discovery and authored defaults are unchanged.
+  [Personal-use conditions and launch](docs/live-display/README.md#gemini-us-spot-personal-display).
+- **Coinbase CDE price-only watches** (`--coinbase-us-perps` plus Coinbase
+  authorization): only verified **BIP / ETP / SLP / XPP** non-expiring roots, not
+  every CDE future or INTX. Exact native IDs are retained. Genuine ticker bid/ask,
+  mid/spread and supplied last only: unresolved wire quantity units mean no sizes,
+  volume, tape, analytical book, context, candles or primary selection. Match-triggered
+  ticker delivery does not establish continuously complete BBO.
+- **PerpFinder** (`--perpfinder`) is a separate manual aggregated funding-reference
+  supplier for a selected verified Hyperliquid default perpetual, not another native
+  venue or automatic refresh. Its 30-second request cooldown is not freshness.
+  Supplied rate/interval, source age, update time and quality remain separate from
+  native context; it cannot qualify a book, tape or funding payment.
+
+[Conditional CDE and PerpFinder launch, rights and limits](docs/live-display/README.md#integrated-opt-in-launch-hype-primary-cde-prices-and-funding-reference).
+Enabling an option does not establish feed availability, trading eligibility or publication rights.
 
 <details>
-<summary>All ten implemented adapters and their native product limits</summary>
+<summary>Ten core adapters and their native product limits (display-only opt-ins above)</summary>
 
 | Adapter | Implemented native families and important limits |
 | --- | --- |
@@ -66,10 +151,10 @@ A synthetic listing does not establish live access.
 | Bybit | `v5-spot` and USDT linear crypto perpetuals `v5-linear`; not inverse, dated or TradFi perpetual products. |
 | OKX | `v5-spot` and supported linear crypto perpetual swaps `v5-swap`; five-level replacement books. |
 | Bitget | `v2-spot` and USDT crypto perpetuals `v2-usdt-futures`; five-level replacement books. |
-| Coinbase | Advanced Trade spot `advanced-trade`; not the Coinbase Exchange API or derivatives. |
+| Coinbase | Core Advanced Trade spot `advanced-trade`; not the Coinbase Exchange API or analytical derivatives. Separate conditional `advanced-cde` quote-only watches are described above. |
 | Kraken | Spot WebSocket v2 `spot-v2`; subscribed-depth books, not futures. |
 | KuCoin | Classic spot `classic-spot`; bounded REST books/trades, no implemented WebSocket or continuous tape. |
-| Hyperliquid | `info` native spot and default perpetuals; builder-perpetual channels unsupported where denomination is unresolved. Wrapped spot assets retain native identity. |
+| Hyperliquid | `info` native spot and default perpetuals; slow20 bounded replacement books, not continuous full depth or exact event flow. Builder-perpetual channels unsupported where denomination is unresolved. Wrapped spot assets retain native identity. |
 | Deribit | `jsonrpc-v2` BTC/ETH inverse perpetuals only; USD quote, native BTC/ETH settlement. No options or dated futures. |
 
 [Asian adapters](docs/ADAPTERS_ASIAN.md) · [USD adapters](docs/ADAPTERS_USD.md) · [Hyperliquid](docs/ADAPTER_HYPERLIQUID.md)
@@ -77,8 +162,10 @@ A synthetic listing does not establish live access.
 </details>
 
 **[Personal live display](docs/live-display/README.md#human-public-use-only-with-independent-permission)**
-is opt-in, local and read-only. Check [provider terms and regional access](docs/live-display/admission.md)
-for each venue. Public endpoints do not grant data-use rights. Keep the data and derived
+is opt-in, local and read-only. Check the [current venue decisions](docs/live-display/venues.md)
+and [provider terms and regional access](docs/live-display/admission.md)
+for each venue; historical findings are not permanent approval. Public endpoints do
+not grant data-use rights. Keep live data and derived
 charts private. This mode does not authorize recording, redistribution or research capture.
 Sessions default to one hour and can run up to eight hours within rolling traffic limits.
 
@@ -98,9 +185,16 @@ env -i PATH="/usr/bin:/bin" HOME="$HOME" UV_PROJECT_ENVIRONMENT="$PWD/.venv" \
   "$PWD/.venv/bin/python" -B -m src.workstation.cli display --authored --port 8026
 ```
 
-Open **http://127.0.0.1:8026/** in one fresh tab: the real UI with **authored synthetic**
-inputs and non-loopback networking denied. Python serves the frontend; Ctrl-C stops it.
-See [development setup](docs/DEVELOPMENT.md) and [display controls](docs/live-display/README.md).
+Open **http://127.0.0.1:8026/?study=reservoir** in one fresh tab for the bundled
+**historical study** shown above. This route on the existing `--authored` server
+does not open a provider feed or acquire data at runtime. Select a historical market
+and press **Play** to advance the initially paused study.
+
+**http://127.0.0.1:8026/** without the study query opens the **authored synthetic**
+terminal instead. Both are offline, with non-loopback networking denied.
+Python serves the frontend; Ctrl-C stops it.
+See [historical source and method](docs/live-display/reservoir.md),
+[development setup](docs/DEVELOPMENT.md) and [display controls](docs/live-display/README.md).
 
 **Display-only** is volatile and read-only: quotes, book/tape, studies, registered replay
 and stateless hypothetical costs/proposal-risk calculations via API. Recording, raw export,
