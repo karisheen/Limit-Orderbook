@@ -285,7 +285,7 @@ export function NativeControls({ destination, navigate, pageHost, request, captu
         <button onClick={() => { if (controls.current) for (const detail of controls.current.querySelectorAll<HTMLDetailsElement>('details[open]')) closeDetails(detail); showDiagnostics(); }}>Diagnostics{incidents.length > 1 ? ` (${incidents.length})` : ''}</button>
       </div></details>}
       <details ref={sourceInspector} className="source-inspector"><summary>Source &amp; instrument details</summary><div className="source-inspector-body">
-        <p className="caption">Limit Orderbook · {displayOnly ? 'display only · no recording or execution' : 'exact public-market workstation'}</p>
+        <p className="caption">Tapephase Terminal · {displayOnly ? 'display only · no recording or execution' : 'exact public-market workstation'}</p>
         {terminal.preferenceNotice && <p role="status" className="caption" data-testid="source-preference-notice">{traderReason(terminal.preferenceNotice)}</p>}
         {displayOnly ? <p>{frame?.source.recording ? 'Registered read-only replay.' : frame?.source.synthetic ? 'Synthetic observations, not live market data.' : 'Operator-authorized personal display.'} Recording disabled. Switch between available live, demo and registered replay sources using Data source.</p>
           : <p>{frame?.source.recording ? 'Recorded source · playback provenance, not active capture' : 'Source provenance is separate from active recording.'} Inspect capture ownership in <button onClick={() => { if (sourceInspector.current) closeDetails(sourceInspector.current, true); navigate('capture'); }}>Capture &amp; Replay</button>.</p>}

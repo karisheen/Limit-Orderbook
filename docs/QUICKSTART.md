@@ -1,4 +1,4 @@
-# Quickstart and operating manual
+# Tapephase Terminal — quickstart and operating manual
 
 Public crypto observation, exact analysis, recording/replay and **simulated**
 trading. No exchange orders, credentials or wallet are involved. Engineering
@@ -7,27 +7,40 @@ is in [STABILITY_REVIEW](STABILITY_REVIEW.md).
 For the shorter PR10 path, use the [offline operator entry](live-market-reliability-pr10/README.md):
 exact market/pins, independent readiness and 2D price-aligned inspection.
 
-## `lob` on macOS
+<a id="lob-on-macos"></a>
+
+## `tapephase` and `lob` on macOS
+
+`tapephase` and `lob` are permanent, interchangeable names for one launcher.
+They share settings, named watchlists, control sockets, deadlines and traffic
+limits. You can start with `tapephase replay`, check with `lob status` and
+close with `lob stop replay`. Neither name starts a separate copy.
 
 Use the [locked setup](../README.md#fresh-checkout) once. Stop any foreground
 example with Ctrl-C. With `.venv` and `frontend/dist` in that checkout, install
-from its root. The link follows this checkout, including later updates; rebuild
-the frontend after changing frontend sources. Do not replace an existing `lob`
-or point it at an untrusted checkout.
+from its root. The links follow this checkout, including later updates; rebuild
+the frontend after changing frontend sources. Do not replace existing commands
+or point them at an untrusted checkout.
+
+**Upgrading from Limit-Orderbook:** keep your checkout, `lob` link and private
+files. From the same updated checkout, rebuild the frontend and run just the
+`tapephase` link command below. To keep saved browser lists and layouts, use
+the same browser profile, host and ports. No settings migration is needed.
 
 ```sh
 mkdir -p "$HOME/.local/bin" "$HOME/.config/lob"
 ln -s "$PWD/tools/lob" "$HOME/.local/bin/lob"
-command -v lob
-lob replay
+ln -s "$PWD/tools/tapephase" "$HOME/.local/bin/tapephase"
+command -v tapephase lob
+tapephase replay
 ```
 
-If `command -v lob` finds nothing, add `export PATH="$HOME/.local/bin:$PATH"`
-to `~/.zprofile` once and open a new Ghostty window. `lob replay` needs no
+If the commands aren't found, add `export PATH="$HOME/.local/bin:$PATH"`
+to `~/.zprofile` once and open a new Ghostty window. `tapephase replay` needs no
 configuration or provider permission. It starts the network-fenced display on
 **127.0.0.1:8026** and opens `/?study=reservoir`, not the synthetic root or a
 recording. There is no live acquisition by this workspace. A separately running
-live service is not stopped or renewed; use `lob stop live` to disconnect it.
+live service is not stopped or renewed; use `tapephase stop live` to disconnect it.
 
 ### Personal live configuration
 
@@ -61,7 +74,7 @@ btc = [
 ]
 ```
 
-`workspace` is `live` or `replay`; `lob live` and `lob replay` select either
+`workspace` is `live` or `replay`; `tapephase live` and `tapephase replay` select either
 explicitly. The launcher accepts the four venues above or a subset. The primary
 must be an exact admitted native ID; there is no instrument fallback. Additional
 supplier or derivative opt-ins are **not** implicit. Use distinct ports
@@ -72,26 +85,26 @@ data. No shell command, remote host or arbitrary URL is accepted.
 
 ### Everyday controls
 
-- **`lob`** starts the configured display with its own checkout's Python and
+- **`tapephase`** starts the configured display with its own checkout's Python and
   production frontend. It waits for the application, exact primary and document,
   not a fixed delay. A ready service does not mean a current book. The browser
   owns the actual subscriptions. Repeating the command reuses the service;
   `--open` requests another tab, `--no-open` prints the URL without opening it.
-- **`lob status`** shows only service and market-health counters. Book and tape
+- **`tapephase status`** shows only service and market-health counters. Book and tape
   are independently aged for each live owner. Unavailable or busy evidence
   cannot be treated as current. No owner means no current-market claim.
-- **`lob watch perps`** replaces the quote list in exactly one connected live
+- **`tapephase watch perps`** replaces the quote list in exactly one connected live
   tab, without changing the primary or analytical comparisons. Up to 16 names,
   each with 1–48 distinct IDs. No list is applied on startup or restart. Invalid
   or missing products are not substituted. Browser **Saved lists** are separate;
   this file also works across private browsing sessions.
-- **`lob restart`** drains and restarts the running service. With both running,
-  choose **`lob restart live`** or **`lob restart replay`**. A live restart
+- **`tapephase restart`** drains and restarts the running service. With both running,
+  choose **`tapephase restart live`** or **`tapephase restart replay`**. A live restart
   preserves the absolute deadline, rolling traffic and pacing; it cannot clear
-  a refusal. Close obsolete browser tabs. Use **`lob stop live`** before changing
-  live scope or ports. **`lob stop`** stops both managed services; it never
+  a refusal. Close obsolete browser tabs. Use **`tapephase stop live`** before changing
+  live scope or ports. **`tapephase stop`** stops both managed services; it never
   signals another app merely because it occupies the same port.
-- **`lob new`** explicitly requests a separate live session after expiry. It
+- **`tapephase new`** explicitly requests a separate live session after expiry. It
   cannot replace a healthy session. Review your permissions first. Do not
   restart to avoid a limit. For an exhausted display, stop it and allow
   traffic to age out. After an unclean exit, review access and wait for the
@@ -99,7 +112,7 @@ data. No shell command, remote host or arbitrary URL is accepted.
 - If startup reports another collector or a busy port, stop the original service
   using its own controls. If the browser cannot open, use the printed loopback
   URL or change `browser`. With a missing frontend, run the documented build.
-  **`lob --help`** works without config. **`lob status`** and **`lob stop`**
+  **`tapephase --help`** works without config. **`tapephase status`** and **`tapephase stop`**
   remain usable even if a configuration edit is invalid.
 
 The launcher never runs at login or supervises provider retries. Private control

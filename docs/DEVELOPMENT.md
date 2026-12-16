@@ -1,4 +1,10 @@
-# Development
+# Tapephase Terminal development
+
+The canonical repository is `karisheen/crypto-microstructure-terminal`.
+Existing clones can keep their directory and worktree paths. For an HTTPS
+checkout previously pointing to `karisheen/Limit-Orderbook`, update its shared
+remote with `git remote set-url origin https://github.com/karisheen/crypto-microstructure-terminal.git`.
+Keep historical qualifications tied to their original revisions and builds.
 
 ## Runtime and dependency policy
 
@@ -381,9 +387,9 @@ Committing that file does not apply GitHub settings automatically. An authorized
 administrator can update the existing ruleset explicitly:
 
 ```sh
-gh api --method PUT repos/karisheen/Limit-Orderbook/rulesets/26781442 \
+gh api --method PUT repos/karisheen/crypto-microstructure-terminal/rulesets/26781442 \
   --input .github/main-ruleset.json
-gh api repos/karisheen/Limit-Orderbook/rules/branches/main
+gh api repos/karisheen/crypto-microstructure-terminal/rules/branches/main
 ```
 
 Use the effective-rules response to verify enforcement. The local pre-push hook

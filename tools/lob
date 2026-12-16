@@ -4,6 +4,7 @@ set -eu
 unset CDPATH
 PATH=/usr/bin:/bin
 export PATH
+program=${0##*/}
 self=$0
 while [ -L "$self" ]; do
     link=$(readlink "$self")
@@ -15,8 +16,8 @@ done
 cd -P "$(dirname "$self")/.."
 python=$PWD/.venv/bin/python
 if [ ! -x "$python" ]; then
-    printf 'lob: Missing %s. Run the locked setup in %s/README.md (Run the terminal).\n' "$python" "$PWD" >&2
+    printf '%s: Missing %s. Run the locked setup in %s/README.md (Run the terminal).\n' "$program" "$python" "$PWD" >&2
     exit 1
 fi
 umask 077
-exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" "$python" -B -s -E -m src.workstation.lob "$@"
+exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" LOB_PROGRAM="$program" "$python" -B -s -E -m src.workstation.lob "$@"

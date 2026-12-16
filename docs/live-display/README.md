@@ -1,4 +1,4 @@
-# Display-only desk: local owner guide
+# Tapephase Terminal — display-only desk: local owner guide
 
 A separate, volatile profile of the existing price-first terminal: exact primary
 selection, a bounded quote monitor, native book/tape and read-only studies.
@@ -20,6 +20,10 @@ See [design research and source credits](research.md) and the
 tested limits. Neither is permission to connect.
 
 ## Exact offline launch
+
+On macOS, the [installed launcher](../QUICKSTART.md#tapephase-and-lob-on-macos)
+opens the bundled historical study with `tapephase replay` or `lob replay`.
+For a manual authored display instead, follow the steps below.
 
 From the repository root, use the already provisioned, lockfile-matching Python
 **3.13.5** environment at `.venv` and existing `frontend/node_modules`.

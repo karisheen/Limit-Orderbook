@@ -1,4 +1,6 @@
-# Crypto order-flow terminal
+# Tapephase Terminal
+
+**Market Microstructure & Quantitative Research**
 
 Chart redesign is implemented. See the
 [verification record and limits](CHART_REDESIGN_PLAN.md#recorded-implementation-observations)
@@ -25,6 +27,10 @@ interchangeable, and missing conversion evidence never becomes a 1:1 rate in
 exact financial workflows.
 
 ## Launch
+
+For the offline historical study, [install the macOS launcher](QUICKSTART.md#tapephase-and-lob-on-macos)
+and run `tapephase replay` or `lob replay`. The ordinary operator demo below
+is a separate workspace.
 
 Use the [ordinary offline demo commands](live-market-reliability-pr10/README.md#ordinary-offline-demo):
 existing locked Python 3.13.5, uv 0.8.4, Node 22.22.0/npm 10.9.4, a cleared

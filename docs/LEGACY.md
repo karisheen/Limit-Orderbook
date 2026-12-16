@@ -1,4 +1,4 @@
-# Supported legacy Streamlit observation client
+# Tapephase Terminal — supported legacy Streamlit observation client
 
 Streamlit is a thin client of the same native workstation API as the React
 terminal. It does not collect exchange data, maintain a second order book,

@@ -7,8 +7,8 @@ import streamlit as st
 from src.ui import components
 from src.ui.api_client import ApiClient, ApiError, DEFAULT_BACKEND, instrument_label
 
-st.set_page_config(page_title="Native Order Book — Legacy Client", layout="wide")
-st.title("Native Order Book — Legacy Client")
+st.set_page_config(page_title="Tapephase Terminal — Legacy Client", layout="wide")
+st.title("Tapephase Terminal — Legacy Client")
 st.caption(
     "Observation only · one shared native backend · no exchange execution or private credentials"
 )

@@ -21,8 +21,6 @@
   background: var(--bg-base);
 }
 .command-brand { display: flex; flex: none; flex-direction: column; gap: 3px; min-width: 0; color: var(--text-primary); }
-.command-wordmark { font: 650 12px/1.1 var(--font-ui); letter-spacing: .065em; text-transform: uppercase; white-space: nowrap; }
-.terminal-shell[data-display-only="true"] .command-wordmark { display: flex; align-items: center; gap: 6px; }
 .display-only-badge { flex: none; padding: 2px 4px; border: 1px solid var(--control-edge); border-radius: var(--radius-sm); color: var(--text-primary); background: var(--bg-surface); font: 600 9px/1.1 var(--font-ui); letter-spacing: 0; text-transform: none; white-space: nowrap; }
 .command-context { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; color: var(--text-secondary); font: 10px/1.2 var(--font-ui); }
 .command-context strong { color: var(--text-primary); font-weight: 500; }
@@ -144,7 +142,7 @@
     padding-inline: 8px;
   }
   .command-brand { grid-column: 1; grid-row: 1; }
-  .command-wordmark { font-size: 10px; letter-spacing: .035em; white-space: normal; }
+  .command-brand .tapephase-wordmark { font-size: 10px; letter-spacing: .035em; gap: 5px; }
   .command-context { gap: 2px 5px; font-size: 9px; }
   .command-context > span { padding-left: 5px; }
   .command-header .function-directory-trigger { grid-column: 2; grid-row: 1; }

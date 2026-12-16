@@ -18,14 +18,13 @@
 .reservoir-study :is(button, select, input, summary, a):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .reservoir-study a { color: var(--text-primary); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .reservoir-study a:hover { color: var(--accent); }
-.reservoir-study :is(time, .study-market-price, .study-readout strong, .study-clock-label, .study-eyebrow, .study-footer, .study-title) { font-family: var(--font-mono); }
+.reservoir-study :is(time, .study-market-price, .study-readout strong, .study-clock-label, .study-eyebrow, .study-footer) { font-family: var(--font-mono); }
 .reservoir-study .study-buy { color: var(--buy); }
 .reservoir-study .study-sell { color: var(--sell); }
 
 .study-command { flex: none; border-bottom: 1px solid var(--study-line); }
 .study-command-top { display: flex; align-items: center; gap: 9px 20px; min-height: 39px; padding: 5px 13px; border-bottom: 1px solid var(--study-line); }
-.study-identity { display: flex; flex: none; align-items: center; gap: 9px; }
-.study-title { font-size: 12px; font-weight: 650; letter-spacing: .045em; white-space: nowrap; }
+.study-identity { display: flex; flex: none; align-items: center; gap: 10px; }
 .study-state { border: 1px solid var(--accent); padding: 1px 6px; color: var(--accent); font: 650 10px/1.3 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; }
 .study-scope { display: flex; align-items: baseline; flex-wrap: wrap; gap: 1px 14px; min-width: 0; color: var(--text-secondary); font-size: 11px; }
 .study-scope strong { color: var(--text-primary); font-weight: 600; white-space: nowrap; }

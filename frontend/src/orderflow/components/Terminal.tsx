@@ -268,7 +268,7 @@ function SessionTerminal() {
       <GlobalTooltip />
       <header className="command-header native-surface">
         <div className="command-brand">
-          <span className="command-wordmark">Limit Orderbook{displayOnly && <span className="display-only-badge">Display only</span>}</span>
+          <span className="tapephase-wordmark">Tapephase{displayOnly && <span className="display-only-badge">Display only</span>}</span>
           <span className="command-context"><strong>{destinationLabel}</strong><span>{terminalSourceLabel(terminal.frame?.source)}</span></span>
         </div>
         <FunctionDirectory onCommand={onCommand} chartAvailable={chartAvailable}

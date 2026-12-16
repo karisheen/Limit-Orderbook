@@ -543,7 +543,7 @@ def create_app(
             await join_owned(asyncio.create_task(cleanup()))
 
     app = FastAPI(
-        title="Limit Orderbook terminal",
+        title="Tapephase Terminal",
         version="1",
         lifespan=lifespan,
         docs_url=None,
