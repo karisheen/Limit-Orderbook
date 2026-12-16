@@ -35,6 +35,7 @@ def installed(tmp_path):
     tools = checkout / "tools"
     tools.mkdir(parents=True)
     shutil.copy2(ROOT / "tools/lob", tools / "lob")
+    shutil.copy2(ROOT / "tools/tapephase", tools / "tapephase", follow_symlinks=False)
     for name in ("loopback", "display_fixture", "display_wire", "display_prices"):
         (tools / f"{name}.py").symlink_to(ROOT / f"tools/{name}.py")
     (checkout / ".venv").symlink_to(sys.prefix, target_is_directory=True)
@@ -50,6 +51,7 @@ def installed(tmp_path):
     command = tmp_path / ".local/bin/lob"
     command.parent.mkdir(parents=True)
     command.symlink_to(tools / "lob")
+    command.with_name("tapephase").symlink_to(tools / "tapephase")
     config = tmp_path / ".config/lob/config.toml"
     config.parent.mkdir(parents=True, mode=0o700)
     with socket.socket() as s:
@@ -61,9 +63,9 @@ def installed(tmp_path):
     outside.mkdir()
     (outside / "src.py").write_text("raise RuntimeError('untrusted cwd')")
 
-    def run(*args, success=True):
+    def run(*args, success=True, program="lob"):
         result = subprocess.run(
-            ["lob", *args],
+            [program, *args],
             env={
                 "HOME": str(tmp_path),
                 "PATH": str(command.parent) + ":/usr/bin:/bin",
@@ -89,7 +91,7 @@ def test_replay_from_arbitrary_directory_reuses_and_retires_real_process(install
     run, port, config, _ = installed
     url = f"http://127.0.0.1:{port}"
     with ThreadPoolExecutor(max_workers=2) as pool:
-        reports = list(pool.map(lambda _: run(), range(2)))
+        reports = list(pool.map(lambda name: run(program=name), ("lob", "tapephase")))
     assert sum("Starting replay" in report for report in reports) == 1
     assert all(url + "/?study=reservoir" in report for report in reports)
     with httpx.Client(base_url=url, trust_env=False, timeout=8) as client:
@@ -104,11 +106,11 @@ def test_replay_from_arbitrary_directory_reuses_and_retires_real_process(install
         assert "offline" in run("replay")
         sessions = client.get("/api/v1/sessions").json()["sessions"]
         assert [row["id"] for row in sessions] == [frame["session_id"]]
-        assert "ready" in run("restart")
+        assert "ready" in run("restart", program="tapephase")
         assert client.get("/api/v1/sessions").json() == {"sessions": []}
     config.write_text("invalid TOML")
     assert "ready" in run("status")  # Shutdown does not depend on mutable prefs.
-    assert "Replay · stopped" in run("stop", "replay")
+    assert "Replay · stopped" in run("stop", "replay", program="tapephase")
     with pytest.raises(httpx.ConnectError):
         httpx.get(url, trust_env=False, timeout=2)
     assert "already stopped" in run("stop", "replay")
@@ -135,8 +137,9 @@ def test_launch_conflict_cannot_replace_control_or_stop_another_server(installed
 
 def test_bad_setup_and_missing_consent_cannot_open_market_session(installed):
     run, _, _, dist = installed
-    assert "watch" in run("--help")
-    assert "confirmation" in run("live", success=False)
+    for program in ("lob", "tapephase"):
+        assert f"{program} watch NAME" in run("--help", program=program)
+        assert "confirmation" in run("live", program=program, success=False)
     assert "confirmation" in run("watch", "majors", success=False)
     assert "stopped" in run("restart", "replay", success=False)
     (dist / "assets/ReservoirStudy-fixture.js").unlink()

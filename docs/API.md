@@ -1,4 +1,4 @@
-# Local terminal API (version 1)
+# Tapephase Terminal — local API (version 1)
 
 For the ordinary offline launch and current live-admission limits, use the
 [PR10 operator entry](live-market-reliability-pr10/README.md). The separately

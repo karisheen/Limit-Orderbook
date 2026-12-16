@@ -1,10 +1,14 @@
-# Crypto Limit Order Book
+# <img src="frontend/public/assets/tapephase.svg" width="30" height="30" alt=""> Tapephase Terminal
 
-A self-hosted terminal for **crypto market microstructure and quantitative research**.
-Browse native markets, compare permitted venue quotes, inspect a selected book and
-tape, or work offline with historical studies and deterministic recording replay.
+**Market Microstructure & Quantitative Research**
 
-<a href="docs/media/terminal-midnight.png"><img src="docs/media/terminal-midnight.png" width="1920" alt="Midnight terminal showing the HYPE perpetual historical study from Hydromancer Reservoir, 17 November 2026 UTC: candles, sampled L2 and crossed fills"></a>
+*Read the flow. Replay the market. Test the hypothesis.*
+
+Tapephase is a self-hosted, multi-exchange crypto research terminal. Compare
+native spot and perpetual markets, inspect liquidity and order flow, or work
+offline with historical studies and deterministic recording replay.
+
+<a href="docs/media/tapephase-midnight.png"><img src="docs/media/tapephase-midnight.png" width="1920" alt="Tapephase Terminal in Midnight showing the HYPE perpetual historical study from Hydromancer Reservoir, 17 November 2026 UTC: candles, sampled L2 and crossed fills"></a>
 
 *HYPE perpetual · actual Midnight UI · Hydromancer Reservoir, 2026-11-17 UTC.
 Historical 1m candles, once-per-minute top-20-per-side L2 and `crossed=true` fills;
@@ -42,7 +46,7 @@ Independent presentation; no Hydromancer or Hyperliquid endorsement.
 <details>
 <summary>Historical workflow: switch BTC → HYPE and play at 4×</summary>
 
-![Midnight historical study switching from BTC to HYPE perpetual and playing through the 04:10 UTC sampled book, using Hydromancer Reservoir data from 17 November 2026](docs/media/market-switch.gif)
+![Tapephase in Midnight switching from BTC to HYPE perpetual and playing through the 04:10 UTC sampled book, using Hydromancer Reservoir data from 17 November 2026](docs/media/tapephase-market-switch.gif)
 
 *Actual UI · BTC → HYPE · 4× historical playback across the 04:10 UTC book sample,
 2026-11-17 · [Hydromancer Reservoir](https://reservoir.hydromancer.xyz).
@@ -171,23 +175,27 @@ Sessions default to one hour and can run up to eight hours within rolling traffi
 
 ## Run the terminal
 
-**On macOS, [install `lob` once](docs/QUICKSTART.md#lob-on-macos)** after the
-locked setup below. Then use it from any directory in Ghostty. No activation,
+**On macOS, [install `tapephase` and `lob`](docs/QUICKSTART.md#tapephase-and-lob-on-macos)**
+after the locked setup below. Use either command from any directory. No activation,
 repository navigation, browser URL or background login job is needed.
+
+**Already using `lob`?** It remains fully supported. Both names control the same
+services and use the same configuration, watchlists and limits. Keep your existing
+checkout and browser profile. Try `tapephase replay` for the offline study.
 
 | Command | What opens or changes |
 | --- | --- |
-| `lob` | Your configured workspace and browser. An authorized live display defaults to Hyperliquid BTC perpetual. |
-| `lob status` | Readiness, time left, socket count and independent quote, book and trade health. |
-| `lob watch perps` | Explicitly replace the one connected live tab's quote watches with a configured list. |
-| `lob replay` | The offline Reservoir study pictured above, without contacting providers. |
-| `lob restart` | Gracefully restart a running display, not its acquisition allowance. |
-| `lob stop` | Close the managed displays and release subscriptions. |
-| `lob --help` | Commands, browser options and configuration path. |
+| `tapephase` | Your configured workspace and browser. An authorized live display defaults to Hyperliquid BTC perpetual. |
+| `tapephase status` | Readiness, time left, socket count and independent quote, book and trade health. |
+| `tapephase watch perps` | Explicitly replace the one connected live tab's quote watches with a configured list. |
+| `tapephase replay` | The offline Reservoir study pictured above, without contacting providers. |
+| `tapephase restart` | Gracefully restart a running display, not its acquisition allowance. |
+| `tapephase stop` | Close the managed displays and release subscriptions. |
+| `tapephase --help` | Commands, browser options and configuration path. |
 
 No live authority ships with the repository. Configure only venues you are
-permitted to view privately. `lob` reuses a running service; it never renews an
-expired session. After expiry, review access before explicitly using `lob new`.
+permitted to view privately. Tapephase reuses a running service; it never renews an
+expired session. After expiry, review access before explicitly using `tapephase new`.
 Provider refusals and rolling limits remain in force.
 
 ### Fresh checkout

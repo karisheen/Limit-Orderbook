@@ -20,23 +20,25 @@ from .lob_config import DEFAULT_CONFIG_PATH, Config, display_url, open_browser
 ROOT = Path(__file__).absolute().parents[2]
 DIST = ROOT / "frontend" / "dist"
 MODES = ("live", "replay")
+_PROGRAM = "tapephase" if os.environ.get("LOB_PROGRAM") == "tapephase" else "lob"
 
 
 def _arguments(argv: Sequence[str] | None):
     parser = argparse.ArgumentParser(
-        prog="lob",
-        usage="lob [live | replay | status | stop [MODE] | restart [MODE] | watch NAME | new] [--no-open]",
-        description="Limit Orderbook  ·  personal market display",
+        prog=_PROGRAM,
+        usage="%(prog)s [live | replay | status | stop [MODE] | restart [MODE] | watch NAME | new] [--no-open]",
+        description="Tapephase Terminal · personal market display",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""  lob                 Open your configured workspace (default: live)
-  lob live            Open the authorized display; reuse its original deadline
-  lob replay          Open the offline Reservoir historical study
-  lob status          Show service, sockets, current quotes, book, tape and time left
-  lob watch NAME      Replace quotes in the one connected live tab, explicitly
-  lob restart [MODE]  Restart a running display without renewing its authority
-  lob stop [MODE]     Gracefully close one or both managed services
-  lob new             Explicitly start a new live session after expiry
+        epilog=f"""  {_PROGRAM}                 Open your configured workspace (default: live)
+  {_PROGRAM} live            Open the authorized display; reuse its original deadline
+  {_PROGRAM} replay          Open the offline Reservoir historical study
+  {_PROGRAM} status          Show service, sockets, current quotes, book, tape and time left
+  {_PROGRAM} watch NAME      Replace quotes in the one connected live tab, explicitly
+  {_PROGRAM} restart [MODE]  Restart a running display without renewing its authority
+  {_PROGRAM} stop [MODE]     Gracefully close one or both managed services
+  {_PROGRAM} new             Explicitly start a new live session after expiry
 
+tapephase and lob are interchangeable. Both use the same settings and services.
 MODE is live or replay. No login agent, automatic restore or provider retry.
 Settings: ~/.config/lob/config.toml (private, owner-only)
   workspace, port, replay_port, browser, venues, primary, duration_seconds,
@@ -62,7 +64,7 @@ Live requires current personal display rights for every named venue.
     )
     args = parser.parse_args(argv)
     if args.command == "watch" and not args.target:
-        parser.error("use lob watch NAME (a list in [watchlists])")
+        parser.error(f"use {_PROGRAM} watch NAME (a list in [watchlists])")
     if (
         args.target
         and args.command != "watch"
@@ -104,7 +106,9 @@ def _stop(mode: str) -> None:
     elif result.get("stopped") is True:
         print(f"{mode.capitalize()} · stopped")
     else:
-        raise ValueError("Shutdown not confirmed. Check lob status before continuing.")
+        raise ValueError(
+            f"Shutdown not confirmed. Check {_PROGRAM} status before continuing."
+        )
 
 
 def _frontend(mode: str) -> None:
@@ -172,10 +176,10 @@ def _start(mode: str, port: int, args: list[str], operation: str) -> dict:
                 process.wait(timeout=15)
             except subprocess.TimeoutExpired as err:
                 raise ValueError(
-                    "Startup timed out; shutdown pending. Check lob status."
+                    f"Startup timed out; shutdown pending. Check {_PROGRAM} status."
                 ) from err
         raise ValueError(
-            "Display startup failed. Check for an existing live collector, network availability and the locked Python environment. Try lob replay offline."
+            f"Display startup failed. Check for an existing live collector, network availability and the locked Python environment. Try {_PROGRAM} replay offline."
         ) from exc
 
 
@@ -201,7 +205,9 @@ def _report(mode: str, info: dict | None) -> None:
     if info["blocked"]:
         print("  Refused  " + ", ".join(info["blocked"]) + " · check access; no retry")
     if info["state"] == "expired":
-        print("  Acquisition ended · lob new starts a separate authorized session")
+        print(
+            f"  Acquisition ended · {_PROGRAM} new starts a separate authorized session"
+        )
     for row in info["sessions"]:
         print(
             f"  Quotes    {row['current']}/{row['watches']} current · Book {row['book']} · Trades {row['trades']}"
@@ -233,7 +239,7 @@ def _run(args) -> None:
             )
         result = _control("live", "watch", config.watchlists[args.target], timeout=30)
         if result is None:
-            raise ValueError("Open a live workspace with lob live first.")
+            raise ValueError(f"Open a live workspace with {_PROGRAM} live first.")
         print(
             f"{args.target} · {result['watches']} watches confirmed · primary unchanged"
         )
@@ -242,7 +248,7 @@ def _run(args) -> None:
         active = [m for m in MODES if _control(m) is not None]
         if len(active) != 1:
             raise ValueError(
-                "Start with lob or lob replay, or specify the running target: lob restart live|replay."
+                f"Start with {_PROGRAM} or {_PROGRAM} replay, or specify the running target: {_PROGRAM} restart live|replay."
             )
         mode = active[0]
     else:
@@ -254,25 +260,25 @@ def _run(args) -> None:
     _frontend(mode)
     info = _control(mode)
     if command == "restart" and info is None:
-        raise ValueError(f"{mode.capitalize()} is stopped. Use lob {mode}.")
+        raise ValueError(f"{mode.capitalize()} is stopped. Use {_PROGRAM} {mode}.")
     if info is not None:
         if command == "new":
             if info["state"] != "expired":
                 raise ValueError(
-                    "lob new cannot replace an active or exhausted display. Check lob status."
+                    f"{_PROGRAM} new cannot replace an active or exhausted display. Check {_PROGRAM} status."
                 )
         elif mode == "live" and info["state"] != "open":
             raise ValueError(
-                "Session ended. Check lob status; after expiry use lob new for a new authorized session."
+                f"Session ended. Check {_PROGRAM} status; after expiry use {_PROGRAM} new for a new authorized session."
             )
         elif info["argv"] != display_args:
             raise ValueError(
-                f"Settings differ from the running service. Use lob stop {mode} before changing its scope."
+                f"Settings differ from the running service. Use {_PROGRAM} stop {mode} before changing its scope."
             )
         if command in ("restart", "new"):
             if command == "restart" and info["blocked"]:
                 raise ValueError(
-                    "Provider refusal: restart cannot clear it. Check lob status."
+                    f"Provider refusal: restart cannot clear it. Check {_PROGRAM} status."
                 )
             _stop(mode)
             info = None
@@ -301,7 +307,7 @@ def _run(args) -> None:
             client.request("HEAD", "/")
             if client.getresponse().status != 200:
                 raise ValueError(
-                    "Display document unavailable. Check the frontend build and lob status."
+                    f"Display document unavailable. Check the frontend build and {_PROGRAM} status."
                 )
     except (OSError, http.client.HTTPException, ValueError):
         if starting:
@@ -310,7 +316,7 @@ def _run(args) -> None:
     if args.no_open or config.browser == "none":
         return
     if not args.open and mode == "live" and info["owners"]:
-        print("  Existing live tab retained · lob --open opens another")
+        print(f"  Existing live tab retained · {_PROGRAM} --open opens another")
         return
     try:
         open_browser(config.browser, info["url"])
@@ -340,11 +346,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             _run(args)
         return 0
     except (ValueError, OSError, http.client.HTTPException) as exc:
-        print(f"lob: {exc}", file=sys.stderr)
+        print(f"{_PROGRAM}: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print(
-            "lob: interrupted. Check lob status before starting another display.",
+            f"{_PROGRAM}: interrupted. Check {_PROGRAM} status before starting another display.",
             file=sys.stderr,
         )
         return 130

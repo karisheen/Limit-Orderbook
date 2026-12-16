@@ -89,7 +89,7 @@ export default function ReservoirStudy() {
   return <main className="reservoir-study" data-testid="reservoir-study" aria-label="Historical reservoir study">
     <header className="study-command">
       <div className="study-command-top">
-        <div className="study-identity"><span className="study-title">LIMIT ORDERBOOK</span><span className="study-state">Historical</span></div>
+        <div className="study-identity"><span className="tapephase-wordmark">Tapephase</span><span className="study-state">Historical</span></div>
         <div className="study-scope"><strong>Hyperliquid perps</strong><span>17 Nov 2026 UTC</span><span>USDC settlement</span><span className="study-scope-note">Publisher 1m candles · top-20 L2 sampled 1m · crossed fills</span></div>
         <a className="study-return" href="/">Return to normal terminal <span aria-hidden="true">↗</span></a>
       </div>
